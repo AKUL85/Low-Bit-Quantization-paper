@@ -1,0 +1,760 @@
+                                                    On Membership Inference Attacks in Knowledge Distillation
+
+                                                                         Ziyao Cui* , Minxing Zhang* , Jian Pei
+                                                                            Department of Computer Science
+                                                                                    Duke University
+                                                                                  Durham, NC 27705
+                                                                   {richard.cui, minxing.zhang, j.pei}@duke.edu
+
+
+
+                                                                Abstract                                    significant attention, with researchers investigating
+                                                                                                            vulnerabilities and defenses across model architec-
+                                             Large language models (LLMs) are trained on
+arXiv:2505.11837v2 [cs.LG] 10 Jan 2026
+
+
+
+
+                                                                                                            tures (Carlini et al., 2021, 2022; Cui et al., 2025).
+                                             massive corpora that may contain sensitive in-
+                                             formation, creating privacy risks under mem-
+                                                                                                            For LLMs, massive pretraining data introduces se-
+                                             bership inference attacks (MIAs). Knowledge                    rious risks of training data exposure and privacy
+                                             distillation is widely used to compress LLMs                   breaches (Xie et al., 2024; Wang et al., 2024). More
+                                             into smaller student models, but its privacy im-               specifically, the massive and heterogeneous nature
+                                             plications are poorly understood. We system-                   of these datasets makes it infeasible to fully re-
+                                             atically evaluate how distillation affects MIA                 move sensitive content, including copyrighted ma-
+                                             vulnerability across six teacher-student model                 terials (Meeus et al., 2024; Duarte et al., 2024) and
+                                             pairs and six attack methods. We find that dis-
+                                                                                                            personally identifiable information (Mozes et al.,
+                                             tilled student models do not consistently exhibit
+                                             lower MIA success than their teacher models,                   2023; Tang et al., 2023). Consequently, LLMs
+                                             and in some cases demonstrate substantially                    may memorize privacy-sensitive data, enabling at-
+                                             higher member-specific attack success, chal-                   tackers to infer training membership through Mem-
+                                             lenging the assumption that knowledge distilla-                bership Inference Attacks (MIAs) (Shokri et al.,
+                                             tion inherently improves privacy. We attribute                 2017).
+                                             this to mixed supervision in distillation: for vul-               Prior work has extensively studied the detec-
+                                             nerable training data points, teacher predictions
+                                                                                                            tion of pretraining data in LLMs using MIAs (Xie
+                                             often align with ground-truth labels, causing
+                                             student models to learn overly confident pre-
+                                                                                                            et al., 2024; Yeom et al., 2018; Carlini et al.,
+                                             dictions that amplify the separability between                 2021, 2022). However, these studies largely an-
+                                             members and non-members; conversely, for                       alyze models in isolation. In parallel, model com-
+                                             non-vulnerable points, teacher predictions and                 pression techniques such as knowledge distillation
+                                             ground truth frequently diverge, providing in-                 have been widely adopted to reduce the size and
+                                             consistent learning signals. To mitigate this, we              computational cost of modern LLMs, including
+                                             propose three practical interventions – restrict-              Llama, Gemma, and BERT (Sanh et al., 2019; Jiao
+                                             ing distillation to non-vulnerable points, adding
+                                                                                                            et al., 2020; Lan et al., 2020; Sun et al., 2020;
+                                             a low-dimensional Bottleneck Projection, and
+                                             a normalization variant (NoNorm). Experi-                      Timiryasov and Tastet, 2023; Syed-Hasan-8503,
+                                             ments show these methods reduce both aggre-                    2024). Because distilled student models have fewer
+                                             gate and member-specific MIA success while                     parameters and lower capacity, it is commonly as-
+                                             preserving model utility, improving privacy-                   sumed that distillation reduces memorization and
+                                             utility trade-offs for distilled LLMs.1                        improves privacy. This assumption, however, has
+                                                                                                            not been systematically evaluated across diverse
+                                         1   Introduction                                                   teacher-student pairs and MIA methods, leaving
+                                         Large Language Models (LLMs) have achieved                         the privacy effects of distillation insufficiently un-
+                                         remarkable success due to the scale and diversity                  derstood.
+                                         of their pretraining data (Liu et al., 2025; Zhang                    To address this gap, as the first contribution in
+                                         et al., 2025). Moreover, as AI models become in-                   this paper, we evaluate six teacher-student model
+                                         creasingly prevalent, privacy concerns have gained                 pairs across multiple architectures using six rep-
+                                            1
+                                                                                                            resentative MIAs. We report three key findings.
+                                              Our implementation and evaluation code are available at
+                                         https://github.com/richardcui18/mia-in-kd.                         First, distilled student models do not consistently
+                                            * Both authors contributed equally to this research.            exhibit lower aggregate MIA accuracy than their
+
+                                                                                                        1
+teacher models. Second, student models can ex-               2     Problem Definition and Evaluation
+hibit higher member-specific attack accuracy even                  Metrics
+when their overall accuracy is lower, which rep-
+resents a greater practical privacy risk (Carlini            2.1    Membership Inference Attacks
+et al., 2022). Third, we provide an explanation:             Consider a LLM N and a dataset D used to train
+the mixed supervision in distillation – combining            N . A MIA method (Yeom et al., 2018) M takes
+ground-truth labels and teacher predictions – can            a target data point d as input and aims to deter-
+reinforce memorization on vulnerable training data           mine whether d ∈ D. Denote by M (N , d) the
+points due to the alignment between teacher predic-          attacker’s prediction, where M (N , d) = 1 if M
+tions and ground-truth, leading the student model            predicts d ∈ N and 0 otherwise. In practice, M
+to produce overly confident outputs that amplify the         may compute a confidence score M ′ (N , d) and use
+separability between members and non-members;                a threshold τ to predict the membership of d, that
+on the other hand, for non-vulnerable data points,           is, Mτ (N , d) = 1[M ′ (N , d) > τ ], where 1 is the
+teacher predictions diverge from ground-truth, mak-          indicator function.
+ing the supervision inconsistent and failing to pro-
+vide clear privacy benefits.                                 2.2    Knowledge Distillation
+    Motivated by this insight, as the second con-            In knowledge distillation, a teacher model T is
+tribution, we propose and evaluate three targeted            used as a guiding framework to transfer knowledge
+interventions to reduce membership leakage in dis-           to a student model S, where the student model S
+tilled models. First, we introduce a data-selection          is learned to mimic the performance of the teacher
+strategy that restricts distillation to non-vulnerable       T (Shokri et al., 2017; Xu et al., 2024).
+training data points, which reduces exposure to                  Let DT and DS denote the training datasets of
+memorized points but may increase student perplex-           the teacher model T and student model S, respec-
+ity due to reduced training data. To mitigate this           tively. We use the standard mixed-supervision dis-
+utility loss, we propose two lightweight architec-           tillation objective (Hinton et al., 2015), in which
+tural modifications. The first is a low-dimensional          the student model is trained to minimize a weighted
+Bottleneck Projection that limits representational           sum of the supervised loss on ground-truth labels
+capacity and discourages memorization. The sec-              and a distillation loss that encourages the student
+ond replaces layer normalization with NoNorm,                model to match the teacher model’s predictive dis-
+a parameterized element-wise linear transforma-              tribution. Specifically, for training data points
+tion. Across experiments, these interventions con-           (x, y) ∼ DS , the objective is
+sistently reduce MIA success, and the architectural                                   h                   
+modifications in particular lower attack success                   Ldistill =E(x,y)∼DS LCE y, pS (· | x)
+without degrading model utility, yielding improved                                                          i
+privacy-utility trade-offs compared to naïve distil-                         + λ KL pT (· | x) ∥ pS (· | x)
+lation.
+                                                             where pT (· | x) and pS (· | x) are the predictive
+Outline. Section 2 formalizes membership infer-              distributions of the teacher and student models for
+ence and introduces the evaluation metrics and pro-          training data (prefix) x, LCE denotes cross-entropy
+tocol. Section 3 reviews related work on member-             loss, KL(·∥·) is the Kullback-Leibler divergence,
+ship inference, knowledge distillation, and privacy-         and λ ≥ 0 controls the trade-off between the two
+aware model compression. Section 4 presents a                terms.
+systematic empirical analysis of membership infer-
+                                                             2.3    Problem Definition
+ence vulnerability in teacher and student models
+and introduces diagnostics for privacy leakage in            Consider a model T trained on dataset DT . Let
+student models. Section 5 describes the proposed             D ⊆ DT be a set of member data points and let
+privacy-preserving distillation methods. Section 6           D′ be a non-member set such that D′ ∩ DT =
+reports experimental results, privacy-utility trade-         ∅. Given a MIA method Mτ with threshold
+offs, and additional analyses. Finally, Section 7 dis-       τ , we define thePMIA true positive rate as
+                                                                             1
+cusses limitations and directions for future work;           T P R(T ) = |D|      x∈D 1[Mτ (T , x) = 1], and
+supplementary material and extended ablations are            the P MIA true negative rate as T N R(T ) =
+                                                               1                      ′
+provided in the Appendix.                                    |D′ |  x′ ∈D′ 1[Mτ (T , x ) = 0]. We define the
+
+
+                                                         2
+MIA accuracy on model T as the average of these            nique in which a smaller student model is trained
+two quantities:                                            to mimic a larger teacher model using a combi-
+                1                                        nation of supervised loss and a distillation loss
+        A(T ) =    T P R(T ) + T N R(T ) .     (1)         that aligns predictions by student and teacher mod-
+                2
+                                                           els (Gou et al., 2021; Xu et al., 2024). Distillation
+  The central question studied in this paper is
+                                                           has been widely applied to LLMs, including Distil-
+whether distilled student models S are more vul-
+                                                           BERT (Sanh et al., 2019) and subsequent methods
+nerable to MIAs than their teacher models T . We
+                                                           that focus on matching output distributions (Song
+assess vulnerability using both aggregate MIA ac-
+                                                           et al., 2020; Liang et al., 2020; Zhang et al., 2023).
+curacy, A(T ) versus A(S), and member-specific
+                                                           Other approaches exploit intermediate representa-
+MIA accuracy, T P R(T ) versus T P R(S), and in-
+                                                           tions as training signals, enabling the student model
+vestigate how distillation can be modified to im-
+                                                           to imitate the teacher model’s hidden states through
+prove student robustness to membership inference.
+                                                           layer-wise distillation (Romero et al., 2015; Sun
+3     Related Work                                         et al., 2019; Jiao et al., 2020).
+                                                              Prior work on knowledge distillation has largely
+3.1    MIA Methods                                         emphasized efficiency and performance, with lim-
+MIAs, introduced by Shokri et al. (2017), aim to           ited attention to privacy. In contrast, our work
+determine whether a data point was used to train a         studies knowledge distillation through the lens
+model. While MIAs have been studied in settings            of MIAs, analyzing how the distillation process
+such as diffusion models (Carlini et al., 2023b)           alters privacy risk across teacher-student model
+and multi-layer perceptrons (Watson et al., 2022),         pairs. Rather than treating distillation as inher-
+applying MIAs to LLMs presents distinct chal-              ently privacy-preserving, we leverage the teacher
+lenges. LLM training data are typically not pub-           model’s MIA vulnerability as a signal to under-
+lic (Touvron et al., 2023; Anthropic, 2024; Guo            stand and mitigate privacy leakage in the student
+et al., 2025), complicating evaluation due to miss-        model. As distillation becomes a standard compo-
+ing ground-truth membership labels, and modern             nent of LLM deployment, incorporating privacy-
+LLMs are often trained for a single epoch over             aware objectives is essential for responsible model
+massive corpora, reducing classical memorization           compression.
+signals (Carlini et al., 2023a; Shi et al., 2024).
+                                                           3.3   Privacy in Knowledge Distillation
+Despite these challenges, several MIA methods
+have been developed for LLMs, including loss-              A growing body of work has studied the privacy
+based attacks (Yeom et al., 2018), zlib-normalized         implications of knowledge transfer mechanisms
+loss (Carlini et al., 2021), reference-model attacks       such as knowledge distillation. Several approaches
+using likelihood ratio tests (Carlini et al., 2022),       propose distillation-based defenses against mem-
+and ReCaLL, which leverages relative conditional           bership leakage, including ensemble and self-
+log-likelihoods (Xie et al., 2024).                        distillation schemes and cross-distillation proto-
+   However, existing studies primarily analyze             cols (Tang et al., 2022; Chourasia et al., 2022; She-
+MIAs on individual models in isolation and do not          jwalkar and Houmansadr, 2021; Zheng et al., 2021).
+consider how vulnerability changes across related          These methods, however, focus on specific engi-
+models, such as teacher-student pairs produced by          neered variants rather than the canonical mixed-
+knowledge distillation. In particular, prior MIA           supervision distillation pipeline commonly used in
+methods (Yeom et al., 2018; Carlini et al., 2021)          practice. In contrast, our work systematically eval-
+were not designed to assess privacy trade-offs in-         uates this standard pipeline across diverse LLM
+troduced by distillation. Our work addresses this          families and identifies conditions under which dis-
+gap by systematically evaluating MIA behavior              tillation amplifies membership leakage.
+across distilled teacher-student model pairs and               Related empirical studies have also questioned
+using these insights to develop privacy-preserving         the privacy benefits of distillation. For exam-
+distillation methods.                                      ple, Jagielski et al. (2023) show that student mod-
+                                                           els may replicate teacher model behaviors under
+3.2    Knowledge Distillation                              certain conditions, yielding limited privacy gains.
+Knowledge distillation (Hinton et al., 2015; Bu-           Their setting, however, considers distillation solely
+ciluǎ et al., 2006) is a model compression tech-          from teacher model outputs, without access to
+
+                                                       3
+      Teacher Model   Student Model             ReCall           Loss            Zlib           Mink           Mink++         Ref Model
+      Pythia          DistilPythia           0.555 / 0.565   0.442 / 0.444   0.613 / 0.635   0.316 / 0.414   0.501 / 0.501   0.648 / 0.579
+                      Gemma 2 2B             0.667 / 0.667   0.494 / 0.525   0.556 / 0.481   0.543 / 0.556   0.537 / 0.451   0.494 / 0.420
+      Gemma 2 27B     Gemma 2 2B Distilled   0.667 / 0.494   0.494 / 0.537   0.556 / 0.556   0.543 / 0.580   0.537 / 0.432   0.494 / 0.426
+                      Gemma 2 9B             0.667 / 0.704   0.494 / 0.475   0.556 / 0.531   0.543 / 0.543   0.537 / 0.481   0.494 / 0.426
+                      Llama 3.2 1B           0.702 / 0.682   0.303 / 0.311   0.552 / 0.532   0.300 / 0.309   0.311 / 0.335   0.441 / 0.349
+      Llama 3.1 8B
+                      Llama 3.2 3B           0.702 / 0.806   0.303 / 0.314   0.552 / 0.538   0.300 / 0.311   0.311 / 0.205   0.441 / 0.381
+
+
+Table 1: Comparison of aggregate MIA accuracy for teacher-student model pairs. Each cell reports teacher / student
+MIA accuracy, with bold indicating the lower (more privacy-preserving) value for each pair and attack method.
+
+
+ground-truth labels, whereas our study analyzes the                      works (Meeus et al., 2025; Xie et al., 2024; Wang
+more prevalent mixed-supervision objective (Hin-                         et al., 2024).
+ton et al., 2015) that combines teacher model pre-
+dictions and labeled data. Earlier work by Jagan-                        MIA Methods. We evaluate membership in-
+natha et al. (2021) reports lower privacy leakage in                     ference using six representative attacks. Re-
+DistilBERT compared to BERT, but is limited to a                         CaLL (Xie et al., 2024) measures changes in con-
+single model pair and a narrow clinical dataset. Our                     ditional log-likelihood when prefixing inputs with
+work expands beyond these settings by examining                          non-member context. Loss (Yeom et al., 2018)
+multiple teacher-student model pairs and datasets,                       uses the per-example loss as a membership score,
+providing a broader understanding of how distilla-                       while Zlib (Carlini et al., 2021) normalizes this
+tion affects privacy and how it can be modified to                       loss by zlib compression entropy. The Reference-
+improve robustness against membership inference.                         model attack extends the loss-based approach by
+                                                                         training shadow models with and without the tar-
+4     MIAs in Distilled LLMs                                             get data point and performing a likelihood-ratio
+                                                                         test. Min-K% (Shi et al., 2024) computes mem-
+We present a systematic empirical analysis of mem-
+                                                                         bership scores from the average log-likelihood of
+bership inference vulnerability under knowledge
+                                                                         the lowest-probability k% tokens, and Min-K%++
+distillation, evaluating six teacher-student pairs
+                                                                         further calibrates these scores using the mean and
+across multiple architectures using six representa-
+                                                                         standard deviation over the vocabulary.
+tive attacks and the metrics defined in Section 2.3.
+                                                                            We leverage cross-validation to select hyperpa-
+4.1    Experimental Setup                                                rameters for these attacks: for each dataset and
+Models and Datasets. We evaluate three model                             target model, we tune attack-specific hyperparam-
+families with known training data and publicly                           eters – such as the prefix length for ReCaLL and
+available distilled variants. Pythia (Biderman                           the value of k for Min-K% and Min-K%++ – to
+et al., 2023) is trained on the ArXiv subset of the                      maximize average attack performance. We report
+Pile (Gao et al., 2020), with DistilPythia (GPT-4                        detailed hyperparameters for each scenario in Ap-
+and Crumb, 2023) as the student model. Gemma 2                           pendix A.
+27B (Team et al., 2024) is trained on the WikiMIA                           As described in Section 2, each method outputs a
+dataset (Shi et al., 2024), with Gemma 2 9B,                             confidence score per data point, which is converted
+Gemma 2 2B, and Gemma 2 2B distilled (Team                               to a binary prediction using a threshold selected via
+et al., 2024; Syed-Hasan-8503, 2024) as student                          ROC analysis to maximize MIA accuracy while en-
+models. Llama 3.1 8B (Dubey et al., 2024) is                             suring balanced predicted classes. All experiments
+trained on the ArXiv subset of the Pile (Gao                             are conducted on NVIDIA A5000/A6000 GPUs.
+et al., 2020), with Llama 3.2 3B and Llama 3.2
+                                                                         4.2    Aggregate MIA Accuracy
+1B (Dubey et al., 2024) as student models.
+   For non-member evaluation, we use the built-in                        Table 1 reports aggregate MIA accuracy for teacher-
+non-member split of WikiMIA for Gemma mod-                               student model pairs. Across six model pairs and six
+els (Shi et al., 2024). For all other models, we                         attack methods, student models frequently achieve
+use the WebInstructSub-prometheus dataset (char-                         MIA accuracy comparable to, and in several cases
+goddard, 2024), released in May 2024, after the                          exceeding, that of their teachers. Specifically, the
+model release dates, ensuring it was not used dur-                       teacher model exhibits lower accuracy in 15 cases,
+ing training – a method widely adopted by existing                       the student model in 17 cases, and both models tie
+
+                                                                     4
+      Teacher Model   Student Model             ReCall           Loss            Zlib           Mink           Mink++         Ref Model
+      Pythia          DistilPythia           0.658 / 0.673   0.631 / 0.630   0.234 / 0.290   0.444 / 0.683   0.993 / 0.993   0.620 / 0.636
+                      Gemma 2 2B             0.615 / 0.670   0.606 / 0.661   0.156 / 0.037   0.761 / 0.495   0.688 / 0.404   0.780 / 0.376
+      Gemma 2 27B     Gemma 2 2B Distilled   0.615 / 0.532   0.606 / 0.716   0.156 / 0.101   0.761 / 0.376   0.688 / 0.771   0.780 / 0.358
+                      Gemma 2 9B             0.615 / 0.459   0.606 / 0.505   0.156 / 0.165   0.761 / 0.633   0.688 / 0.450   0.780 / 0.339
+                      Llama 3.2 1B           0.968 / 0.937   0.451 / 0.513   0.497 / 0.567   0.447 / 0.508   0.486 / 0.604   0.563 / 0.563
+      Llama 3.1 8B
+                      Llama 3.2 3B           0.968 / 0.974   0.451 / 0.510   0.497 / 0.515   0.447 / 0.502   0.486 / 0.320   0.563 / 0.563
+
+
+Table 2: Comparison of member-specific MIA accuracy for teacher-student model pairs. Each cell reports teacher /
+student member-specific MIA accuracy, with bold indicating the lower (more privacy-preserving) value for each
+pair and attack method.
+
+
+in 4 cases.                                                              edge distillation also does not consistently reduce
+   We further test whether teacher models con-                           member-specific risk.
+sistently exhibit higher MIA accuracy than their
+distilled student models using a one-sided sign                          4.4    Why May Student Models Exhibit
+test, with the null hypothesis H0 : P (A(T ) >                                  Greater Privacy Leakage?
+A(S)) ≤ 0.5 and alternative hypothesis H1 :                              Teacher and student models differ fundamentally
+P (A(T ) > A(S)) > 0.5, where A(T ) and A(S)                             in their training signals. Teacher models are trained
+denote the teacher and student MIA accuracies,                           solely with ground-truth supervision, whereas stu-
+respectively. Across all comparisons, the teacher                        dent models optimize a mixed objective that com-
+model exhibits higher MIA accuracy in 17 cases,                          bines the ground-truth loss with a distillation loss,
+yielding a p-value of 0.43. We therefore fail to re-                     typically the KL divergence between teacher model
+ject H0 , indicating that knowledge distillation does                    and student model predictions. Consequently, stu-
+not consistently reduce membership inference risk.                       dent models learn from two supervision signals:
+This result challenges the common assumption that                        ground-truth labels and the teacher model’s soft
+model compression alone improves privacy.                                predictions.
+                                                                            These signals are not equally aligned across
+4.3   Member-Specific MIA Accuracy
+                                                                         training data points. For training data points
+Since member-specific privacy risks are more prac-                       that are already vulnerable to MIAs (i.e., MIA
+tically significant than aggregate metrics (Carlini                      on this point is successful) on the teacher model,
+et al., 2022), we explore the member-specific MIA                        the teacher model assigns high probability to the
+accuracy for teacher-student model pairs.                                ground-truth token and exhibits low divergence
+   As illustrated in Table 2, the teacher model                          from the ground-truth distribution. In this case,
+exhibits lower accuracy in 18 cases, the student                         distillation reinforces supervised learning, allow-
+model in 16 cases, and both models tie in 2 cases.                       ing the student model to fit these data points espe-
+For Pythia and Llama families, the student model                         cially well. In contrast, for less vulnerable train-
+member-specific MIA accuracy increases by 9.81%                          ing data points (i.e., MIA is unsuccessful), teacher
+and 2.29%, respectively, compared to the teacher                         model predictions are less confident and deviate
+model. Notably, under the reference-model attack                         more from the ground-truth, introducing noise into
+for the Pythia family, the student model achieves                        the distillation signal and failing to provide clear
+lower aggregate accuracy than the teacher model                          privacy benefits.
+(0.579 vs. 0.648; Table 1) while exhibiting higher                          We quantify this effect using two metrics: the
+member-specific accuracy (0.636 vs. 0.620; Ta-                           teacher model’s probability assigned to the ground-
+ble 2). This demonstrates that aggregate MIA accu-                       truth next token and the KL divergence between
+racy can obscure increased member-specific vulner-                       the teacher model’s predictive distribution and
+ability and that lower overall attack success does                       the ground-truth distribution. As shown in Fig-
+not necessarily imply stronger privacy protection.                       ure 1, attack-vulnerable training data points exhibit
+   We also conduct the one-sided sign test with                          higher next-token probabilities and lower KL diver-
+a similar setting as Section 4.2. Across all com-                        gence, indicating strong alignment between super-
+parisons, the teacher model exhibits higher MIA                          vision signals, whereas less vulnerable data points
+accuracy in 16 cases, giving a p-value of 0.432.                         show the opposite trend. This asymmetry leads
+We again fail to reject H0 , indicating that knowl-                      student models to preferentially learn and overfit
+
+                                                                     5
+                                                                Model            ReCaLL       Loss     Zlib       Min-K   Min-K++    Ref
+
+                                                                                       Evaluated on Vulnerable (Dv )
+
+                                                                Non-Vulnerable    0.250       0.205    0.114      0.364    0.318     0.114
+                                                                Full              1.000       1.000    0.977      0.818    0.864     1.000
+
+                                                                                     Evaluated on Non-vulnerable (Dnv )
+
+                                                                Non-Vulnerable    1.000       0.976    0.976      0.952    0.929     1.000
+                                                                Full              1.000       0.952    0.452      0.833    0.905     1.000
+Figure 1: Teacher & ground-truth alignment stratified                                     Evaluated on Member (D)
+by membership inference vulnerability. Left: Average            Non-Vulnerable    0.593       0.556    0.432      0.630    0.593     0.519
+probability assigned by the teacher model to the ground-        Full              1.000       0.975    0.556      0.827    0.889     1.000
+
+truth next token. Right: KL divergence between the                                     Evaluated on Non-member (D ′ )
+
+teacher model’s predictive distribution and the ground-         Non-Vulnerable    0.963       0.988    0.988      0.877    0.914     1.000
+                                                                Full              0.963       0.975    1.000      0.914    0.877     1.000
+truth distribution.
+                                                               Table 3: MIA accuracies for DistilPythia student models
+already vulnerable points, amplifying the confi-               trained using only non-vulnerable data points vs. trained
+                                                               on the full dataset. Bold entries indicate lower MIA
+dence gap between members and non-members
+                                                               accuracy (stronger privacy).
+and strengthening MIA decision boundaries.
+
+5     Privacy-Preserving Distillation Methods                       Model                 Vulnerable    Non-vulnerable     Members
+                                                                    Non-Vulnerable         972.96              188.06       436.01
+In this section, we develop methods for reducing                    Full                   94.45               149.54       118.21
+
+membership inference risk in distilled models. We
+                                                               Table 4: Perplexity of student models evaluated on the
+first consider a simple data-selection method that
+                                                               Vulnerable, Non-vulnerable, and Member subsets. Bold
+restricts distillation to non-vulnerable training data         entries indicate lower perplexity (better model utility).
+points. Although this approach directly reduces
+exposure to memorized data points, it also weak-
+ens the training signal and can degrade model util-            using DistilPythia derived from a Pythia teacher.
+ity. Motivated by this trade-off, we introduce two             Table 3 reports MIA accuracies for six attacks
+lightweight architectural modifications – bottle-              (ReCaLL, Loss, Zlib, Min-K%, Min-K%++, and
+neck projection and NoNorm – that can be ap-                   Reference-model), stratified by four subsets: Vul-
+plied during distillation to reduce memorization               nerable (Dv ), Non-vulnerable (Dnv ), Member (D),
+while largely preserving utility.                              and Non-member (D′ ). We compare two student
+                                                               model variants: distillation using only Dnv (“Non-
+5.1    Distillation on Non-Vulnerable Data
+                                                               Vulnerable”) and distillation using the full dataset
+We consider a simple data-selection strategy that              D (“Full”).
+uses privacy signals from the teacher model to limit              Restricting distillation to non-vulnerable data
+student model exposure to memorized content. We                points substantially reduces attack success on both
+apply a MIA to the teacher model T on its training             vulnerable and member subsets. Averaged across
+dataset D and partition D into two disjoint subsets:           attacks, the non-vulnerable-only student reduces
+a vulnerable set Dv = {x ∈ D | M (T , x) = 1},                 MIA accuracy by 75.02% on Dv and 35.20% on
+containing data points identified as members by the            D, while achieving comparable accuracy on non-
+attack, and a non-vulnerable set Dnv = {x ∈ D |                member data. These results confirm the privacy
+M (T , x) = 0}. By construction, Dv ∪ Dnv = D                  benefit of excluding highly memorized training
+and Dv ∩ Dnv = ∅.                                              data points during distillation.
+   This partition captures privacy-relevant structure
+                                                                  However, this approach incurs clear utility costs.
+in the teacher model: data points in Dv exhibit
+                                                               Table 4 reports perplexity on vulnerable, non-
+behaviors that are easily distinguishable from non-
+                                                               vulnerable, and member subsets, showing that the
+members, whereas those in Dnv do not. Accord-
+                                                               non-vulnerable-only student model consistently
+ingly, a natural approach is to restrict distillation
+                                                               exhibits higher perplexity, reflecting degraded
+to Dnv , which directly reduces exposure to highly
+                                                               language-model quality due to reduced training
+memorized data points and limits the transfer of
+                                                               data.
+membership signals from teacher to student.
+                                                                  Overall, while simple and effective at reducing
+Empirical Evidence of Effectiveness. We eval-                  membership leakage, non-vulnerable-only distilla-
+uate the non-vulnerable-only distillation strategy             tion substantially weakens the training signal by
+
+                                                           6
+reducing the effective training dataset size. With                  where γ, β ∈ Rn , n is the number of channels, h
+this, it demonstrates that privacy leakage can be                   denotes the hidden state, and ◦ is the Hadamard
+mitigated through data selection, while also high-                  product.
+lighting the need for complementary methods that                       This modification has two key advantages. First,
+reduce leakage without incurring significant utility                NoNorm avoids computing training data statistics,
+loss. This motivates the architectural interventions                eliminating a potential channel through which train-
+introduced next.                                                    ing data information could be memorized and ex-
+                                                                    ploited by MIAs. Second, the transformation in
+5.2    Bottleneck Projection                                        NoNorm improves inference efficiency, yielding a
+Motivated by evidence that larger models are more                   simpler model that is less prone to memorization
+prone to memorization and MIAs (Carlini et al.,                     and thus potentially more robust to MIAs.
+2021), we introduce a simple architectural modifi-
+cation that limits representational capacity: a low-
+                                                                    6       Experimental Evaluation of
+dimensional Bottleneck Projection in the feed-
+                                                                            Privacy-Preserving Distillation Methods
+forward network. Instead of the standard single pro-                We evaluate the effectiveness of the proposed ar-
+jection from hidden dimension H to intermediate                     chitectural interventions – Bottleneck Projection
+size I (typically I ≈ 4H), we first project hidden                  and NoNorm – in reducing MIA vulnerability in
+states into a compact bottleneck space of dimension                 distilled models.
+B ≪ H, followed by expansion to I. This two-step
+projection has parameter cost O(HB + BI), com-                      6.1      Setup and Baselines
+pared to O(HI) for the standard design, yielding                    All experiments use DistilPythia student models
+substantial parameter and computational savings                     trained for 30 epochs.3 When applied, the Bot-
+when B ≪ I.                                                         tleneck Projection uses dimensionality B = 384,
+   Beyond efficiency, the Bottleneck Projection                     reducing the intermediate representation by a factor
+constrains intermediate representations, limiting                   of two relative to the standard setting and providing
+the model’s ability to encode fine-grained, train-                  a favorable privacy-utility trade-off, as validated by
+ing data-specific signals. This restriction reduces                 the ablation study in Appendix B.
+memorization and weakens features exploited by                         We compare four student model variants de-
+MIAs. The Bottleneck Projection method is a                         rived from the same teacher: (i) None, a model
+lightweight modification that integrates seamlessly                 trained with standard distillation with no privacy
+into existing transformer blocks and can be applied                 protection; (ii) Bottleneck Projection, which in-
+only to student models, preserving the capacity of                  corporates a low-dimensional Bottleneck Projec-
+the teacher.                                                        tion (B = 384) in the feed-forward layers; (iii)
+                                                                    NoNorm, which replaces layer normalization with
+5.3    NoNorm                                                       an element-wise affine transformation; and (iv)
+Motivated by Sun et al. (2020), who showed that                     All, which combines Bottleneck Projection and
+replacing layer normalization can simplify model                    NoNorm. Each variant is evaluated using six rep-
+architecture and reduce inference latency2 , we in-                 resentative MIAs, with results reported separately
+troduce NoNorm as a privacy-preserving technique                    for member and non-member data.
+for knowledge distillation in LLMs. More specifi-                   6.2      MIA Accuracies
+cally, the mean and variance computations in layer
+normalization may inadvertently encode informa-                     Table 5 reports MIA accuracy for all student model
+tion about the training data, posing a potential pri-               variants. On member data, the model with no pri-
+vacy risk. To address this concern, we replace layer                vacy protection (None) exhibits the highest attack
+normalization with a simpler element-wise affine                    success across all methods. Introducing Bottleneck
+transformation:                                                     Projection, NoNorm, and their combination (All)
+                                                                    reduces aggregate member-side attack accuracy by
+              NoNorm(h) = γ ◦ h + β,                                9.45%, 4.71%, and 4.49%, respectively, indicating
+                                                                    that both interventions effectively suppress memo-
+   2
+     Although NoNorm has been proposed primarily to reduce          rization signals exploited by MIAs.
+model latency, it has not been studied as a defense mechanism
+                                                                        3
+against MIAs for privacy preservation in the LLM knowledge               We focus on the Pythia family due to computational con-
+distillation scenario.                                              straints.
+
+
+                                                                7
+                              Model                   ReCaLL      Loss     Zlib     Min-K   Min-K++   Ref
+                                                          Evaluated on Member (D)
+                              None                      1.000     1.000   0.802     1.000    0.951    1.000
+                              Bottleneck Projection     0.802     0.951   0.667     0.926    0.901    0.975
+                              NoNorm                    0.988     1.000   0.728     0.926    0.852    1.000
+                              All                       1.000     1.000   0.667     0.938    0.914    1.000
+                                                        Evaluated on Non-member (D ′ )
+                              None                      0.963     0.988   1.000     0.926    0.963    1.000
+                              Bottleneck Projection     0.926     0.975   1.000     0.951    0.926    1.000
+                              NoNorm                    1.000     0.988   1.000     0.988    0.988    1.000
+                              All                       1.000     0.988   1.000     0.963    0.914    1.000
+
+
+Table 5: MIA accuracies for DistilPythia student models under proposed architectural improvements. Bolded
+entries denote the lower MIA accuracy (better privacy).
+
+
+          Model                   Perplexity (Member)                     privacy-utility trade-off: while Bottleneck Pro-
+          None                           68.96                            jection alone reduces membership leakage (as il-
+          Bottleneck Projection          138.44
+          NoNorm                         52.99                            lustrated in Table 5) at some cost to utility (as il-
+          All                            51.68
+                                                                          lustrated in Table 6), combining Bottleneck Pro-
+Table 6: Perplexity on held-out training data points
+                                                                          jection with NoNorm recovers model utility while
+for DistilPythia student models under proposed archi-                     maintaining a substantial reduction in membership
+tectural improvements. Bolded entries denote lower                        inference success.
+perplexity (better language-model utility).
+                                                                          7       Conclusion and Future Work
+                                                                          In this paper, we study how knowledge distilla-
+   On non-member data, attack accuracies remain
+                                                                          tion affects membership inference vulnerability in
+broadly comparable across variants. Relative to
+                                                                          large language models. Across six teacher-student
+the model with no privacy protection, Bottleneck
+                                                                          model pairs and six MIAs, we find that distillation
+Projection slightly reduces non-member accuracy
+                                                                          does not reliably improve privacy: student models
+by 1.05%, while NoNorm and the combined model
+                                                                          can match or exceed their teacher models in ag-
+(All) increase it by 2.19% and 0.46%, respectively.
+                                                                          gregate and member-specific attack success. This
+These changes are small compared to the gains on
+                                                                          arises from mixed supervision during distillation,
+member data. Since member identification con-
+                                                                          where alignment between teacher model predic-
+stitutes the primary privacy risk in membership
+                                                                          tions and ground-truth labels on vulnerable training
+inference (Carlini et al., 2022), improvements on
+                                                                          data points induces overconfident student model
+the member subset are of primary importance.
+                                                                          behaviors.
+   Overall, the results show that the proposed archi-                        We propose three mitigation strategies: restrict-
+tectural interventions substantially reduce member-                       ing distillation to non-vulnerable data, introducing
+specific vulnerability – the dominant privacy failure                     a low-dimensional Bottleneck Projection, and re-
+mode – while largely preserving privacy on non-                           placing layer normalization with NoNorm. While
+member data.                                                              data restriction increases perplexity, the architec-
+                                                                          tural modifications reduce member-specific MIA
+6.3   Model Utility                                                       success without degrading utility.
+We evaluate model utility using perplexity on the                            Future work includes theoretical analyses of
+member subset, as shown in Table 6. Bottleneck                            memorization under mixed supervision, adaptive
+Projection exhibits higher perplexity, reflecting the                     privacy-utility trade-offs, integration with formal
+expected cost of reduced representational capacity.                       privacy mechanisms, and evaluation across broader
+In contrast, NoNorm improves perplexity relative                          model families and tasks.
+to the model with no privacy protection (None),
+and the combined model (All) achieves the low-
+                                                                          Limitations
+est perplexity among all variants, demonstrating                          This work opens several opportunities for further
+that NoNorm effectively mitigates the utility loss                        investigation. First, experiments are restricted to a
+introduced by Bottleneck Projection.                                      subset of model families and teacher-student pair-
+   Overall, the results demonstrate a favorable                           ings (Pythia, Gemma 2, and Llama variants), which
+
+                                                                      8
+leaves open whether the observed amplification of             Nicolas Carlini, Jamie Hayes, Milad Nasr, Matthew
+member-specific leakage generalizes to other archi-             Jagielski, Vikash Sehwag, Florian Tramer, Borja
+                                                                Balle, Daphne Ippolito, and Eric Wallace. 2023b. Ex-
+tectures and different distillation protocols. Sec-
+                                                                tracting training data from diffusion models. In 32nd
+ond, evaluation focuses on a small collection of                USENIX Security Symposium (USENIX Security 23),
+datasets (ArXiv and WikiMIA), so dataset charac-                pages 5253–5270.
+teristics (domain, language, multimodality) may
+affect memorization and attack efficacy. Third, the           chargoddard. 2024. Webinstructsub-prometheus.
+proposed mitigations are assessed empirically, and            R. Chourasia, B. Enkhtaivan, K. Ito, J. Mori, I. Teranishi,
+we do not combine them with mechanisms that                      and H. Tsuchida. 2022. Knowledge cross-distillation
+provide formal privacy guarantees, such as DP-                   for membership privacy. Proceedings on Privacy
+SGD. Addressing these issues will be important                   Enhancing Technologies, 2022(2):362–382.
+next steps to validate the practical utility of the           Ziyao Cui, Minxing Zhang, and Jian Pei. 2025. Learn-
+proposed defenses.                                              ing to attack: Uncovering privacy risks in sequential
+                                                                data releases. arXiv preprint arXiv:2510.24807.
+AI-Generated Content Acknowledgement
+                                                              André Vicente Duarte, Xuandong Zhao, Arlindo L.
+Language models were used to check for grammat-                 Oliveira, and Lei Li. 2024. DE-COP: Detecting copy-
+ical mistakes. Language models were also used to                righted content in language models training data. In
+select appropriate wordings and improve sentence                Proceedings of the 41st International Conference on
+                                                                Machine Learning, volume 235 of Proceedings of
+flow.                                                           Machine Learning Research, pages 11940–11956.
+                                                                PMLR.
+References                                                    Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey,
+AI Anthropic. 2024. The claude 3 model family: Opus,            Abhishek Kadian, Ahmad Al-Dahle, Aiesha Letman,
+  sonnet, haiku. Claude-3 Model Card, 1:1.                      Akhil Mathur, Alan Schelten, Amy Yang, Angela
+                                                                Fan, Anirudh Goyal, Anthony Hartshorn, Aobo Yang,
+Stella Biderman, Hailey Schoelkopf, Quentin Gregory             Archi Mitra, Archie Sravankumar, Artem Korenev,
+  Anthony, Herbie Bradley, Kyle O’Brien, Eric Hal-              Arthur Hinsvark, Arun Rao, Aston Zhang, and 82
+   lahan, Mohammad Aflah Khan, Shivanshu Purohit,               others. 2024. The llama 3 herd of models. CoRR,
+   USVSN Sai Prashanth, Edward Raff, and 1 others.              abs/2407.21783.
+   2023. Pythia: A suite for analyzing large language
+   models across training and scaling. In International       Leo Gao, Stella Biderman, Sid Black, Laurence Gold-
+  Conference on Machine Learning, pages 2397–2430.              ing, Travis Hoppe, Charles Foster, Jason Phang,
+   PMLR.                                                        Horace He, Anish Thite, Noa Nabeshima, Shawn
+                                                                Presser, and Connor Leahy. 2020. The Pile: An
+Cristian Buciluǎ, Rich Caruana, and Alexandru                  800gb dataset of diverse text for language modeling.
+  Niculescu-Mizil. 2006. Model compression. In Pro-             arXiv preprint arXiv:2101.00027.
+  ceedings of the 12th ACM SIGKDD international
+  conference on Knowledge discovery and data mining,          Jianping Gou, Baosheng Yu, Stephen J Maybank, and
+  pages 535–541.                                                 Dacheng Tao. 2021. Knowledge distillation: A
+                                                                 survey. International Journal of Computer Vision,
+Nicholas Carlini, Steve Chien, Milad Nasr, Shuang                129(6):1789–1819.
+  Song, Andreas Terzis, and Florian Tramer. 2022.
+  Membership inference attacks from first principles.         GPT-4 and Crumb. 2023. Distilpythia.
+  In 2022 IEEE symposium on security and privacy
+  (SP), pages 1897–1914. IEEE.                                Daya Guo, Dejian Yang, Haowei Zhang, Junxiao
+Nicholas Carlini, Daphne Ippolito, Matthew Jagielski,           Song, Ruoyu Zhang, Runxin Xu, Qihao Zhu, Shi-
+  Katherine Lee, Florian Tramèr, and Chiyuan Zhang.             rong Ma, Peiyi Wang, Xiao Bi, and 1 others. 2025.
+  2023a. Quantifying memorization across neural lan-            Deepseek-r1: Incentivizing reasoning capability in
+  guage models. In The Eleventh International Con-              llms via reinforcement learning. arXiv preprint
+  ference on Learning Representations, ICLR 2023,               arXiv:2501.12948.
+  Kigali, Rwanda, May 1-5, 2023. OpenReview.net.
+                                                              Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. 2015.
+Nicholas Carlini, Florian Tramer, Eric Wallace,                 Distilling the knowledge in a neural network. arXiv
+  Matthew Jagielski, Ariel Herbert-Voss, Katherine              preprint arXiv:1503.02531.
+  Lee, Adam Roberts, Tom Brown, Dawn Song, Ulfar
+  Erlingsson, and 1 others. 2021. Extracting training         Abhyuday Jagannatha, Bhanu Pratap Singh Rawat, and
+  data from large language models. In 30th USENIX               Hong Yu. 2021. Membership inference attack suscep-
+  security symposium (USENIX Security 21), pages                tibility of clinical language models. arXiv preprint
+  2633–2650.                                                    arXiv:2104.08305.
+
+
+                                                          9
+Maciej Jagielski, Mahyar Nasr, Kevin Lee, Chelsea A.            Weijia Shi, Anirudh Ajith, Mengzhou Xia, Yangsibo
+ Choquette-Choo, Nicholas Carlini, and Florian                   Huang, Daogao Liu, Terra Blevins, Danqi Chen, and
+ Tramer. 2023. Students parrot their teachers: Mem-              Luke Zettlemoyer. 2024. Detecting pretraining data
+ bership inference on model distillation. In Advances            from large language models. In The Twelfth Interna-
+ in Neural Information Processing Systems (NeurIPS               tional Conference on Learning Representations.
+ 2023).
+                                                                Reza Shokri, Marco Stronati, Congzheng Song, and Vi-
+Xiaoqi Jiao, Yichun Yin, Lifeng Shang, Xin Jiang, Xiao            taly Shmatikov. 2017. Membership inference attacks
+  Chen, Linlin Li, Fang Wang, and Qun Liu. 2020.                  against machine learning models. In 2017 IEEE sym-
+  TinyBERT: Distilling BERT for natural language un-              posium on security and privacy (SP), pages 3–18.
+  derstanding. In Findings of the Association for Com-            IEEE.
+  putational Linguistics: EMNLP 2020, pages 4163–
+  4174, Online. Association for Computational Lin-              Kaitao Song, Hao Sun, Xu Tan, Tao Qin, Jianfeng Lu,
+  guistics.                                                       Hongzhi Liu, and Tie-Yan Liu. 2020. Light{paff}: A
+                                                                  two-stage distillation framework for pre-training and
+Zhenzhong Lan, Mingda Chen, Sebastian Goodman,                    fine-tuning.
+  Kevin Gimpel, Piyush Sharma, and Radu Soricut.
+  2020. Albert: A lite bert for self-supervised learning        Siqi Sun, Yu Cheng, Zhe Gan, and Jingjing Liu. 2019.
+  of language representations. In International Confer-           Patient knowledge distillation for bert model com-
+  ence on Learning Representations.                               pression. pages 4314–4323.
+Kevin J Liang, Weituo Hao, Dinghan Shen, Yufan Zhou,            Zhiqing Sun, Hongkun Yu, Xiaodan Song, Renjie Liu,
+  Weizhu Chen, Changyou Chen, and Lawrence Carin.                 Yiming Yang, and Denny Zhou. 2020. MobileBERT:
+  2020. Mixkd: Towards efficient distillation of large-           a compact task-agnostic BERT for resource-limited
+  scale language models. Arxiv preprint.                          devices. In Proceedings of the 58th Annual Meet-
+                                                                  ing of the Association for Computational Linguistics,
+Yang Liu, Jiahuan Cao, Chongyu Liu, Kai Ding, and                 pages 2158–2170, Online. Association for Computa-
+  Lianwen Jin. 2025. Datasets for large language mod-             tional Linguistics.
+  els: A comprehensive survey. Artificial Intelligence
+  Review, 58(12):403.                                           Syed-Hasan-8503. 2024. Gemma-2-2b-it-distilled.
+Matthieu Meeus, Shubham Jain, Marek Rei, and Yves-              X. Tang, S. Mahloujifar, L. Song, V. Shejwalkar,
+ Alexandre de Montjoye. 2024. Did the neurons read                M. Nasr, A. Houmansadr, and P. Mittal. 2022.
+ your book? document-level membership inference                   Mitigating membership inference attacks by self-
+ for large language models. In 33rd USENIX Security               distillation. In Proceedings of the 31st USENIX Se-
+ Symposium (USENIX Security 24), pages 2369–2385.                 curity Symposium (USENIX Security 2022).
+Matthieu Meeus, Igor Shilov, Shubham Jain, Manuel
+                                                                Xinyu Tang, Richard Shin, Huseyin A Inan, Andre
+ Faysse, Marek Rei, and Yves-Alexandre de Mon-
+                                                                  Manoel, Fatemehsadat Mireshghallah, Zinan Lin,
+ tjoye. 2025. Sok: Membership inference attacks on
+                                                                  Sivakanth Gopi, Janardhan Kulkarni, and Robert
+ llms are rushing nowhere (and how to fix it). In
+                                                                  Sim. 2023. Privacy-preserving in-context learning
+ 2025 IEEE Conference on Secure and Trustworthy
+                                                                  with differentially private few-shot generation. arXiv
+ Machine Learning (SaTML), pages 385–401. IEEE.
+                                                                  preprint arXiv:2309.11765.
+Maximilian Mozes, Xuanli He, Bennett Kleinberg, and
+ Lewis D Griffin. 2023. Use of llms for illicit pur-            Gemma Team, Morgane Riviere, Shreya Pathak,
+ poses: Threats, prevention measures, and vulnerabili-            Pier Giuseppe Sessa, Cassidy Hardin, Surya Bhupati-
+ ties. arXiv preprint arXiv:2308.12833.                           raju, Léonard Hussenot, Thomas Mesnard, Bobak
+                                                                  Shahriari, Alexandre Ramé, and 1 others. 2024.
+Adriana Romero, Nicolas Ballas, Samira Ebrahimi Ka-               Gemma 2: Improving open language models at a
+  hou, Antoine Chassang, Carlo Gatta, and Yoshua                  practical size. arXiv preprint arXiv:2408.00118.
+  Bengio. 2015. Fitnets: Hints for thin deep nets. In
+  3rd International Conference on Learning Represen-            Inar Timiryasov and Jean-Loup Tastet. 2023. Baby
+  tations, ICLR 2015, San Diego, CA, USA, May 7-9,                 llama: knowledge distillation from an ensemble of
+  2015, Conference Track Proceedings.                              teachers trained on a small dataset with no perfor-
+                                                                   mance penalty. In Proceedings of the BabyLM Chal-
+Victor Sanh, Lysandre Debut, Julien Chaumond, and                  lenge at the 27th Conference on Computational Nat-
+  Thomas Wolf. 2019. Distilbert, a distilled version               ural Language Learning, pages 279–289, Singapore.
+  of BERT: smaller, faster, cheaper and lighter. CoRR,            Association for Computational Linguistics.
+  abs/1910.01108.
+                                                                Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier
+V. Shejwalkar and A. Houmansadr. 2021. Membership                 Martinet, Marie-Anne Lachaux, Timothée Lacroix,
+   privacy for machine learning models through knowl-             Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal
+   edge transfer. In Proceedings of the Thirty-Fifth              Azhar, and 1 others. 2023. Llama: Open and effi-
+   AAAI Conference on Artificial Intelligence (AAAI               cient foundation language models. arXiv preprint
+   2021).                                                         arXiv:2302.13971.
+
+
+                                                           10
+Cheng Wang, Yiwei Wang, Bryan Hooi, Yujun Cai,                   Table 7: Optimal hyperparameters selected via cross-
+  Nanyun Peng, and Kai-Wei Chang. 2024. Con-recall:              validation for Min-K%, Min-K%++, and ReCaLL
+  Detecting pre-training data in llms via contrastive            across all evaluated target models.
+  decoding. arXiv preprint arXiv:2409.03363.
+                                                                   Model                    Min-K% (k)          Min-K%++ (k)      ReCaLL Prefix
+Lauren Watson, Chuan Guo, Graham Cormode, and                      Pythia                         0.10              0.50                7
+                                                                   DistilPythia                   0.50              0.30                7
+  Alexandre Sablayrolles. 2022. On the importance of               Gemma 2 27B                    0.15              0.25                5
+  difficulty calibration in membership inference attacks.          Gemma 2 9B                     0.20              0.90               30
+                                                                   Gemma 2 2B                     0.20              0.10               28
+  In International Conference on Learning Representa-              Gemma 2 2B Distilled           0.40              0.20               28
+  tions.                                                           Llama 3.1 8B                   0.70              0.10               20
+                                                                   Llama 3.2 1B                   0.90              0.10               22
+                                                                   Llama 3.2 3B                   0.90              0.10               22
+Roy Xie, Junlin Wang, Ruomin Huang, Minxing Zhang,
+  Rong Ge, Jian Pei, Neil Zhenqiang Gong, and
+  Bhuwan Dhingra. 2024. ReCaLL: Membership infer-                Table 8: Ablation over Bottleneck Projection dimen-
+  ence via relative conditional log-likelihoods. In Pro-         sion B, measured using MIA accuracies. Within each
+  ceedings of the 2024 Conference on Empirical Meth-             column, bold indicates the lowest accuracy (best for
+  ods in Natural Language Processing, pages 8671–                privacy) and underline indicates the highest accuracy
+  8689, Miami, Florida, USA. Association for Compu-              (worst for privacy) across different B values.
+  tational Linguistics.
+                                                                   B       ReCaLL         Loss           Zlib    Min-K     Min-K++          Ref
+Xiaohan Xu, Ming Li, Chongyang Tao, Tao Shen,                                             Evaluated on Member (D)
+  Reynold Cheng, Jinyang Li, Can Xu, Dacheng Tao,
+                                                                   48        0.877        0.963      0.654       0.864         0.877     0.988
+  and Tianyi Zhou. 2024. A survey on knowledge dis-                96        0.864        0.914      0.654       0.938         0.864     0.938
+  tillation of large language models. arXiv preprint               192       0.926        0.975      0.679       0.889         0.914     0.988
+  arXiv:2402.13116.                                                384       0.802        0.951      0.667       0.926         0.901     0.975
+                                                                   768       0.926        0.975      0.704       0.889         0.938     1.000
+                                                                                      Evaluated on Non-member (D ′ )
+Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and
+  Somesh Jha. 2018. Privacy risk in machine learning:              48        0.889        0.951      1.000       0.951         0.938     0.988
+                                                                   96        0.852        0.975      1.000       0.852         0.938     1.000
+  Analyzing the connection to overfitting. In 2018                 192       0.926        0.951      1.000       0.951         0.914     0.988
+  IEEE 31st computer security foundations symposium                384       0.926        0.975      1.000       0.951         0.926     1.000
+  (CSF), pages 268–282. IEEE.                                      768       0.938        0.963      1.000       0.963         0.951     0.988
+
+
+Minxing Zhang, Yi Yang, Roy Xie, Bhuwan Dhingra,
+  Shuyan Zhou, and Jian Pei. 2025. Generalizability              all other training hyperparameters and train Dis-
+  of large language model-based agents: A comprehen-
+  sive survey. arXiv preprint arXiv:2509.16330.
+                                                                 tilPythia student variants for 30 epochs while vary-
+                                                                 ing B ∈ {48, 96, 192, 384, 768}. We report MIA
+Rongzhi Zhang, Jiaming Shen, Tianqi Liu, Jialu Liu,              accuracies for six representative attacks (ReCaLL,
+  Michael Bendersky, Marc Najork, and Chao Zhang.                Loss, Zlib, Min-K%, Min-K%++, and Reference-
+  2023. Do not blindly imitate the teacher: Loss per-            model) and perplexity measured on the member
+  turbation for knowledge distillation.
+                                                                 subset.
+J. Zheng, Y. Cao, and H. Wang. 2021. Resisting mem-
+   bership inference attacks through knowledge distilla-         Findings. The privacy attack results are shown in
+   tion. Neurocomputing, 452:114–126.                            Table 8. For the member side, smaller Bottleneck
+                                                                 Projection dimensions often reduce MIA accuracy.
+A    Optimal MIA Hyperparameters                                 In particular, B = 768 attains the highest MIA
+                                                                 accuracy across 5 of the 6 MIA methods, and there
+This appendix reports the optimal hyperparameters
+                                                                 is a general decreasing trend in MIA accuracy as
+selected via cross-validation for the MIAs evalu-
+                                                                 B decreases. For the non-member case, we also
+ated in this work, as described in Section 4.1. We
+                                                                 observe that B = 768 achieves the highest MIA
+report the selected value of k for Min-K% and
+                                                                 accuracy across 4 of the 6 MIA methods, and a
+Min-K%++, and the prefix length for ReCaLL in
+                                                                 similar decreasing trend as before. Therefore, we
+Table 7.
+                                                                 conclude that a bottleneck indeed has the ability to
+                                                                 limit memorization and thus vulnerability to MIA.
+B    Ablation Study: Bottleneck Projection
+     Dimensionality                                                 The perplexity results are shown in Table 9. Per-
+                                                                 plexity on members generally improves as B in-
+Setup. We evaluate the effect of the Bottleneck                  creases; the largest B tested (B = 768) attains
+Projection dimensionality B on MIA vulnerabil-                   the lowest perplexity (best utility, 134.99), whereas
+ity and model utility. For this analysis, we fix                 B = 96 produced the worst perplexity (218.67). In-
+
+                                                            11
+Table 9: Perplexity on member subset for different Bot-
+tleneck Projection dimensions B. Underlined values
+indicate highest perplexity (worst utility); bold values
+indicate lowest perplexity (best utility).
+
+              B      Perplexity (Member)
+              48           200.17
+              96           218.67
+              192          161.56
+              384          138.44
+              768          134.99
+
+
+
+termediate values (B = 192 and B = 384) provide
+a compromise between privacy and utility.
+
+
+
+
+                                                           12
+

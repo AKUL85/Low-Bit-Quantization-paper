@@ -1,0 +1,1263 @@
+                                                                           Label-Only Membership Inference Attacks
+
+
+                                                          Christopher A. Choquette-Choo 1 Florian Tramèr 2 Nicholas Carlini 3 Nicolas Papernot 1
+
+
+                                                                      Abstract                                  cause harm—it leaks information about specific individuals
+                                                                                                                instead of the entire population. Consider a model trained
+                                                  Membership inference is one of the simplest pri-
+                                                                                                                to learn the link between a cancer patient’s morphological
+                                                  vacy threats faced by machine learning models
+                                                                                                                data and their reaction to some drug. An adversary with a
+arXiv:2007.14321v3 [cs.CR] 5 Dec 2021
+
+
+
+
+                                                  that are trained on private sensitive data. In this
+                                                                                                                victim’s morphological data and query access to the trained
+                                                  attack, an adversary infers whether a particular
+                                                                                                                model cannot directly infer if the victim has cancer. How-
+                                                  point was used to train the model, or not, by ob-
+                                                                                                                ever, inferring that the victim’s data was part of the model’s
+                                                  serving the model’s predictions. Whereas current
+                                                                                                                training set reveals that the victim indeed has cancer.
+                                                  attack methods all require access to the model’s
+                                                  predicted confidence score, we introduce a label-             Existing MI attacks exploit the higher confidence that mod-
+                                                  only attack that instead evaluates the robustness             els exhibit on their training data (Pyrgelis et al., 2017; Truex
+                                                  of the model’s predicted (hard) labels under per-             et al., 2018; Hayes et al., 2019; Salem et al., 2018). An
+                                                  turbations of the input, to infer membership. Our             adversary queries the model on a candidate data point to
+                                                  label-only attack is not only as-effective as at-             obtain the model’s confidence and infers the candidate’s
+                                                  tacks requiring access to confidence scores, it               membership in the training set based on a decision rule. The
+                                                  also demonstrates that a class of defenses against            difference in prediction confidence is largely attributed to
+                                                  membership inference, which we call “confidence               overfitting (Shokri et al., 2016; Yeom et al., 2018).
+                                                  masking” because they obfuscate the confidence
+                                                                                                                A large body of work has been devoted to understanding
+                                                  scores to thwart attacks, are insufficient to prevent
+                                                                                                                and mitigating MI leakage in ML models. Existing defense
+                                                  the leakage of private information. Our experi-
+                                                                                                                strategies fall into two broad categories and either
+                                                  ments show that training with differential privacy
+                                                  or strong `2 regularization are the only current                  (1) reduce overfitting (Truex et al., 2018; Shokri et al.,
+                                                  defenses that meaningfully decrease leakage of                        2016; Salem et al., 2018); or,
+                                                  private information, even for points that are out-
+                                                  liers of the training distribution.                               (2) perturb a model’s predictions so as to minimize the suc-
+                                                                                                                        cess of known membership attacks (Nasr et al., 2018a;
+                                                                                                                        Jia et al., 2019; Yang et al., 2020).
+                                             1. Introduction                                                    Defenses in (1) use regularization techniques or increase the
+                                             Machine learning algorithms are often trained on sensitive         amount of training data to reduce overfitting. In contrast, the
+                                             or private user information, e.g., medical records (Stanfill       adversary-aware defenses of (2) explicitly aim to minimize
+                                             et al., 2010), conversations (Devlin et al., 2018), or financial   the MI advantage of a particular attack. They do so either
+                                             information (Ngai et al., 2011). Trained models can inad-          by modifying the training procedure (e.g., an additional loss
+                                             vertently leak information about their training data (Shokri       penalty) or the inference procedure after training. These de-
+                                             et al., 2016; Carlini et al., 2019)—violating users’ privacy.      fenses implicitly or explicitly rely on a strategy that we call
+                                                                                                                confidence-masking1 , where the MI signal in the model’s
+                                             In perhaps the simplest form of information leakage, mem-          confidence scores is masked to thwart existing attacks.
+                                             bership inference (MI) (Shokri et al., 2016) attacks enable
+                                             an adversary to determine whether or not a data point was          We introduce label-only MI attacks. Our attacks are more
+                                             used in the training data. Revealing just this information can     general: an adversary need only obtain (hard) labels—
+                                                                                                                without prediction confidences—of the trained model. This
+                                        1
+                                            University of Toronto and Vector Institute 2 Stanford University    threat model is more realistic, as ML models deployed in
+                                             3
+                                               Google. Correspondence to: Christopher A. Choquette-Choo         user-facing products need not expose raw confidence scores.
+                                             <choquette.christopher@gmail.com>.                                 Thus, our attacks can be mounted on any ML classifier.
+
+                                             Proceedings of the 38 th International Conference on Machine       1
+                                                                                                                    Similar to gradient masking from the adversarial examples litera-
+                                             Learning, PMLR 139, 2021. Copyright 2021 by the author(s).             ture (Papernot et al., 2017).
+                                          Label-Only Membership Inference Attacks
+
+In the label-only setting, a naive baseline predicts misclas-    Yeom et al. (2018) investigate how querying related inputs
+sified points as non-members. Our focus is surpassing this       x0 to x can improve MI. Song et al. (2019) explore how mod-
+baseline. To this end, we will have to make multiple queries     els explicitly trained to be robust to adversarial examples
+to the target model. We show how to extract fine-grained MI      can become more vulnerable to MI (similar to our analysis
+signal by analyzing a model’s robustness to perturbations        of data augmentation in § 6). Both works are crucially dif-
+of the target data, which reveals signatures of its decision     ferent because they use a different attack methodology and
+boundary geometry. Our adversary queries the model for           assume access to the confidence scores. Sablayrolles et al.
+predicted labels on augmentations of data points (e.g., trans-   (2019) demonstrate that black-box attacks (like ours) can
+lations in vision domains) as well as adversarial examples.      approximate white-box attacks by effectively estimating the
+                                                                 model loss for a data point. Refer to Appendix § A for a
+                                                                 detailed background, including on defenses.
+We make the following contributions. In § 5.1, we in-
+troduce the first label-only attacks, which match confidence-
+vector attacks. By combining them, we outperform all oth-
+                                                                 3. Attack Model Design
+ers. In § 5.2, 5.3 and 5.4, we show that confidence masking      Our proposed MI attacks improve on existing attacks by
+is not a viable defense to privacy leakage, by breaking two      (1) combining multiple strategically perturbed samples
+canonical defenses that use it—MemGuard and Adversarial          (queries) as a fine-grained signal of the model’s decision
+Regularization. In § 6, we evaluate two additional tech-         boundary, and (2) operating in a label-only regime. Thus,
+niques to reducing overfitting: data augmentation and trans-     our attacks pose a threat to any query-able ML service.
+fer learning. We find that data augmentation can worsen MI
+leakage while transfer learning can mitigate it. In § 7, we      3.1. A Naive Baseline: The Gap Attack
+introduce “outlier MI”: a stronger property that defenses
+should satisfy to protect MI of worst-case inputs; at present,   Label-only MI attacks face a challenge of granularity. For
+differentially private training and (strong) L2 regulariza-      any query x, our attack model’s information is limited to
+tion appear to be the only effective defenses. Our code          only the predicted class-label, argmaxi h(x)i . A simple
+is available at https://github.com/cchoquette/                   baseline attack (Yeom et al., 2018)—that predicts any mis-
+membership-inference.                                            classified data point as a non-member of the training set—is
+                                                                 a useful benchmark to assess the extra (non-trivial) infor-
+                                                                 mation that MI attacks, label-only or otherwise, can extract.
+2. Background and Related Works                                  We call this baseline the gap attack because its accuracy is
+Membership inference attacks (Shokri et al., 2016) are a         directly related to the gap between the model’s accuracy on
+form of privacy leakage that identify if a given data sample     training data (acctrain ) and held out data (acctest ):
+was in a machine learning model’s training dataset. Given a
+                                                                                 1/2 + (acctrain − acctest )/2 ,            (1)
+sample x and access to a trained model h, the adversary uses
+a classifier or decision rule fh to compute a membership         where acctrain , acctest ∈ [0, 1]. To exploit additional leak-
+prediction f (x; h) ∈ {0, 1}, with the goal that f (x; h) =      age on top of this baseline attack (achieve non-trival MI),
+1 whenever x is a training point. The main challenge in          any label-only adversary must necessarily make additional
+mounting a MI attack is creating the attack classifier f ,       queries to the model. To the best of our knowledge, this
+under various assumptions about the adversary’s knowledge        trivial baseline is the only attack proposed in prior work that
+of h and its training data distribution. Most prior work         uses only the predicted label, y = argmaxi h(x)i .
+assumes that an adversary has only black-box access to the
+trained model h, via a query interface that on input x returns
+                                                                 3.2. Attack Intuition
+part or all of the confidence vector h(x) ∈ [0, 1]C (for a
+classification task with C classes).                             Our strategy is to compute label-only “proxies” for the
+                                                                 model’s confidence by evaluating its robustness to strategic
+The attack classifier f is often trained on a local shadow
+                                                                 input perturbations of x, either synthetic (i.e., data aug-
+(or, source) model ĥi , which is trained on the same (or
+                                                                 mentation) or adversarial (examples) (Szegedy et al., 2013).
+a similar) distribution as h’s training data. Because the
+                                                                 Following a max-margin perspective, we predict that data
+adversary trained ĥi , they can assign membership labels
+                                                                 points that exhibit high robustness are training data points.
+to any input x, and use this dataset to train f . Salem et al.
+                                                                 Works in the adversarial example literature share a similar
+(2018) later showed that this strategy succeeds even when
+                                                                 perspective that non-training points are closer to the decision
+the adversary only has data from a different, but similar,
+                                                                 boundary and thus more susceptible to perturbations (Tanay
+task and that shadow models are unnecessary: a threshold
+                                                                 & Griffin, 2016; Tian et al., 2018; Hu et al., 2019).
+predicting f (x; h) = 1 when the max prediction confidence,
+maxi h(x), is above a tuned threshold, suffices.                 Our intuition for leveraging robustness is two-fold. First,
+                                                Label-Only Membership Inference Attacks
+
+models trained with data augmentation have the capacity                   intuition that this distance can be a proxy for confidence of
+to overfit to them (Zhang et al., 2016). Thus, we evalu-                  linear models (see § 3.2) to deep neural networks.
+ate any “effective” train-test gap on the augmented dataset
+                                                                          Recall that confidence-thresholding attacks predict highly
+by evaluating x and its augmentations, giving us a more
+                                                                          confident samples as members (Salem et al., 2018). Given
+fine-grained MI signal. For models not trained using aug-
+                                                                          some estimate disth (x, y) of a point’s `2 -distance to the
+mentation, their robustness to perturbations can be a proxy
+                                                                          model’s boundary, we predict x a member if disth (x, y) >
+for model confidence. Given the special case of (binary)
+                                                                          τ for some threshold τ . We define disth (x, y) = 0 for
+logistic regression models, with a learned weight vector w
+                                                                          misclassified points, where argmaxi h(x)i 6= y, because no
+and bias b, the model will output a confidence score for the
+positive class of the form: h(x) := σ(w> x + b), where                    perturbation was needed. We tune τ on a shadow ĥi , and
+σ(t) = 1+e1 −t ∈ (0, 1) is the logistic function.                         find that even crude estimates, e.g., Gaussian noise, can lead
+                                                                          to nearly comparable attacks (see § 5.5). We now discuss
+Here, there is a monotone relationship between the con-                   methods for estimating dist(x, y).
+fidence at x and the Euclidean distance to the model’s
+decision boundary. This distance is (w> x + b)/||w||2 =                   A White-Box Baseline for estimating dist(x, y) is an ide-
+σ −1 (h(x))/||w||2 . Thus, obtaining a point’s distance to the            alized white-box attack and is therefore not label-only. We
+boundary yields the same information as the confidence                    use adversarial-examples generated by the Carlini and Wag-
+score. Computing this distance is exactly the problem of                  ner attack (Carlini & Wagner, 2017): given (x, y) the attack
+finding the smallest adversarial perturbation, which can be               tries to find the closest point x0 to x in the Euclidean norm,
+done using label-only access to a classifier (Brendel et al.,             such that argmax h(x0 ) 6= y.
+2017; Chen et al., 2019). Our thesis is that this relation-
+ship will persist for deep, non-linear models. This thesis                Label-only attacks use only black-box access. We rely
+is supported by prior work that suggests that deep neural                 on label-only adversarial example attacks (Brendel et al.,
+networks can be closely approximated by linear functions                  2017; Chen et al., 2019). These attacks start from a random
+in the vicinity of the data (Goodfellow et al., 2014).                    point x0 that is misclassified, i.e., h(x0 ) 6= y. They then
+                                                                          “walk” along the boundary while minimizing the distance
+3.3. Data Augmentation                                                    to x. We use “HopSkipJump” (Chen et al., 2019), which
+                                                                          closely approximates stronger white-box attacks.
+Our data augmentation attacks create a MI classifier f (x; h)
+for a model h. Given a target point (x0 , ytrue ), the adver-
+                                                                          Robustness to random noise is a simpler approach based
+sary trains f to output f (x0 , h) = 1, if x0 was a training
+                                                                          on random perturbations. Again, our intuition stems from
+member. To do this, they tune f to maximize MI accuracy
+                                                                          linear models: a point’s distance to the boundary is directly
+on a source (or ”shadow”) model assuming knowledge of
+                                                                          related to the model’s accuracy when it is perturbed by
+the target model’s architecture and training data distribution.
+                                                                          isotropic Gaussian noise (Ford et al., 2019). We compute
+They then “transfer” f to perform MI by querying the black-
+                                                                          a proxy for dh (x, y) by evaluating the accuracy of h on N
+box model h. Using x0 , we create additional data points
+                                                                          points x̂i = x + N (0, σ 2 · I), where σ is tuned on ĥ. For
+{x̂1 , . . . , x̂N } via different data augmentation strategies, de-
+                                                                          binary features we instead use Bernoulli noise: each xj ∈ x
+scribed below. We query the target model h (ĥ in tuning) to
+obtain labels (y0 , y1 , . . . , yN ) ← (h(x), h(x̂1 ), . . . h(x̂N )).   is flipped with probability p, which is tuned on ĥ.
+Let bi ← I (ytrue = (yi )) be the indicator function for
+whether the i-th queried point was misclassified. Finally, we             Many signals for robustness can be combined to im-
+apply f (b0 , . . . , bN ) → {0, 1} to classify x0 .                      prove the attack performance. We evaluate dh (x, y) for
+                                                                          augmentations of x from § 3.3. We only evaluate this attack
+We experiment with two common data augmentations in the                   where indicated due to its high query cost (see § 5.5).
+computer vision domain: image rotations and translations.
+For rotations, we generate N = 3 images as rotations
+                                                                          4. Evaluation Setup
+by a magnitude ±r◦ for r ∈ [1, 15]. For translations, we
+generate N = 4d+1 translated images satisfying |i|+|j| =                  Our evaluation is aimed at understanding how label-only
+d for a pixel bound d, where we horizontal shift by ±i and                MI attacks compare with prior attacks that rely on access
+vertical shift by ±j. In both we include the source image.                to a richer query interface. To this end, we use an identi-
+                                                                          cal evaluation setup as prior works (Nasr et al., 2018b;
+3.4. Decision Boundary Distance                                           Shokri et al., 2016; Long et al., 2017; Truex et al., 2018;
+                                                                          Salem et al., 2018) (see Appendix § B). We answer the
+These attacks predict membership using a point’s distance
+                                                                          following questions in our evaluation, § 5, § 6 and § 7:
+to the model’s decision boundary. Here, we extend the
+                                                                            1. Can label-only MI attacks match prior attacks that use
+                                                  Label-Only Membership Inference Attacks
+
+        the model’s (full) confidence vector?                               larger training datasets is an important area of future work.
+     2. Are defenses against confidence-based MI attacks al-
+        ways effective against label-only attacks?                          5. Evaluation of Label-Only Attacks
+     3. What is the query complexity of label-only attacks?                 5.1. Label-Only Attacks Match Confidence-Vector
+     4. Which defenses prevent both label-only and full                          Attacks
+        confidence-vector attacks?                                          We first focus on question 1). Recall from § 3.1 that any
+To evaluate an attack’s success, we pick a balanced set of                  label-only attack (with knowledge of y) is always trivially
+points from the task distribution, of which half come from                  lower-bounded by the baseline gap attack of Yeom et al.
+the target model’s training set. We measure attack success                  (2018), predicting any misclassified point as a non-member.
+as overall MI accuracy but find F1 scores to approximately
+                                                                            Our main result is that our label-only attacks consistently
+match, with near 100% recall. See Supplement § B.2 for
+                                                                            outperform the gap attack and perform on-par with prior
+further discussion on this evaluation.
+                                                                            confidence-vector attacks; by combining attacks, we can
+Overall, we stress that our main goal is to show that in                    even surpass the canonical confidence-vector attacks.
+settings where MI attacks have been shown to succeed, a
+                                                                            Observing Figure 1 and Table 1 (a) and (c), we see that
+label-only query interface is sufficient. In general, we should
+                                                                            the confidence-vector attack outperforms the baseline gap
+not expect our label-only attacks to exceed the performance
+                                                                            attack, demonstrating that it exploits non-trivial MI. Re-
+of prior MI attacks since the former uses strictly less infor-
+                                                                            markably, we find that our label-only boundary distance
+mation from queries than the latter. There are three notable
+                                                                            attack performs at least on-par with the confidence-vector
+exceptions: our combined attack2 (§ 5.1), “confidence mask-
+                                                                            attack. Moreover, our simpler but more query efficient (see
+ing” defenses (§ 5.2), and models trained with significant
+                                                                            § 5.5) data augmentation attacks also consistently outper-
+data augmentation (§ 6.1). In the latter two cases, we find
+                                                                            form the baseline but fall short of the confidence-vector
+that existing attacks severely underestimate MI.
+                                                                            attacks. Finally, combining these two label-only attacks, we
+                                                                            can consistently outperform every other attack. These mod-
+4.1. Attack Setup
+                                                                            els were not trained with data augmentation; in § 6.1, we
+We provide a detailed account of model architectures and                    find that when they are, our data augmentation attacks out-
+training procedures in Supplement § B.1 and of our threat                   perform all others. Finally, we verify that as the training set
+model in Supplement § C. We evaluate our attacks on 8                       size increases, all attacks monotonically decrease because
+datasets used by the canonical work of Shokri et al. (2016).                the train-test gap is reduced. Note that on CIFAR-100, we
+These include 3 computer vision tasks3 , which are our main                 experiment with the largest training subset possible: 30,000
+focus because of the importance of data augmentation to                     data points, since we use the other half as the source model
+them, and 4 non-computer-vision tasks4 to showcase our                      training set (and target model non-members).
+attacks’ transferability. We train target neural networks on
+subsets of the original training data, exactly as performed                 Beyond Images We show that our label-only attacks can
+by Shokri et al. (2016) and several later works (in both data               be applied outside of the image domain in Table 2. Our label-
+amount and train-test gap). Controlling the training set size               only attack evaluates a model’s accuracy under random
+lets us control the amount of overfitting, which strongly in-               perturbations, by adding Gaussian noise for continuous-
+fluences the strength of MI attacks (Yeom et al., 2018). Prior              featured inputs, and flipping binary values according to
+work has almost exclusively studied (confidence-based) MI                   Bernoulli noise (see § 3.4). Using 10,000 queries, our at-
+attacks on these small datasets where models exhibit a high                 tacks closely match (at most 4 percentage-point degradation)
+degree of overfitting. Recall that our goal is to show that                 confidence-based attacks. Note that our attacks could also
+label-only attacks match confidence-based approaches: scal-                 be instantiated in audio or natural language domains, using
+ing MI attacks (whether confidence-based or label-only) to                  existing adversarial examples attacks (Carlini & Wagner,
+                                                                            2018) and data augmentations (Zhang et al., 2015).
+2
+    Note that this attack’s performance exceeds prior confidence-
+    vector attacks, but that we do not test its confidence-vector analog.
+    Our results indicate that it should perform comparably.                 5.2. Breaking Confidence Masking Defenses
+3
+    MNIST, CIFAR-10, and CIFAR-100:      https://www.                       Answering question 2), we showcase an example where
+    tensorflow.org/api_docs/python/tf/keras/datasets                        our label-only attacks outperform prior attacks by a sig-
+4
+    Adult     Dataset:        http://archive.ics.uci.edu/ml/                nificant margin, despite the strictly more restricted query
+    datasets/Adult                                                          interface that they assume. We evaluate defenses against
+    Texas-100,      Purchase-100,       and     Locations      datasets:    MI attacks and show that while these defenses do protect
+    https://github.com/privacytrustlab/datasets
+                                                                            against existing confidence-vector attacks, they have little
+                                                                           Label-Only Membership Inference Attacks
+
+                                                                                                Table 1. Accuracy of MI attacks on CIFAR-100 and MNIST.
+                        90                                                                      The target models are trained using 30,000 data points for CIFAR-
+                                                                                                100 and 1,000 for MNIST. Tables (a) and (c) report results without
+                                                                                                any defense; (b) and (d) with MemGuard (Jia et al., 2019), which
+   Attack Accuracy, %
+
+
+
+
+                        80
+                                                                                                prevents the confidence-vector attacks via “confidence masking”.
+                                                                                                ‘Combined’ refers to the boundary and translation attack. Results
+                        70
+                                                                                                that are affected by confidence masking are marked in red.
+                                                        Attack Model                             (a) CIFAR-100 Undefended           (b) CIFAR-100 MemGuard
+                        60          Confidence-Vector           Boundary Distance
+                                    Data Augmentation           Boundary & Translation
+                                                                                                 Attack              Accuracy       Attack              Accuracy
+                                    Gap Attack                  Confidence-Vector MemGuard       Gap attack              83.5       Gap attack              83.5
+                        50
+                                                                                                 Confidence-vector       88.1       Confidence-vector       50.0
+                                                                                                 Data augmentation       84.6       Data augmentation       84.6
+                               0       5000     10000       15000      20000   25000    30000
+                                              Number of Training Data Points
+                                                                                                 Boundary distance       88.0       Boundary distance       88.0
+                                                                                                 Combined                89.2       Combined                89.2
+Figure 1. Accuracy of MI attacks on CIFAR-10. We evaluate                                          (c) MNIST Undefended               (d) MNIST MemGuard
+100 to 10,000 training points and compare the baseline gap attack,                               Attack              Accuracy      Attack               Accuracy
+the confidence-vector attack that relies on a fine-grained query in-                             Gap attack              53.2      Gap attack               53.2
+terface, and our label-only attacks based on data augmentation and                               Confidence-vector       55.7      Confidence-vector        50.0
+distance to the decision boundary. We also show the confidence-                                  Data augmentation       53.9      Data augmentation        53.9
+vector attack performance against MemGuard, noting that our                                      Boundary distance       57.8      Boundary distance        57.8
+label-only performances remain nearly unaltered. For the data                                    Combined                58.7      Combined                 58.7
+augmentation attack, we report the best accuracy across multiple
+values of r (rotation angle) and d (number of translated pixels).
+                                                                                                2018a), fail to prevent label-only attacks, and thus, do not
+                                                                                                significantly reduce MI compared to an undefended model.
+to no effect on our label-only attacks. Because any ML
+                                                                                                Other proposed defenses, e.g., reducing the precision or car-
+classifier providing confidences also provides the predicted
+                                                                                                dinality of the confidence-vector (Shokri et al., 2016; Truex
+labels, our attacks fall within their threat model, refuting
+                                                                                                et al., 2018; Salem et al., 2018), and recent defenses like
+these defenses’ security claims.
+                                                                                                prediction purification (Yang et al., 2020), also rely on confi-
+We identify a common pattern to these defenses that we call                                     dence masking: they are unlikely to resist label-only attacks.
+confidence masking, wherein defenses aim to prevent MI by                                       See Supplement § D for more details on these defenses.
+directly minimizing the privacy leakage in a model’s con-
+fidence scores. To this end, confidence-masking defenses                                        5.3. Breaking MemGuard
+explicitly or implicitly mask (or, obfuscate) the information
+contained in the model’s confidences, (e.g., by adding noise)                                   We implement the strongest version of MemGuard that can
+to thwart existing attacks. These defenses, however, have                                       make arbitrary changes to the confidence-vector while leav-
+a minimal effect on the model’s predicted labels. Mem-                                          ing the model’s predicted label unchanged. Observing Fig-
+Guard (Jia et al., 2019) and prediction purification (Yang                                      ure 1 and Table 1 (b) and (d), we see that MemGuard suc-
+et al., 2020) explicitly maintain the invariant that the model’s                                cessfully defends against prior confidence-vector attacks,
+predicted labels are not affected by the defense, i.e.,                                         but as expected, offers no protection against our label-only
+                                                                                                attacks. All our attacks significantly outperform the (non-
+                             ∀ x,     argmax h(x) = argmax hdefense (x) ,                       adaptive) confidence-vector and the baseline gap attack.
+where hdefense is the defended version of the model h.                                          The main reason that Jia et al. (2019) found MemGuard to
+                                                                                                protect against confidence-vector attacks is because these at-
+An immediate issue with the design of confidence-masking
+                                                                                                tacks were not properly adapted to this defense. Specifically,
+defenses is that, by construction, they will not prevent any
+                                                                                                MemGuard is evaluated against confidence-vector attacks
+label-only attack. Yet, these defenses were reported to drive
+                                                                                                that are tuned on source models without MemGuard enabled.
+the success rates of existing MI attacks to within chance.
+                                                                                                This observation also holds for other defenses such as Yang
+This result suggests that prior attacks fail to properly extract
+                                                                                                et al. (2020). Thus, these attacks’ membership predictors are
+membership information contained in the model’s predicted
+                                                                                                tuned to distinguish members from non-members based on
+labels, and implicitly contained within its scores. Our label-
+                                                                                                high confidence scores, which these defenses obfuscate. In
+only attack performances clearly indicate that confidence
+                                                                                                a sense, a label-only attack like ours is the “right” adaptive
+masking is not a viable defense strategy against MI.
+                                                                                                attack against these defenses: since the model’s confidence
+We show that two peer-reviewed defenses, MemGuard (Jia                                          scores are no longer reliable, the adversary’s best strategy
+et al., 2019) and adversarial regularization (Nasr et al.,                                      is to use hard labels, which these defenses explicitly do not
+                                             Label-Only Membership Inference Attacks
+
+                                                                      the attacker. See Supplement § D for more details.
+Table 2. Accuracy of membership inference attacks on Texas,
+Purchase, Location, and Adult. Where augmentations may                We train a target model defended using adversarial regu-
+not exist, noise robustness can still perform on or near par with     larization, exactly as in (Nasr et al., 2018a). By varying
+confidence-vector attacks. The target models are trained exactly      its hyper-parameters, we achieve a defended state where
+as in (Shokri et al., 2016): 1, 600 points for Location and 10, 000   the confidence-vector attack is within 3 percentage points
+for the rest. Our noise robustness attack uses 10, 000 queries.
+                                                                      of chance, as shown in Supplement Figure 9. Again, our
+Tables (a), (c), (e), and (g) report results without any defense.
+                                                                      label-only attacks significantly outperform this attack (com-
+Tables (b), (d), (f), and (h) report results with MemGuard (Jia
+et al., 2019), which prevents the confidence-vector attacks via       pare Figures 6 (a) and (b)) because the train-test gap is only
+“confidence-masking”. Results that are affected by confidence         marginally reduced; this defense is not entirely ineffective—
+masking are marked in red.                                            it prevents label-only attacks from exploiting beyond 3 per-
+                                                                      centage points of the gap attack. However, when label-only
+     (a) Texas Undefended             (b) Texas MemGuard
+                                                                      attacks are sufficiently defended, it achieves significantly
+ Attack               Accuracy Attack                  Accuracy       worse test accuracy trade-offs than other defenses (see Fig-
+ Gap attack                 73.9 Gap attack                  73.9     ure 5). And yet, evaluating the defense solely on confidence-
+ Confidence-vector          84.0 Confidence-vector           50.0     vector attacks overestimates the achieved privacy.
+ Noise Robustness           80.3 Noise Robustness            80.3
+                                                                      5.5. The Query Complexity of Label-Only Attacks
+    (c) Purchase Undefended          (d) Purchase MemGuard
+                                                                      We now answer question 3) and investigate how the query
+ Attack               Accuracy Attack                  Accuracy
+                                                                      budget affects the success rate of different label-only attacks.
+ Gap attack                 67.1 Gap attack                  67.1
+ Confidence-vector          86.1 Confidence-vector           50.0     Recall that our rotation attack evaluates N = 3 queries of
+ Noise Robustness           87.4 Noise Robustness            87.4     images rotated by r◦ and our translation attack N = 4d + 1
+                                                                      for shifts satisfying a total displacement of d. Figure 2 (a)-
+    (e) Location Undefended          (f) Location MemGuard            (b) shows that there is a range of perturbation magnitudes
+ Attack               Accuracy Attack                  Accuracy       for which the attack exceeds the baseline (i.e., 1 ≤ r ≤ 8
+                                                                      for rotations, and 1 ≤ d ≤ 2 for translations). When the
+ Gap attack                 72.1 Gap attack                  72.1     augmentations are too small or too large, the attack performs
+ Confidence-vector          92.6 Confidence-vector           50.0     poorly because the augmentations have a similar effect on
+ Noise robustness           89.2 Noise Robustness            89.2     both train and test samples (i.e., small augmentations rarely
+     (g) Adult Undefended             (h) Adult MemGuard
+                                                                      change model predictions and large augmentations often
+                                                                      cause misclassifications). An optimal parameter choice (r
+ Attack               Accuracy Attack                  Accuracy       and d) outperforms the baseline by 3-4 percentage-points,
+ Gap attack                 58.7 Gap attack                  58.7     which an adversary can tune using its local source model.
+ Confidence-vector          59.9 Confidence-vector           50.0     As we will see in § 6, these attacks outperform all others on
+ Noise Robustness           58.7 Noise Robustness            58.7     models that used data augmentation at training time.
+                                                                      In Figure 2 (c), we compare different boundary distance
+                                                                      attacks, discussed in § 3.4. With ≈2,500 queries, the label-
+                                                                      only attack matches the white-box upper-bound using ≈
+modify. Moving forward, we recommend that the trivial
+                                                                      2,000 queries and also matches the best confidence-vector
+gap baseline serve as an indicator of confidence masking:
+                                                                      attack (see Figure 1). With ≈12,500 queries, our combined
+a confidence-vector attack should not perform significantly
+                                                                      attack can outperform all others. Query limiting would
+worse than the gap attack for a defense to protect against MI.
+                                                                      likely not be a suitable defense, as Sybil attacks (Douceur,
+Thus, to protect against (all) MI attacks, a defense cannot
+                                                                      2002) can circumvent it; even in low query regimes (<100)
+solely post-process the confidence-vector—the model will
+                                                                      our attacks outperform the trivial gap by 4 percentage points.
+still be vulnerable to label-only attacks.
+                                                                      Finally, with <300 queries, our simple noise robustness
+                                                                      attack outperforms our other label-only attacks. At large
+5.4. Breaking Adversarial Regularization                              query budgets, our boundary distance attack produces more
+The work of Nasr et al. (2018a) differs from MemGuard and             precise distance estimates and outperforms it. Note that the
+prediction purification in that it does not simply obfuscate          monetary costs are modest at ≈$0.25 per sample5 .
+confidence vectors at test time. Rather, it jointly trains a          5
+target model and a defensive confidence-vector MI classifier              https://www.clarifai.com/pricing
+in a min-max fashion: the attack model to maximize MI and
+the target model to produce accurate outputs that yet fool
+                                                                                 Label-Only Membership Inference Attacks
+
+
+                      88                                                                                  88                                                                            95.0
+                                                                                                                                                                                                   Attack Model
+                      86                                                                                  86                                                                            92.5       Label-Only Boundary Distance
+                                                                                                                                                                                                   Random Noise
+                                                                                                                                                                                        90.0
+                      84                                                                                  84                                                                                       Label-Only Boundary & Translation
+
+
+
+
+                                                                                                                                                                   Attack Accuracy, %
+ Attack Accuracy, %
+
+
+
+
+                                                                                     Attack Accuracy, %
+                                                                                                                                                                                        87.5       Gap Attack
+                                                                 Attack Model                                                                  Attack Model                                        White-Box Boundary Distance
+                      82                                                                                  82
+                                                                 Rotation                                                                      Translation                              85.0
+                                                                 Gap Attack                                                                    Gap Attack
+                      80                                                                                  80                                                                            82.5
+                                                                 Boundary Distance                                                             Boundary Distance
+
+                      78                                                                                  78                                                                            80.0
+
+                                                                                                                                                                                        77.5
+                      76                                                                                  76
+                                                                                                                                                                                        75.0
+                      74                                                                                  74                                                                                            0           1         2             3        4
+                           0   2     4    6         8       10       12     14                                 0    1       2             3        4          5                                0   10          10        10            10       10
+                                              r in Attack                                                                       d in Attack                                                                   Number of Queries
+
+                                   (a) Rotation attack                                                             (b) Translation attack                                                      (c) Boundary distance attack
+Figure 2. Comparison of query settings for different label-only MI attacks on CIFAR-10. Target model are trained on a subset of
+2,500 data points. In (a) and (b), we compare the performance of the data augmentation attack against two baselines (the gap attack and
+the label-only boundary distance attack, with 2, 500 queries), as we increase the r and d parameters. In (c), we compare attacks that
+threshold on a point’s distance to the boundary in a black-box setting with a white-box baseline using Carlini and Wagner’s attack (Carlini
+& Wagner, 2017). We describe these attacks in § 3.4. Costs are ≈ $0.1 per 1000 queries5 .
+
+6. Defending with Better Generalization                                                                                            queries exactly match the samples seen in training.
+Since confidence-masking defenses cannot robustly defend                                                                           Observe from Figure 3 that augmentation reduces overfit-
+against MI attacks, we now investigate to what extend stan-                                                                        ting and improves generalization: test accuracy increases
+dard regularization techniques—that aim to limit a models’                                                                         from 49.7% without translations to 58.7% at d = 5 and the
+ability to overfit to its training set—can. We study how data                                                                      train-test gap decreases. Due to improved generalization,
+augmentation, transfer learning, dropout (Srivastava et al.,                                                                       the confidence-vector and boundary distance attacks’ accu-
+2014), `1 /`2 regularization, and differentially private (DP)                                                                      racies decrease. Yet, the success rate of the data augmen-
+training (Abadi et al., 2016) impact MI.                                                                                           tation attack increases. This increase confirms our initial
+                                                                                                                                   intuition that the model now leaks additional membership
+We explore three questions in this section:                                                                                        information via its invariance to training-time augmenta-
+      A. How does training with data augmentation impact MI                                                                        tion. Though the model trained with d = 5 pixel shifts has
+         attacks, especially those that evaluate augmented data?                                                                   higher test accuracy, our data augmentation attack exceeds
+      B. How well do other standard machine learning regular-                                                                      the confidence-vector performance on the non-augmented
+         ization techniques help in reducing MI?                                                                                   model.6 Thus, model generalization is not the only variable
+      C. How do these defenses compare to differential privacy,                                                                    affecting its membership leakage: models that overfit less
+         which can provide formal guarantees against any form                                                                      on the original data may actually be more vulnerable to MI
+         of membership leakage?                                                                                                    because they implicitly overfit more on a related dataset.
+
+6.1. Training with Data Augmentation Exacerbates MI                                                                                Attacking a high-accuracy ResNet We use, without
+                                                                                                                                   modification, the pipeline from FixMatch (Sohn et al., 2020),
+Data augmentation is commonly used in machine learning
+                                                                                                                                   which trains a ResNet-28 to 96% accuracy on the CIFAR-
+to reduce overfitting and encourage generalization, espe-
+                                                                                                                                   10 dataset, comparable to the state of the art. As with our
+cially in low data regimes (Shorten & Khoshgoftaar, 2019;
+                                                                                                                                   other experiments, this model is trained using a subset of
+Mikołajczyk & Grochowski, 2018). Data augmentation is
+                                                                                                                                   CIFAR-10, which sometimes leads to observably overfit
+an interesting case study for our attacks. As it reduces a
+                                                                                                                                   models indicated by a higher gap attack accuracy. We train
+model’s overfitting, one would expect it to reduce MI. But,
+                                                                                                                                   models using four regularizations, all random: vertical flips,
+a model trained with augmentation will have been trained
+                                                                                                                                   shifts by up to d = 4 pixels, image cutout (DeVries & Tay-
+to strongly recognize x and its augmentations, which is pre-
+                                                                                                                                   lor, 2017), and (non-random) weight decay of magnitude
+cisely the signal that our data augmentation attacks exploit.
+                                                                                                                                   0.0005. All are either enabled or disabled.
+We train target models with data augmentation similar to
+                                                                                                                                   Our results here, shown in Figure 4 corroborate those ob-
+§ 3.3 and focus on translations as they are most common in
+computer vision. We use a simple pipeline where all transla-                                                                       6
+                                                                                                                                       Though we find in Supplement Figure 8 that the attack is strongest
+tions of each image is evaluated in a training epoch. Though                                                                           when the adversary correctly guesses d, we note that these values
+this differs slightly from the standard random sampling, we                                                                            are often fixed for a domain and image resolution. Thus, adver-
+choose it to illustrate the maximum MI when the adversary’s                                                                            sarial knowledge of the augmentation pipeline is not a strong
+                                                                                                                                       assumption.
+                                                                        Label-Only Membership Inference Attacks
+
+                         87.5                                                                                        100
+                                                                                                                                                           Attack Type
+                         85.0                                                                                                                              Confidence-Vector
+                                                                                                                      90                                   Data Augmentation
+                         82.5                                                                                                                              Gap Attack
+    Attack Accuracy, %
+
+
+
+
+                                                                                                Attack Accuracy, %
+                                    Attack Model
+                         80.0       Confidence-Vector                                                                 80
+                                    Translation
+                         77.5       Gap Attack
+                                    Boundary Distance
+                                                                                                                      70
+                         75.0
+
+
+                         72.5
+                                                                                                                      60
+
+                         70.0
+                                0         1             2           3     4       5
+                                                        d in Training                                                 50
+                                                                                                                           0   2000      4000      6000       8000       10000
+                                                                                                                                  Number of Training Data Points
+Figure 3. Accuracy of MI attacks on CIFAR-10 models trained
+with data augmentation on a subset of 2500 images. As in our                                                                   (a) Without Augmentations
+attack, d controls the number of pixels by which images are trans-                                                   100
+                                                                                                                                                           Attack Type
+lated during training, where no augmentation is d = 0. For models                                                                                          Confidence-Vector
+trained with significant amounts of data augmentation, MI attacks                                                     90                                   Data Augmentation
+become stronger despite it generalizing better.                                                                                                            Gap Attack
+
+
+
+
+                                                                                                Attack Accuracy, %
+                                                                                                                      80
+
+tained with the simpler pipeline above: though test accuracy
+improves, our data augmentation attacks match or outper-                                                              70
+form the confidence-vector attack.
+                                                                                                                      60
+6.2. Other Techniques to Prevent Overfitting
+We explore questions B)-C) using other standard regulariza-                                                           50
+                                                                                                                           0   2000      4000      6000       8000       10000
+tion techniques, with details in Supplement E. In transfer                                                                        Number of Training Data Points
+learning, we either only train a new last layer (last layer                                                                     (b) With Augmentations
+fine-tuning), or fine tune the entire model (full fine-tuning).
+                                                                                             Figure 4. Accuracy of membership inference attacks on
+We pre-train a model on CIFAR-100 to 51.6% test accuracy                                     CIFAR-10 models trained as in FixMatch (Sohn et al., 2020).
+and then use transfer learning. We find that boundary dis-                                   Our data augmentation attacks, which mimic the training augmen-
+tance attack performed on par with the confidence-vector                                     tations, match or outperform the confidence-vector attacks when
+in all cases. We observe that last layer fine-tuning degrades                                augmentations were used in training. We evaluate 1000 randomly
+all our attacks to the generalization gap, preventing non-                                   generated augmentations for this attack. As in previous experi-
+trivial MI (see Figure 10 in Supplement § F). This result                                    ments, we find our label-only distance attack performs on par with
+                                                                                             the confidence-vector attack. Interestingly, the gap attack accuracy
+corroborates intuition: linear layers have less capacity to
+                                                                                             also improves due to a relatively larger increase in training accu-
+overfit compared to neural networks. We observe that full
+                                                                                             racy. “With Augmentations” and “Without Augmentations” refer
+fine-tuning leaks more membership inference but achieves                                     to using all regularizations, as in FixMatch, or none, respectively.
+better test accuracies, as shown in Figure 5.
+Finally, DP training (Abadi et al., 2016) formally enforces
+that the trained model does not strongly depend on any
+                                                                                             they cause the model to underfit. However, we also clearly
+individual training point—that it does not overfit. We use
+                                                                                             see the utility benefits of transfer learning: these models
+differentially private gradient descent (DP-SGD) (Abadi
+                                                                                             achieve consistently better test-accuracy due to features
+et al., 2016) (see Supplement § E). To achieve comparable
+                                                                                             learned from non-private data. Combining DP training with
+test accuracies as undefended models, the formal privacy
+                                                                                             transfer learning mitigates privacy leakage at only minimal
+guarantees become mostly meaningless (i.e.,  > 100).
+                                                                                             cost in test accuracy, achieving the best tradeoff. When
+In Figure 6, we find that most forms of regularization fail                                  transfer learning is not an option, dropout performs better.
+to prevent even the baseline gap attack from reaching 60%
+accuracy or more. Only strong `2 regularization (λ ≥ 1)                                      7. Worst-Case (Outlier) MI
+and DP training consistently reduced MI. Figure 5 gives
+us a best understanding of the privacy-utility trade-off. We                                 Here, we perform MI only for a small subset of “outliers”.
+see that both prevent MI at a high cost in test-accuracy—                                    Even if a model generalizes well on average, it might still
+                                                                                                       Label-Only Membership Inference Attacks
+
+                            90
+                                                                                                                                     points x1 , x2 as neighbors if their features are close, i.e.,
+                            85                                                                                                       d(z(x1 ), z(x2 )) ≤ δ, where d(·, ·) is the cosine distance
+                            80
+                                                                                                                                     and δ is a tunable parameter. An outlier is a point with
+                                                                                                                                     less than γ neighbors in z(x) where γ is another tunable
+   Attack Accuracy, %
+
+
+
+
+                            75
+                                                                                                                                     parameter. Given a dataset X of potential targets and an
+                            70                                                Better Defense                                         intended fraction of outliers β (e.g., 1% of X), we tune δ
+                                                                                                                                     and γ so that a β-fraction of points x ∈ X are outliers. We
+                            65
+                                                                                                                                     use precision as the MI success metric.
+                            60
+                                                                                                                                     We run our attacks on the outliers of the same models as in
+                            55
+                                                                                                                                     Figure 6. We find in See Figure 11 in Supplement Section F,
+                            50                                                                                                       that we can always improve the attack by targeting outliers,
+                                             35       40         45          50         55             60         65            70
+                                                                 Target Model Test Accuracy, %                                       but that strong L2 regularization and DP training prevent
+Figure 5. Test accuracy and label-only attack accuracy for var-
+                                                                                                                                     MI. As before, we find that the label-only boundary distance
+ious defenses. Same setup as Figure 6. Models towards the                                                                            attack matches the confidence-vector attack performance.
+bottom right are more private and more accurate.
+                                             90                                                                                      8. Conclusion
+                                             80                                                                                      We developed three new label-only membership inference
+                                                                                                                                     attacks that can match, and even exceed, the success of
+                                             70                                                                                      prior confidence-vector attacks, despite operating in a more
+                        Attack Accuracy, %
+
+
+
+
+                                                                                                                                     restrictive adversarial model. Their label-only nature re-
+                                             60                                                                                      quires fundamentally different attack strategies, that—in
+                                                                           Baseline Gap Attack              Dropout
+                                                                           Defense Type                     Full Fine Tune           turn—cannot be trivially prevented by obfuscating a model’s
+                                             50                            Adversarial                      L1 Regularization
+                                                                           Regularization                   L2 Regularization
+                                                                                                                                     confidence scores. We have used these attacks to break two
+                                                                           DP Full Fine Tune                Last Layer               state-of-the-art defenses to membership inference attacks.
+                                             40                            DP Last Layer                    MemGuard
+                                                                           Data Augmentation                None
+                                                                           Differential Privacy                                      We have found that the problem with these “confidence-
+                                             30
+                                                  0        10         20           30         40            50          60
+                                                                                                                                     masking” defenses runs deeper: they cannot prevent any
+                                                                            Train-Test Gap                                           label-only attack. As a result, any defenses against MI
+                                                                (a) Label-Only Attacks                                               necessarily have to help reduce a model’s train-test gap.
+                                             90
+                                                                                                                                     Finally, via a rigorous evaluation across many proposed
+                                             80                                                                                      defenses to MI, we have shown that differential privacy
+                                                                                                                                     (with transfer learning) provides the strongest defense, both
+                        Attack Accuracy, %
+
+
+
+
+                                             70
+                                                                                                                                     in an average-case and worst-case sense, but that it may
+                                             60
+                                                                                                                                     come at a cost in the model’s test accuracy.
+                                                                                                                                     To center our analysis on comparing the confidence-vector
+                                             50
+                                                                                                                                     and label-only settings, we use the same threat model as
+                                             40                                                                                      prior work (Shokri et al., 2016) and leave a fine-grained
+                                                                                                                                     analysis of label-only attacks under reduced adversarial
+                                             30                                                                                      knowledge (e.g., reduced data and model architecture knowl-
+                                                  0        10         20           30             40         50          60
+                                                                             Train-Test Gap                                          edge (Yeom et al., 2018; Salem et al., 2018)) to future work.
+                                                      (b) Full Confidence-Vector Attacks
+
+Figure 6. Comparison of MI attacks on various defenses. Tar-
+                                                                                                                                     Acknowledgments
+get models are trained on 2500 data points from CIFAR-10. Point                                                                      We thank the reviewers for their insightful feedback. This
+sizes indicate relative regularization amounts within a defense.                                                                     work was supported by CIFAR (through a Canada CIFAR
+                                                                                                                                     AI Chair), by NSERC (under the Discovery Program, NFRF
+have overfit to unusual data in the tails of the distribu-                                                                           Exploration program, and COHESA strategic research net-
+tion (Carlini et al., 2019). We use a similar but modified                                                                           work), and by gifts from Intel and Microsoft. We also thank
+process as Long et al. (2018) to identify potential outliers.                                                                        the Vector Institute’s sponsors.
+First, the adversary uses a source model ĥ to map each
+targeted data point, x, to its feature space, or the activations
+of its penultimate layer, denoted as z(x). We define two
+                                             Label-Only Membership Inference Attacks
+
+References                                                            Gal, Y. Uncertainty in deep learning. University of Cambridge, 1:
+                                                                        3, 2016.
+Abadi, M., Chu, A., Goodfellow, I., McMahan, H. B., Mironov,
+  I., Talwar, K., and Zhang, L. Deep learning with differ-            Goodfellow, I. J., Shlens, J., and Szegedy, C. Explaining and
+  ential privacy. In Proceedings of the 2016 ACM SIGSAC                 harnessing adversarial examples, 2014.
+  Conference on Computer and Communications Security, CCS
+  ’16, pp. 308–318, New York, NY, USA, 2016. Association              Hayes, J., Melis, L., Danezis, G., and Cristofaro,
+  for Computing Machinery. ISBN 9781450341394. doi:                     E. D.     Logan: Membership inference attacks against
+  10.1145/2976749.2978318. URL https://doi.org/10.                      generative models.    Proceedings on Privacy En-
+  1145/2976749.2978318.                                                 hancing Technologies, 2019(1):133 – 152, 2019.
+                                                                        URL         https://content.sciendo.com/view/
+Bengio, Y., Goodfellow, I., and Courville, A. Deep learning,            journals/popets/2019/1/article-p133.xml.
+  volume 1. MIT press, 2017.
+                                                                      He, K., Zhang, X., Ren, S., and Sun, J. Deep residual learning for
+Brendel, W., Rauber, J., and Bethge, M. Decision-based adversarial      image recognition, 2015.
+  attacks: Reliable attacks against black-box machine learning
+  models. arXiv preprint arXiv:1712.04248, 2017.                      Hu, S., Yu, T., Guo, C., Chao, W.-L., and Weinberger, K. Q. A
+                                                                        new defense against adversarial images: Turning a weakness
+Carlini, N. and Wagner, D. Towards evaluating the robustness            into a strength. In Advances in Neural Information Processing
+  of neural networks. In 2017 ieee symposium on security and            Systems, pp. 1635–1646, 2019.
+  privacy (sp), pp. 39–57. IEEE, 2017.
+                                                                      Jayaraman, B., Wang, L., Evans, D., and Gu, Q. Revisiting mem-
+Carlini, N. and Wagner, D. Audio adversarial examples: Targeted          bership inference under realistic assumptions. arXiv preprint
+  attacks on speech-to-text. In 2018 IEEE Security and Privacy           arXiv:2005.10881, 2020.
+  Workshops (SPW), pp. 1–7. IEEE, 2018.
+                                                                      Jia, J., Salem, A., Backes, M., Zhang, Y., and Gong, N. Z. Mem-
+Carlini, N., Liu, C., Erlingsson, Ú., Kos, J., and Song, D. The         guard: Defending against black-box membership inference at-
+  secret sharer: Evaluating and testing unintended memorization          tacks via adversarial examples. In Proceedings of the 2019
+  in neural networks. In 28th {USENIX} Security Symposium                ACM SIGSAC Conference on Computer and Communications
+  ({USENIX} Security 19), pp. 267–284, 2019.                             Security, pp. 259–274, 2019.
+
+Chen, J., Jordan, M. I., and Wainwright, M. J. Hopskipjumpattack:     Leino, K. and Fredrikson, M. Stolen memories: Leveraging model
+  A query-efficient decision-based attack, 2019.                        memorization for calibrated white-box membership inference.
+                                                                        arXiv preprint arXiv:1906.11798, 2019.
+Cubuk, E. D., Zoph, B., Mane, D., Vasudevan, V., and Le, Q. V.
+                                                                      Long, Y., Bindschaedler, V., and Gunter, C. A. Towards measuring
+  Autoaugment: Learning augmentation policies from data, 2018.
+                                                                        membership privacy. arXiv preprint arXiv:1712.09136, 2017.
+Cui, X., Goel, V., and Kingsbury, B. Data augmentation for deep       Long, Y., Bindschaedler, V., Wang, L., Bu, D., Wang, X., Tang,
+  neural network acoustic modeling. IEEE/ACM Transactions               H., Gunter, C. A., and Chen, K. Understanding membership
+  on Audio, Speech, and Language Processing, 23(9):1469–1477,           inferences on well-generalized learning models. arXiv preprint
+  2015.                                                                 arXiv:1802.04889, 2018.
+Devlin, J., Chang, M.-W., Lee, K., and Toutanova, K. Bert: Pre-       Maas, A. L., Hannun, A. Y., and Ng, A. Y. Rectifier nonlinear-
+  training of deep bidirectional transformers for language under-      ities improve neural network acoustic models. In Proc. icml,
+  standing, 2018.                                                      volume 30, pp. 3, 2013.
+DeVries, T. and Taylor, G. W. Improved regularization of              Mikołajczyk, A. and Grochowski, M. Data augmentation for
+  convolutional neural networks with cutout. arXiv preprint             improving deep learning in image classification problem. In
+  arXiv:1708.04552, 2017.                                               2018 International Interdisciplinary PhD Workshop (IIPhDW),
+                                                                        pp. 117–122, May 2018. doi: 10.1109/IIPHDW.2018.8388338.
+Douceur, J. R. The sybil attack. In International workshop on
+  peer-to-peer systems, pp. 251–260. Springer, 2002.                  Murphy, K. P. Machine Learning: A Probabilistic Perspective.
+                                                                       The MIT Press, 2012. ISBN 0262018020, 9780262018029.
+Fadaee, M., Bisazza, A., and Monz, C. Data augmentation for
+  low-resource neural machine translation. Proceedings of the         Nasr, M., Shokri, R., and Houmansadr, A. Machine learning
+  55th Annual Meeting of the Association for Computational              with membership privacy using adversarial regularization. In
+  Linguistics (Volume 2: Short Papers), 2017. doi: 10.18653/v1/         Proceedings of the 2018 ACM SIGSAC Conference on Computer
+  p17-2090. URL http://dx.doi.org/10.18653/v1/                          and Communications Security, pp. 634–646, 2018a.
+  P17-2090.
+                                                                      Nasr, M., Shokri, R., and Houmansadr, A. Machine learning
+Ford, N., Gilmer, J., Carlini, N., and Cubuk, D. Adversarial            with membership privacy using adversarial regularization. In
+  examples are a natural consequence of test error in noise. arXiv      Proceedings of the 2018 ACM SIGSAC Conference on Computer
+  preprint arXiv:1901.10513, 2019.                                      and Communications Security, pp. 634–646, 2018b.
+Fredrikson, M., Jha, S., and Ristenpart, T. Model inversion attacks   Ngai, E. W., Hu, Y., Wong, Y. H., Chen, Y., and Sun, X. The appli-
+   that exploit confidence information and basic countermeasures.       cation of data mining techniques in financial fraud detection: A
+   In Proceedings of the 22nd ACM SIGSAC Conference on Com-             classification framework and an academic review of literature.
+   puter and Communications Security, pp. 1322–1333, 2015.              Decision support systems, 50(3):559–569, 2011.
+                                            Label-Only Membership Inference Attacks
+
+Papernot, N., McDaniel, P., Goodfellow, I., Jha, S., Celik, Z. B.,   Tanay, T. and Griffin, L. A boundary tilting persepective on
+  and Swami, A. Practical black-box attacks against machine            the phenomenon of adversarial examples. arXiv preprint
+  learning. In Proceedings of the 2017 ACM on Asia Conference          arXiv:1608.07690, 2016.
+  on Computer and Communications Security, ASIA CCS ’17,
+  pp. 506–519, New York, NY, USA, 2017. ACM. ISBN 978-               Taylor, L. and Nitschke, G. Improving deep learning with generic
+  1-4503-4944-4. doi: 10.1145/3052973.3053009. URL http:               data augmentation. In 2018 IEEE Symposium Series on Com-
+  //doi.acm.org/10.1145/3052973.3053009.                               putational Intelligence (SSCI), pp. 1542–1547, Nov 2018. doi:
+                                                                       10.1109/SSCI.2018.8628742.
+Perez, L. and Wang, J. The effectiveness of data augmentation in
+  image classification using deep learning, 2017.                    Tian, S., Yang, G., and Cai, Y. Detecting adversarial examples
+                                                                        through image transformation, 2018.
+Pyrgelis, A., Troncoso, C., and De Cristofaro, E. Knock knock,
+  who’s there? membership inference on aggregate location data.      Tramèr, F., Zhang, F., Juels, A., Reiter, M. K., and Ristenpart, T.
+  arXiv preprint arXiv:1708.06145, 2017.                               Stealing machine learning models via prediction apis. In 25th
+                                                                       {USENIX} Security Symposium ({USENIX} Security 16), pp.
+Sablayrolles, A., Douze, M., Schmid, C., Ollivier, Y., and Jégou,     601–618, 2016.
+  H. White-box vs black-box: Bayes optimal strategies for mem-
+  bership inference. In International Conference on Machine          Truex, S., Liu, L., Gursoy, M. E., Yu, L., and Wei, W. Towards
+  Learning, pp. 5558–5567. PMLR, 2019.                                 demystifying membership inference attacks. arXiv preprint
+                                                                       arXiv:1807.09173, 2018.
+Sajjad, M., Khan, S., Muhammad, K., Wu, W., Ullah, A., and Baik,
+  S. W. Multi-grade brain tumor classification using deep cnn        Wang, B. and Gong, N. Z. Stealing hyperparameters in machine
+  with extensive data augmentation. Journal of computational           learning. 2018 IEEE Symposium on Security and Privacy (SP),
+  science, 30:174–182, 2019.                                           pp. 36–52, 2018.
+
+Salem, A., Zhang, Y., Humbert, M., Berrang, P., Fritz, M., and       Yang, Z., Shao, B., Xuan, B., Chang, E.-C., and Zhang, F. De-
+  Backes, M. Ml-leaks: Model and data independent membership           fending model inversion and membership inference attacks via
+  inference attacks and defenses on machine learning models,           prediction purification, 2020.
+  2018.
+                                                                     Yeom, S., Giacomelli, I., Fredrikson, M., and Jha, S. Privacy risk
+Shalev-Shwartz, S. and Ben-David, S. Understanding machine             in machine learning: Analyzing the connection to overfitting.
+  learning: From theory to algorithms. Cambridge university            In 2018 IEEE 31st Computer Security Foundations Symposium
+  press, 2014.                                                         (CSF), pp. 268–282. IEEE, 2018.
+
+Shokri, R., Stronati, M., Song, C., and Shmatikov, V. Membership     Zhang, C., Bengio, S., Hardt, M., Recht, B., and Vinyals, O.
+  inference attacks against machine learning models, 2016.             Understanding deep learning requires rethinking generalization.
+                                                                       arXiv preprint arXiv:1611.03530, 2016.
+Shorten, C. and Khoshgoftaar, T. M. A survey on image data
+  augmentation for deep learning. Journal of Big Data, 6(1):60,      Zhang, X., Zhao, J., and LeCun, Y. Character-level convolutional
+  2019.                                                                networks for text classification. In Proceedings of the 28th
+                                                                       International Conference on Neural Information Processing
+Sohn, K., Berthelot, D., Li, C.-L., Zhang, Z., Carlini, N., Cubuk,     Systems - Volume 1, NIPS’15, pp. 649–657, Cambridge, MA,
+  E. D., Kurakin, A., Zhang, H., and Raffel, C. Fixmatch: Simpli-      USA, 2015. MIT Press.
+  fying semi-supervised learning with consistency and confidence,
+  2020.
+Song, L., Shokri, R., and Mittal, P. Privacy risks of securing
+  machine learning models against adversarial examples. In Pro-
+  ceedings of the 2019 ACM SIGSAC Conference on Computer
+  and Communications Security, pp. 241–257, 2019.
+Srivastava, N., Hinton, G., Krizhevsky, A., Sutskever, I., and
+   Salakhutdinov, R. Dropout: a simple way to prevent neural
+   networks from overfitting. The journal of machine learning
+   research, 15(1):1929–1958, 2014.
+Stanfill, M. H., Williams, M., Fenton, S. H., Jenders, R. A., and
+   Hersh, W. R. A systematic literature review of automated clini-
+   cal coding and classification systems. Journal of the American
+  Medical Informatics Association, 17(6):646–651, 2010.
+Szegedy, C., Zaremba, W., Sutskever, I., Bruna, J., Erhan, D.,
+  Goodfellow, I., and Fergus, R. Intriguing properties of neural
+  networks. arXiv preprint arXiv:1312.6199, 2013.
+Tan, C., Sun, F., Kong, T., Zhang, W., Yang, C., and Liu, C. A
+  survey on deep transfer learning. In International conference
+  on artificial neural networks, pp. 270–279. Springer, 2018.
+                                             Label-Only Membership Inference Attacks
+
+A. Background                                                         A.1.2. T RANSFER L EARNING
+A.1. Machine Learning                                                 Transfer learning is a common technique used to improve
+                                                                      generalization in low-data regimes (Tan et al., 2018). By
+We consider supervised classification tasks (Murphy, 2012;            leveraging data from a source task, it is possible to transfer
+Shalev-Shwartz & Ben-David, 2014), wherein a model is                 knowledge to a target task. Commonly, a model is trained
+trained to predict some class label y, given input data x.            on the data of the source task and then fine-tuned on data
+Commonly, x may be an image or sentence and y is then                 from the output task. In the case of neural networks, it is
+the corresponding label, e.g., a digit 0-9 or a text sentiment.       common to fine-tune either the entire model or just the last
+We focus our study on neural networks (Bengio et al., 2017):          layer.
+functions composed as a series of linear-transformation lay-
+ers, each followed by a non-linear activation. The overall            A.2. Membership Inference
+layer structure is called the model’s architecture and the
+                                                                      Membership inference attacks (Shokri et al., 2016) are a
+learnable parameters of the linear transformations are the
+                                                                      form of privacy leakage that identify if a given data sample
+weights. For a classification problem with K-classes, the
+                                                                      was in a machine learning model’s training dataset. Given a
+last layer of a neural network outputs a vector v of K values
+                                                                      sample x and access to a trained model h, the adversary uses
+(often called logits). The softmax function is typically used
+                                                                      a classifier or decision rule fh to compute a membership
+to convert the logitsP  into normalized confidence scores:7 .
+                          K                                           prediction f (x; h) ∈ {0, 1}, with the goal that f (x; h) =
+softmax(v)i := e / i=1 evi ∈ [0, 1]. For a model h, we
+                   v i
+                                                                      1 whenever x is a training point. The main challenge in
+define the model’s output h(x) as the vector of softmax
+                                                                      mounting a membership inference attack is creating the
+values. The model’s predicted label is the class with highest
+                                                                      classifier f , under various assumptions about the adversary’s
+confidence, i.e., argmaxi h(x)i .
+                                                                      knowledge of h and its training data distribution.
+A.1.1. DATA AUGMENTATION                                              Prior work assumes that an adversary has only black-box
+                                                                      access to the trained model h, via a query interface that on
+Augmentations are natural transformations of existing data
+                                                                      input x returns part or all of the confidence vector h(x).
+points that preserve class semantics (e.g., small translations
+of an image), which are used to improve the generalization
+                                                                      Shadow Models The original membership inference at-
+of a classifier (Cubuk et al., 2018; Sohn et al., 2020; Taylor
+                                                                      tack of Shokri et al. (Shokri et al., 2016) creates a member-
+& Nitschke, 2018). They are commonly used on state-of-
+                                                                      ship classifier f (x; h), tuned on a number of local “shadow”
+the-art models (He et al., 2015; Cubuk et al., 2018; Perez &
+                                                                      (or, source) models. Assuming the adversary has access to
+Wang, 2017) to increase the diversity of the finite training
+                                                                      data from the same (or similar) distribution as h’s training
+set, without the need to acquire more labeled data (in a
+                                                                      data, the shadow model approach trains the auxiliary source
+costly process). Augmentations are especially important in
+                                                                      models ĥi on this data. Since ĥi is trained by the adver-
+low-data regimes (Sajjad et al., 2019; Fadaee et al., 2017;
+                                                                      sary, they know whether or not any data point was in the
+Cui et al., 2015) and are domain-specific: they apply to a
+                                                                      training set, and can thus construct a dataset of confidence
+certain type of input, (e.g., images or text).
+                                                                      vectors ĥi with an associated membership label m ∈ {0, 1}.
+We focus on image classifiers, where the main types of aug-           The adversary trains a classifier f to predict m given ĥi (x).
+mentations are affine transformations (rotations, reflections,        Finally, the adversary queries the targeted model h to ob-
+scaling, and shifts), contrast adjustments, cutout (DeVries           tain h(x) and uses f to predict the membership of x in h’s
+& Taylor, 2017), and blurring (adding noise). By synthe-              training data.
+sizing a new data sample as an augmentation of an existing
+data sample, x0 = augment(x), the model can learn a more              Salem et al. (Salem et al., 2018) later showed that this at-
+semantically-meaningful set of features. Data augmenta-               tack strategy can succeed even without data from the same
+tion can potentially teach the machine learning model to              distribution as h, and only with data from a similar task
+become invariant to the augmentation (e.g., rotationally or           (e.g., a different vision task). They also showed that training
+translationally invariant).                                           shadow models is unnecessary: applying a simple threshold
+                                                                      predicting f (x; h) = 1 (x is a member) when the max pre-
+7
+While it is common to refer to the output of a softmax as a           diction confidence, maxi h(x), is above a tuned threshold,
+“probability vector” because its components are in the range [0, 1]   suffices.
+and sum to 1, we refrain from using this terminology given that
+the scores output by a softmax cannot be rigorously interpreted       Towards Label-only Approaches Yeom et al. (Yeom
+as probabilities (Gal, 2016)
+                                                                      et al., 2018) propose a simple baseline attack: the adversary
+                                                                      predicts a data point x as being a member of the training set
+                                                                      when h classifies x correctly. The accuracy of this baseline
+                                            Label-Only Membership Inference Attacks
+
+attack directly reflects the gap in the model’s train and test      has been shown to limit overfitting and to effectively defend
+accuracy: if h overfits (i.e., obtains higher accuracy) on its      against membership inference, but may result in a significant
+training data , this baseline attack will achieve non-trivial       degradation in the model’s accuracy. Moreover, Yeom et
+membership inference. We call this the gap attack. If the           al. (Yeom et al., 2018) show that overfitting is sufficient, but
+adversary’s target points are equally likely to be members          not necessary, for membership inference to be possible.
+or non-members of the training set (see Appendix B.2) , this
+                                                                    Second, defenses may reduce the information contained in
+attack achieves an accuracy of
+                                                                    a model’s confidences, e.g., by truncating them to a lower
+                1/2 + (acctrain − acctest )/2 ,                     precision (Shokri et al., 2016), reducing the dimensionality
+                                                                    of the confidence-vector to only some top k scores (Shokri
+where acctrain , acctest ∈ [0, 1] are the target model’s accuracy   et al., 2016; Truex et al., 2018), or perturbing confidences
+on training data and held out data respectively.                    via an adversary-aware “minimax” approach (Nasr et al.,
+                                                                    2018a; Yang et al., 2020; Jia et al., 2019). These defenses
+To the best of our knowledge, this is the only attack pro-          modify either the model’s training or inference procedure to
+posed in prior work that makes use of only the model’s              produce minimally perturbed confidence vectors that thwart
+predicted label, y = argmaxi h(x)i . Our goal is to investi-        existing membership inference attacks. We refer to these
+gate how this simple baseline can be surpassed to achieve           defenses as “confidence-masking” defenses.
+label-only membership inference attacks that perform on
+par with attacks that use access to the model’s confidence          Outliers in Membership Inference Most membership
+scores.                                                             inference research is focused on protecting the average-
+                                                                    case user’s privacy: the success of a membership inference
+Indirect Membership Inference The work of Long et                   attack is evaluated over a large dataset. Long et al. (Long
+al. (Long et al., 2018) investigates membership inference           et al., 2018) focus on understanding the vulnerability of
+through indirect access, wherein the adversary only queries         outliers to membership inference. They show that some
+h on inputs x0 that are related to x, but not x directly. Our       (< 100) outlier data points can be targeted and have their
+label-only attacks similarly make use of information gleaned        membership inferred to high (up to 90%) precision (Long
+from querying h on data points related to x (specifically,          et al., 2017; 2018). Recent work explores how overfitting
+perturbed versions of x).                                           impacts membership leakage from a defender’s (white-box)
+                                                                    perspective, with complete access to the model (Leino &
+The main difference is that we focus on label-only attacks,
+                                                                    Fredrikson, 2019).
+whereas the work of Long et al. (Long et al., 2018) assumes
+adversarial access to the model’s confidence scores. Our
+attacks will also be allowed to query and obtain the label at       B. Evaluation Setup
+the chosen point x.
+                                                                    Because our main goal is to show that label-only attacks
+                                                                    can match the success of prior attacks, we consider a similar
+Adversarial Examples and Membership Inference                       threat model that matches prior work–except that we restrict
+Song et al. (Song et al., 2019) also make use of adversarial        the adversary to label-only queries.
+examples to infer membership. Their approach crucially
+differs from ours in two aspects: (1) they assume access            As in prior work (Shokri et al., 2016), we assume that the
+to and predict membership using the confidence scores,              adversary has: (1) full knowledge of the task; (2) knowledge
+and (2) they target models that were explicitly trained to          of the target model’s architecture and training setup; (3)
+be robust to adversarial examples. In this sense, (2) bares         partial data knowledge, i.e., access to a disjoint partition
+some similarities with our attacks on models trained with           of data samples from the same distribution as the target
+data augmentation (see Section 6, where we also find that a         model’s training data (see below for more details); and (4)
+model’s invariance to some perturbations can leak additional        knowledge of the targeted points’ labels, y.
+membership signal).
+                                                                    B.1. Our Threat Model
+Defenses Defenses against membership inference broadly
+                                                                    Generating Membership Data Some works have ex-
+fall into two categories.
+                                                                    plored generating data samples x for which to perform
+First, standard regularization techniques, such as L2 weight        membership inference on, which assumes the least data
+normalization (Shokri et al., 2016; Jia et al., 2019; Truex         knowledge (Shokri et al., 2016; Fredrikson et al., 2015).
+et al., 2018; Nasr et al., 2018a), dropout (Jia et al., 2019), or   These cases work best with minimal numbers of features or
+differential privacy have been proposed to address the role         binary features because they can take many queries (Shokri
+that overfitting plays in a membership inference attack’s           et al., 2016). Other works assumes access to the confidence
+success rate (Shokri et al., 2016). Heavy regularization            vectors (Fredrikson et al., 2015). Our work assumes that
+                                          Label-Only Membership Inference Attacks
+
+candidate samples have already been found by the adversary.       training point (Jayaraman et al., 2020). As our main goal
+We leave to future work the efficient discovery of these sam-     is to study the effect of the model’s query interface on the
+ples on high-dimensionality data using a label-only query         ability to perform membership inference, we focus here on
+interface.                                                        the same balanced setting considered in most prior work.
+                                                                  We also note that the assumption that the adversary has a
+In our threat model, we always use a disjoint, non-
+                                                                  (near-) balanced prior need not be unrealistic in practice: For
+overlapping (i.e., no data points are shared) set of samples
+                                                                  example, the adversary might have query access to models
+for training and test data for the target model. The source
+                                                                  from two different medical studies (trained on patients with
+model uses another two separate subsets of the task’s to-
+                                                                  two different conditions) and might know a-priori that some
+tal data pool. Due to the balanced priors we assume, all
+                                                                  targeted user participated in one of these studies, without
+subsets (i.e., the target model training and test sets, and the
+                                                                  knowing which.
+source model training and test sets) are always of the same
+size. In the case of CIFAR100, we use the target models
+training dataset (members) as the source models test dataset      C. Threat Model
+(non-members), and vice versa.                                    The goal of a membership inference attack is to determine
+                                                                  whether or not a candidate data point was used to train
+                                                                  a given model. In Table 3, we summarize different sets
+Model Architectures For computer vision tasks, we use             of assumptions made in prior work about the adversary’s
+two representative model architectures, a standard convolu-       knowledge and query access to the model.
+tional neural network (CNN) and a ResNet (He et al., 2015).
+Our CNN has four convolution layers with ReLU activa-             C.1. Adversarial Knowledge
+tions. The first two 3 × 3 convolutions have 32 filters and
+the second two have 64 filters, with a max-pool in between        The membership inference threat model originally intro-
+the two. To compute logits we feed the output through a           duced by Shokri et al. (Shokri et al., 2016), and used in
+fully-connected layer with 512 neurons. This model has            many subsequent works (Long et al., 2017; Truex et al.,
+1.2 million parameters. Our ResNet-28 is a standard Wide          2018; Salem et al., 2018; Song et al., 2019; Nasr et al.,
+ResNet-28 taken directly from (Sohn et al., 2020) with 1.4        2018b), assumes that the adversary has black-box access
+million parameters. On Purchase-100, we use a fully con-          to the model h (i.e., they can only query the model for
+nected neural network with one hidden layer of size 128 and       its prediction and confidence but not inspect its learned
+the T anh activation function, exactly as in (Shokri et al.,      parameters ). Our work also assumes black-box model ac-
+2016). For Texas-100, Adult, and Locations we mimic this          cess, with the extra restriction (see Section C.2 for more
+model but add a second hidden layer matching the first.           details) that the model only returns (hard) labels to queries.
+                                                                  Though studying membership inference attacks with white-
+For the attacks from prior work based on confidence vectors,      box model access (Leino & Fredrikson, 2019) has merits
+and our new label-only attacks based on data augmentations,       (e.g., for upper-bounding the membership leakage), our
+we use shallow neural networks as membership predictor            label-only restriction inherently presumes a black-box set-
+models f . Specifically, for augmentations, we use two lay-       ting (as otherwise, the adversary could just run h locally to
+ers of 10 neurons and LeakyReLU activations (Maas et al.,         obtain confidence scores). Although we are focused on the
+2013). The confidence-vector attack models use a single           label-only domain, our attack methodologies can be applied
+hidden layer of 64 neurons, as originally proposed by Shokri      for analysis in the white-box domain.
+et al. (Shokri et al., 2016). We train a separate prediction
+model for each class We observe minimal changes in attack         Assuming a black-box query interface, there are a number
+performance by changing the architecture, or by replacing         of other dimensions to the adversary’s assumed knowledge
+the predictor model f by a simple thresholding rule. Our          of the trained model:
+combined boundary distance and augmentation attack uses
+neural networks as well. For simplicity, our decision bound-      Task Knowledge refers to global information about the
+ary distance attacks use a single global thresholding rule,       model’s prediction task and, therefore, of its prediction API.
+2, 500 queries, and the L2 distance metric. See Section 3.4       Examples of task knowledge include the total number of
+for more details.                                                 classes, the class-labels (dog, cat, etc.), and the input format
+                                                                  (32 × 32 RGB or grayscale images, etc.). Task knowledge
+B.2. On Measuring Success                                         is always assumed to be known to the adversary, as it is
+                                                                  necessary for the classifier service to be useful to a user.
+Some recent works have questioned the use of (balanced)
+accuracy as a measure of attack success and proposed other        Training Knowledge refers to knowledge about the
+measures more suited for imbalanced priors: where any data        model architecture (e.g., the type of neural network, its
+point targeted by the adversary is a-priori unlikely to be a      number of layers, etc.) and how it was trained (the training
+                                              Label-Only Membership Inference Attacks
+
+
+Table 3. Survey of membership inference threat models. L is the model’s loss function, τ is a calibration term reflecting the difficulty
+of the sample, θ are the model parameters centered around θ∗ , θ0 are the parameters on all other datapoints (other than x), aug(x) is a
+data augmentation of x (e.g., image translation), x’ is an adversarial-example of x, and disth (x, y) is the distance from x to the decision
+boundary. Train, data, label, and model knowledge mean, respectively, that the adversary (1) knows the model’s architecture and training
+algorithm, (2) has access to other samples from the training distribution, (3) knows the true label, y for a given x, and (4) knows the
+model parameter values.
+          Query Interface                Attack Feature                     Knowledge                        Source
+          confidence vector            h(x), y                train, data, label       (Shokri et al., 2016)
+          confidence vector             h(x)                      train, data           (Long et al., 2017)
+          confidence vector             h(x)                           –               (Salem et al., 2018)
+          confidence vector        L (h (x) , y)                     label             (Yeom et al., 2018)
+          confidence vector    L (h (x) , y) + τ (x)                 label          (Sablayrolles et al., 2019)
+          confidence vector −(θ − θ0∗ )T ∇θ L (h (x) , y) train, data, label, model (Sablayrolles et al., 2019)
+          confidence vector            h(x’), y               train, data, label        (Song et al., 2019)
+          label-only             argmax h(x), y                      label             (Yeom et al., 2018)
+
+          label-only                 argmax h(aug(x)), y                 train, data, label                    ours
+          label-only                      disth (x, y)                   train, data, label                    ours
+          label-only                   disth (aug(x), y)                 train, data, label                    ours
+
+
+algorithm, training dataset size, etc). This information could          cess (Shokri et al., 2016; Truex et al., 2018; Salem et al.,
+be publicly available or inferable from a model extraction              2018).
+attack (Tramèr et al., 2016; Wang & Gong, 2018).
+                                                                        Label-only Here, the adversary only obtains the predicted
+Data Knowledge constitutes knowledge about the data                     label y = argmaxi h(x)i , with no confidence scores. This
+that was used to train the target model. Full knowledge                 is the minimal piece of information that any query-able
+of the training data renders membership inference trivial               machine learning model must provide and is thus the most
+because the training members are already known. Partial                 restrictive query interface for the adversary. Such a query
+knowledge may consist in having access to (or the ability to            interface is also realistic, as the adversary may only get
+generate) samples from the same or a related data distribu-             indirect access to a deployed model in many settings. For
+tion.                                                                   example, the model may be part of a larger system taking
+Label Knowledge refers to knowledge of the true label                   actions based on the model’s predictions—the adversary
+y for each point x for which the adversary is predicting                can only observe the system’s actions but not the internal
+membership. Whether knowledge of a data point implies                   model’s confidence scores.
+knowledge of its true label depends on the application sce-             In this work, we focus exclusively on the above label-only
+nario. Salem et al. (Salem et al., 2018) show that attacks              regime. Thus, in contrast to prior research (Shokri et al.,
+that rely on knowledge of query labels can often be matched             2016; Hayes et al., 2019; Truex et al., 2018; Salem et al.,
+by attacks that do not.                                                 2018), our attacks can be mounted against any machine
+                                                                        learning service, regardless of the granularity provided by
+C.2. Query Interface                                                    the query interface.
+Our paper studies a different query interface than most prior
+membership inference work. The choice of query interface                D. Confidence-Masking Defense Descriptions
+ultimately depends on the application needs where the target
+                                                                        MemGuard This defense solves a constrained optimiza-
+model is deployed. We define two types of query interfaces,
+                                                                        tion problem to compute a defended confidence-vector
+with different levels of response granularity:
+                                                                        hdefense (x) = h(x) + n, where n is an adversarial noise vec-
+Full confidence vectors On a query x, the adversary re-                 tor that satisfies the following constraints: (1) the model still
+ceives the full vector of confidence scores h(x) from the               outputs a vector of “probabilities”, i.e., hdefense (x) ∈ [0, 1]K
+classifier. In a multi-class scenario, each value in this vec-          and khdefense (x)k1 = 1; (2) the model’s predictions are un-
+tor corresponds to an estimated confidence that this class              changed, i.e., argmax hdefense (x) = argmax h(x); and (3)
+is the correct label. Restricting access to only part of the            the noisy confidence vector “fools” existing membership in-
+confidence vector has little effect on the adversary’s suc-             ference attacks. To enforce the third constraint, the defender
+                                           Label-Only Membership Inference Attacks
+
+locally creates a membership attack predictor f , and then        the form λ · ||w|| to the model’s training loss, where w is
+optimizes the noise n to cause f to mis-predict membership.       a vector containing all of the model’s weights, the norm is
+                                                                  either L1 or L2, and λ > 0 is a hyper-parameter govern-
+Prediction Purification Prediction purification (Yang             ing the scale of the regularization relative to the learning
+et al., 2020) is a similar defense. It trains a purifier model,   objective. Strong regularization (i.e., large λ) reduces the
+G, that is applied to the output vector of the target model.      complexity of the learned model (i.e., it forces the model
+That is, on a query x, the adversary receives G(h(x)). The        to learn smaller weights). We experiment with different
+purifier model G is trained so as to minimize the information     regularization constants λ.
+content in the confidence vector, whilst preserving model         Differential privacy guarantees that any output from a (ran-
+accuracy. While the defense does not guarantee that the           domized) algorithm on some dataset D, would have also
+model’s labels are preserved at all points, the defense is        been output with roughly the same probability (up to a
+by design incapable of preventing the baseline gap attack,        multiplicative e factor) if one point in D were arbitrarily
+and it is likely that our stronger label-only attacks would       modified. For differential privacy, we use DP-SGD (Abadi
+similarly be unaffected (intuitively, G(h(x)) is just another     et al., 2016), a private version of stochastic gradient descent
+deterministic classifier, so the membership leakage from          that clips per-example gradients to an L2 norm of τ , and
+a point’s distance to the decision boundary should not be         adds Gaussian noise N (0, c2 τ 2 ) to each batch’s gradient.
+expected to change).                                              We train target models with fixed parameters c = 0.5 and
+                                                                  τ = 2. We train for a varied number of steps, to achieve
+Adversarial Regularization This defense trains the tar-           provable differential privacy guarantees for 10 ≤  ≤ 250.
+get model in tandem with a defensive membership classifier.
+This defensive membership classifier is a neural network
+that accepts both the confidence-vector, h(x), of the target
+                                                                  F. Additional Figures
+model, and the true label, y, that is one-hot encoded. Fol-
+lowing the input h(x) there are four fully connected layers
+of sizes 100, 1024, 512, 64. Following the input y, there are
+three fully connected layers of sizes 100, 512, 64. The two                               89
+
+64 neuron layers are concatenated (to make a layer of size                                88
+                                                                     Attack Accuracy, %
+
+
+
+
+128), and passed through three more fully connected layers                                87
+of sizes 256, 64, and the output layer of size 1. ReLU acti-
+                                                                                          86
+vations are used after every layer except the output, which
+                                                                                          85
+uses a sigmoid activation.
+                                                                                          84
+The defensive membership classifier and the target model                                             Attack Model
+                                                                                          83         Confidence Vector
+are trained in tandem. First the target model is trained
+                                                                                                     Boundary Distance
+a few (here, 3) epochs. Then for k steps, the defensive                                   82
+                                                                                                     Data Augmentation
+membership classifier is trained using an equal batch on
+                                                                                               1.0   1.5   2.0      2.5   3.0   3.5   4.0   4.5   5.0
+members and non-members (which should be different from                                                    Number of Shadow Models
+the held-out set for the target model). After, the target model
+is trained on one batch of training data. The target model’s      Figure 7. Attack accuracy of our label-only attacks for various
+loss function is modified to include a regularization term        numbers of shadow models. Target and source models are trained
+using the output of the defensive classifier on the training      on 1000 data points from CIFAR-10. The number of shadow
+data. This regularization term is weighted by λ.                  models does not have a significant impact on the attack accuracy.
+
+
+E. Description of Common Regularizers
+Dropout (Srivastava et al., 2014) is a simple regularization
+technique, wherein a fraction ρ ∈ (0, 1) of weights are
+randomly “dropped” (i.e., set to zero) in each training step.
+Intuitively, dropout samples a new random neural network
+at each step, thereby preventing groups of weights from
+overfitting. At test time, the model is deterministic and
+uses all the learned weights. We experiment with different
+dropout probabilities ρ.
+L1 and L2 regularization simply add an additional term of
+                                                                         Label-Only Membership Inference Attacks
+
+
+
+
+                                87.5
+
+                                85.0
+                                                                                                                         100
+                                82.5
+           Attack Accuracy, %
+
+
+
+
+                                80.0                                                                                                    90
+
+                                77.5
+                                                         d in Training                                                                  80
+
+
+
+
+                                                                                              Attack Accuracy, %
+                                75.0                             0
+                                                                 1                                                                      70
+                                72.5                             2
+                                                                 3                                                                      60                        Transfer Learning Type
+                                70.0                             4                                                                                                   Full Fine Tuning
+                                                                 5                                                                                                   Last Layer
+                                67.5                                                                                                    50
+                                                                                                                                                                     None
+                                       0       1         2           3       4        5                                                                           Attack Model
+                                                         d in Attack                                                                    40
+                                                                                                                                                                     Gap Attack
+                                                                                                                                                                     Boundary Distance
+                                                                                                                                        30
+Figure 8. Attack accuracy of our translation attack for various
+                                                                                                                                                              0          2000           4000   6000      8000        10000
+choices of d. Target models are trained on 2500 data points from
+                                                                                                                                                                             Number of Training Data Points
+CIFAR-10 with varied sizes of translation augmentations. The
+                                                                                              Figure 10. Accuracy of membership inference attacks on
+attack’s accuracy is maximized when it evaluates the same size d
+                                                                                              CIFAR-10 models trained with transfer learning. The source
+of translations as used for training.
+                                                                                              model for transfer learning is trained on all of CIFAR-100. Models
+                                                                                              are tuned on subsets of CIFAR-10.
+
+
+
+
+                       85
+                                                             Confidence-Vector
+                       80                                    Label-Only Boundary Distance
+                                                             Gap Attack
+                       75
+Attack Accuracy, %
+
+
+
+
+                                                                                                              Precision Improvement, Percentage Points
+
+
+
+
+                       70
+
+                       65                                                                                                                                10
+
+                       60                                                                                                                                8
+
+                       55
+                                                                                                                                                         6
+
+                                                                                                                                                         4
+                       50
+                                           1         2           3           4            5
+                                                   Regularization Term, λ                                                                                2
+
+Figure 9. Accuracy of membership inference attacks on                                                                                                    0
+CIFAR-10 models protected with Adversarial Regulariza-
+                                                                                                                                                                Dropout,    Dropout, DP, ɛ=250                L2, λ=3.0
+tion (Nasr et al., 2018a). Target models are trained on a subset of
+                                                                                                                                                              droprate=0.8droprate=0.9
+2500 images. We test several values of k, the ratio of maximization                                                      Defense Type
+to minimization steps and find that setting k = 1 enabled the target
+model to converge to a defended state. We report results as we vary                           Figure 11. Outlier membership inference attacks on defended
+the second hyper-parameter, λ, which balances the two training                                models. Target and source models are trained on a subset of 2500
+objectives (low training error and low membership leakage). This                              points from CIFAR-10. β = 2% outliers are identified with less
+defense strategy does not explicitly aim to reduce the train-test                             than γ = 10 neighbors. We show precision-improvement from the
+gap and thus does not protect against label-only attacks. However,                            undefended model, using our label-only boundary distance attack.
+we find that this defense prevents attacks from exploiting beyond
+3 percentage points of the gap attack. Test accuracy ranges from
+45% to 20%, where λ ≥ 3 had a test accuracy below 35%.
+

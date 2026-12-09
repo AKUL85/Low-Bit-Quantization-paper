@@ -1,0 +1,1683 @@
+                                             Compression with Exact Error Distribution for Federated Learning
+
+
+
+                                             Mahmoud Hegazy                   Rémi Leluc               Cheuk Ting Li          Aymeric Dieuleveut
+                                             École Polytechnique           École Polytechnique Chinese University of Hong Kong École Polytechnique
+                                               IPParis, France               IPParis, France          Hong Kong, China           IPParis, France
+arXiv:2310.20682v1 [cs.LG] 31 Oct 2023
+
+
+
+
+                                                               Abstract                               bounded variance assumptions on the noise produced
+                                                                                                      by the compressor. These schemes do not take into ac-
+                                              Compression schemes have been extensively               count the specific error distribution of the noise, which
+                                              used in Federated Learning (FL) to reduce the           may depend on the input distribution. This can be
+                                              communication cost of distributed learning.             hindering in settings where control of the noise shape
+                                              While most approaches rely on a bounded                 can provide tighter analysis or can enable the fulfilment
+                                              variance assumption of the noise produced by            of additional constraints, e.g. differential privacy.
+                                              the compressor, this paper investigates the             In a wider scope, different structures of the compression
+                                              use of compression and aggregation schemes              error have been extensively leveraged beyond FL such
+                                              that produce a specific error distribution, e.g.,       as in: lossy data compression for audio and music
+                                              Gaussian or Laplace, on the aggregated data.            compression (Johnston, 1988; Sayood, 2017); medical
+                                              We present and analyze different aggregation            imaging (Liu et al., 2017; Ammah and Owusu, 2019);
+                                              schemes based on layered quantizers achieving           error control in wireless communications (Costello et al.,
+                                              exact error distribution. We provide different          1998); quantization in deep learning (Rastegari et al.,
+                                              methods to leverage the proposed compres-               2016) with weight pruning (Han et al., 2015; Anwar
+                                              sion schemes to obtain compression-for-free             et al., 2017), low-precision weights (Jacob et al., 2018;
+                                              in differential privacy applications. Our gen-          Jung et al., 2019) and data perturbation for privacy-
+                                              eral compression methods can recover and                preserving machine learning (Abadi et al., 2016). In
+                                              improve standard FL schemes with Gaussian               this context, the main goal of this paper is to answer
+                                              perturbations such as Langevin dynamics and             the following research questions: (i) Can we go beyond
+                                              randomized smoothing.                                   standard assumptions on the variance and ensure a
+                                                                                                      particular (continuous) distribution of the compression
+                                                                                                      error? (ii) What are the benefits, communication cost
+                                         1     INTRODUCTION                                           and applications of such schemes?
+                                                                                                      Related work. Recently, different compression tech-
+                                         Machine learning has become increasingly data-hungry,
+                                                                                                      niques with a precise noise distribution have been ap-
+                                         requiring vast amounts of data to train models effec-
+                                                                                                      plied to various machine learning tasks. Agustsson
+                                         tively. Federated learning (FL) (McMahan et al., 2017;
+                                                                                                      and Theis (2020) apply subtractively dithered quan-
+                                         Karimireddy et al., 2020; Kairouz et al., 2021b) has
+                                                                                                      tization (Roberts, 1962; Ziv, 1985; Zamir and Feder,
+                                         emerged as a promising approach for collaborative ma-
+                                                                                                      1992) to ensure a uniformly distributed noise in neural
+                                         chine learning in distributed settings. In FL, multiple
+                                                                                                      compression. Relative entropy coding (Havasi et al.,
+                                         parties with their local datasets participate in a joint
+                                                                                                      2019; Flamich et al., 2020) aims at compressing the
+                                         model training process without exchanging their raw
+                                                                                                      model weights and latent representations to a number
+                                         data. However, communication from these devices to a
+                                                                                                      of bits approximately given by their relative entropy
+                                         central server can be slow and expensive resulting in
+                                                                                                      from a reference distribution. Differential privacy can
+                                         a bottleneck. Thus, compression schemes have been
+                                                                                                      be achieved by ensuring a precise noise distribution, us-
+                                         widely used to reduce the size of the updates before
+                                                                                                      ing lattice quantization (Amiri et al., 2021; Lang et al.,
+                                         transmission. Standard compression schemes (Konečnỳ
+                                                                                                      2023), minimal random coding (Shah et al., 2022), or
+                                         et al., 2016; Alistarh et al., 2017; Wen et al., 2017; Lin
+                                                                                                      randomized encoding (Chaudhuri et al., 2022). These
+                                         et al., 2018; Li et al., 2022) typically assume relatively
+                                                                                                      methods can be regarded as examples of channel simu-
+                                                                                                      lation (Bennett et al., 2002; Harsha et al., 2010; Li and
+                                         Preprint version.                                            El Gamal, 2018), which is a point-to-point compression
+                      Compression with Exact Error Distribution for Federated Learning
+
+
+scheme where the output follows a precise conditional          Contributions. (1) We propose different quantized
+distribution given the input. Refer to (Yang et al.,           aggregation schemes based on layered quantizers that
+2023; Theis et al., 2022) for more applications of chan-       produce a specific error distribution, e.g. Gaussian or
+nel simulation on neural compression.                          Laplace. (2) We provide theoretical guarantees and
+                                                               practical implementation of the developed aggregate
+In this paper, we not only consider a point-to-point
+                                                               mechanisms. (3) We exhibit FL applications in which
+compression setting, but also a distributed mean esti-
+                                                               we directly benefit from an exact Gaussian noise distri-
+mation and aggregation setting (Suresh et al., 2017),
+                                                               bution, namely compression for free with differential
+which is one of the most fundamental building blocks
+                                                               privacy and compression schemes for Langevin dynam-
+of FL algorithms (Kairouz et al., 2021b). There are n
+                                                               ics and randomized smoothing.
+users holding the data x1 , . . . , xn respectively (which
+can be the gradient as in FedSGD, or the model weights         Notation. The term log refers to the logarithm in
+as in FedAvg (McMahan et al., 2017)), who communi-             base 2 while ln denotes the natural logarithm. The
+cate with the server to allow the server to output an          floor and ceil functions are denoted by ⌊·⌋ and ⌈·⌉ re-
+estimate Y of Pthe mean, with a precise noise distribu-        spectively with ⌈x⌋ := ⌊x + 1/2⌋. For n ∈ N, we refer
+tion Y − n−1 i xi ∼ Q, which can then be used to               to {1, . . . , n} with the notation [n]. For a discrete prob-
+perform model updates with a more precise behavior.            ability distribution pX supported on X and random
+                                                               variable X ∼ pX , H(X)    P denotes the entropy of X, i.e.
+There are two approaches to this problem, namely in-
+                                                               H(X) = H(pX ) = − x∈X pX (x) log pX (x). H(X|Y )
+dividual mechanisms where point-to-point compression
+                                                               denotes the conditional entropy of X given Y , i.e.,
+is performed between each user and the server, and
+                                                               H(X|Y ) = E[H(pX|Y (·|Y )]. For a continuous prob-
+the server simply averages the reconstructions of the
+                                                               ability distribution fX supported on X and random
+data of each user (possibly with some postprocessing);
+                                                               variable X ∼ fX , h(X) denotes           the differential en-
+and aggregate mechanisms where the encoding func-
+                                                               tropy of X, i.e. h(X) = − X fX (x) log fX (x)dx. The
+                                                                                               R
+tions of all users are designed as a whole to ensure a
+                                                               Lebesgue measure is denoted by λ and U(a, b) with
+precise noise distribution of the final estimate Y . For
+                                                               a < b refers to the uniform distribution on (a, b). All
+individual mechanisms, we study the communication
+                                                               proofs, additional details and experiments are available
+costs of the direct and shifted layered quantizers based
+                                                               in the appendix.
+on (Wilson, 2000; Hegazy and Li, 2022). For aggregate
+mechanisms, we propose a novel method, called the ag-          2     BACKGROUND, MOTIVATION
+gregate Gaussian mechanism, to ensure that the overall
+noise distribution Q is exactly Gaussian, and analyze          Quantized aggregation. Consider n clients (n ≥ 1).
+its communication cost.                                        In the standard FL setting, the training process relies
+In particular, for differential privacy (DP), the above        on locally generated randomness at individual partici-
+schemes allow us to consider two trust settings. First,        pant devices. In this paper, we allow the clients and the
+for a completely trusted server, if the clients wish to        server to have shared randomness. Practically, shared
+prevent the output of the server from leaking informa-         randomness can be generated by sharing a small ran-
+tion on their data x1 , . . . , xn , a DP restriction (Dwork   dom seed among the clients and the server, allowing
+et al., 2006) can be imposed on the output Y . This is         them to generate a sequence of shared random num-
+achieved by requiring the noise distribution Q to be a         bers. We will see later that the existence of shared
+privacy-preserving noise distribution. For example, a          randomness can greatly simplify the schemes.
+Gaussian noise can guarantee (ε, δ)-DP (Dwork et al.,          Let Si ∈ S be the shared randomness between client i
+2014) and Rényi DP (Mironov, 2017). Second, when               and the server, and T ∈ T be the global shared random-
+the server is less-trusted, the clients wish for the server    ness between all clients and the server. When building
+to not know their individual datapoints but trust it to        an FL algorithm, one is allowed to choose the joint
+faithfully carry out some postprocessing to make the           distribution P(Si )i ,T where these variables are usually
+output DP against external observers. In this case, it         (but not necessarily) taken to be mutually independent.
+is vital to ensure that the compression mechanism is           Client i ∈ [n] holds the data xi ∈ Rd and for privacy
+homomorphic, and the messages sent from the users              and communication constraints, performs encoding to
+to the server can be aggregated before decoding, so            produce the description Mi = E (xi , Si , T ) ∈ M, where
+that it is compatible with secure aggregation (SecAgg)         E : Rd × S × T → M is the encoding function, and
+techniques such as (Bonawitz et al., 2017) and other           M is the set of descriptions (usually taken to be Zd ).
+homomorphic cryptosystems. The aggregate Gaus-                 Given the descriptions M1 , . . . , Mn , the server produces
+sian mechanism we propose is homomorphic, making               the reconstruction Y = D(M1 , . . . , MnP     , S1 , . . . , Sn , T )
+it suitable for both privacy concerns of trusted and                                                            n
+                                                               which is an estimate of the average n−1 i=1 xi , where
+less-trusted servers.                                          D : M × S × T → R is the overall decoding func-
+                                                                      n     n            d
+                    Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+tion. The goal is to control the distribution of the            The Gaussian mechanism injects controlled noise into
+quantization error as described in the next definition.         computations, allowing for a balance between privacy
+Definition 1. (Aggregate AINQ mechanism) A quan-                protection and data utility. For a function f that
+tization scheme with n clients holding data x1 , . . . , xn     operates on a dataset D, it is defined as
+and a server producing Y satisfies the Additive Inde-
+                                                                              G(D) = f (D) + N (0, σ 2 I)            (3)
+pendent Noise Quantization (AINQ) property if the
+quantization error follows a target distribution Q re-          and it is guaranteed to be (ε, δ)-DP if the noise satis-
+                 n
+gardless of {xi }i=1 , i.e.,                                    fies σ 2 ≥ 2∆22 ln (1.25/δ)/ε2 (Dwork et al., 2014) where
+                             n
+                                  !                             ∆2 = supD1 ,D2 ∥f (D1 ) − f (D2 )∥2 for D1 and D2 differ-
+                          1X
+                  Y −           xi ∼ Q.                  (1)    ing on one element. While common privacy-preserving
+                          n i=1                                 approaches rely on adding a Gaussian or Laplace noise
+                                                                on top of compression schemes, one can leverage AINQ
+A special case is when n = 1, which we call point-              mechanisms to directly obtain privacy guarantees with
+to-point AINQ mechanism. In this case, an AINQ                  a reduced communication cost. For example, setting
+mechanism with shared randomness S ∈ S can be per-              the compression error to be a properly scaled Gaussian
+formed in the following steps: (1) sample S ∼ PS , then         recovers the Gaussian mechanism of Eq.(3).
+(2) encode M = E (x, S) and (3) decode Y = D(M, S).
+                                                                Application 2: FL and Langevin dynamics.
+We do not require the global shared randomness T
+                                                                When solving the Bayesian inference problem in the
+here since it plays the same role as S. We require the
+                                                                FL setting (Vono et al., 2022), compression operators
+quantization noise to follow a particular distribution
+                                                                C : Rd → Rd are commonly unbiased and have a
+Y − x ∼ Q. The simplest point-to-point AINQ mech-
+                                                                bounded variance. For a loss function H deriving from
+anism is subtractively dithered quantization, which
+                                                                a potential, the stochastic Langevin dynamics starts
+produces a uniform noise distribution.
+                                                                from θ0 ∈ Rd and is updated as
+Example 1. (Subtractive Dithering) For a given step
+size w > 0 and input X, subtractive dithering works
+                                                                                                   p
+                                                                           θk+1 = θk − γH(θk ) +       2γZk+1 ,
+by sampling S ∼ U(−1/2, 1/2), encoding the message
+M = ⌈X/w + S⌋, and decoding Y = (M − S) w. Then                 with Zk ∼ Nd (0, Id ) and γ > 0. Using compression
+Y − X ∼ U(−w/2; w/2) and is independent of X.                   with exact error distribution, one can precisely control
+An aggregate AINQ mechanism for n users can be                  the distribution of the error (C (X) − X) and recover
+constructed via a point-to-point AINQ mechanism. For            the QLSD scheme of Vono et al. (2022) with a reduced
+this approach to be applicable, the overall quantization        communication cost. This may be done via the quan-
+noise must have a divisible distribution that can be            tizer Cγ such that Cγ (X) − X ∼ Nd (0, 2Id /γ) along
+expressed as a sum of n i.i.d. random variables.                with the update rule θk+1 = θk − γCγ (H(θk )). (See
+                                                                Appendix C.2 for more details)
+Definition 2. (Individual AINQ mechanism) An indi-
+vidual AINQ mechanism is an aggregate AINQ mecha-               Application 3: FL and Randomized Smoothing.
+nism built via a point-to-point AINQ                            Fast rates for non-smoothPoptimization problems of
+                                   P mechanism where                                        n
+the overall quantization noise Y − i xi is divisible, T         the form minθ∈Rd {f (θ) = i=1 fi (θ)} can be attained
+is empty, the shared randomness is S1 , . . . , Sn which        using the smoothing approach of Duchi et al. (2012);
+are i.i.d. copies of S, user i produces Mi = E (xi , Si )       Scaman et al. (2018). These accelerated algorithms
+and the server outputs Y = n−1 i D(Mi , Si ).                   such as Distributed Randomized Smoothing (DRS) rely
+                                  P
+                                                                on a smoothed version fσ of f defined by
+Application 1: FL and Differential Privacy. The
+inherent sensitivity of individual data raises significant                      fσ (θ) = Eξ [f (θ + σξ)],
+concerns about privacy breaches in the distributed
+setting. To address these challenges, the integration of        where ξ ∼ N (0, Id ) and σ > 0. Each client approximate
+differential privacy into federated learning has emerged        the smoothed gradient with a subgradient gi evaluated
+as a compelling approach (Abadi et al., 2016; Truex             at m perturbed points gi (θ + σξj ) for j ∈ [m]. In-
+et al., 2019; Wei et al., 2020; Noble et al., 2022).            terestingly, the sampling steps may be replaced with
+Definition 3. (Differential-Privacy (DP)) Any algo-             compressors that produce exact error distribution. In
+rithm A is (ε, δ)-differentially private, if for all adjacent   the spirit of Philippenko and Dieuleveut (2021), one can
+datasets D1 and D2 and all subsets E ⊂ Im(A)                    first compress the model parameter θ with a Gaussian
+                                                                error distribution as E (θ) = θ + σξ and then evaluate
+         P(A(D1 ) ∈ E) ≤ eε P(A(D2 ) ∈ E) + δ,           (2)
+                                                                the subgradients at compressed point as gi (E (θ)) to
+ where P is over the randomness used by algorithm A.            recover the classical DRS algorithm.
+                     Compression with Exact Error Distribution for Federated Learning
+
+                                                                    Gaussian     Shifted Gaussian   Laplace    Shifted Laplace
+3     INDIVIDUAL MECHANISMS
+
+In order to obtain a target noise distribution exactly, we
+describe two point-to-point AINQ mechanisms based
+on Hegazy and Li (2022) and on the layered multi-
+shift coupling in Wilson (2000), which can be used to
+construct n-client individual AINQ mechanisms using
+Def. 2. For geometric interpretations, we refer to them       Figure 1: Illustration of the sampling area for different
+respectively as the direct layered quantizer and the          distribution: (shifted) Gaussian and (shifted) Laplace.
+shifted layered quantizer. They both rely on subtrac-
+tive dithering with step size w to generate an error
+                                                              projecting onto the x-axis. Thus, one can can flip one
+which follows a uniform distribution U(−w/2, w/2), as
+                                                              side of a unimodal distribution and still take samples
+in Example 1, but with a random step size w.
+                                                              from the part under the flipped side (see Figure 1 with
+                                                              the shifted distributions).
+3.1   Individual Mechanisms via Direct and
+      Shifted Layered Quantizers                              Definition 5. (Shifted layered quantizer) Given any
+                                                              Z with a unimodal p.d.f. fZ , the layered randomized
+Consider a random variable Z following a unimodal dis-        quantizer, producing an error Z, is defined using the
+tribution fZ . Instead of having a deterministic value of     encoder E , the decoder D and randomness PS such
+w, it is randomly sampled from an appropriate distribu-       that S = (U, WZ ) with U ∼ U(0, 1) independent of
+tion ensuring that the marginal error follows fZ . Define     WZ ∼ fW where the p.d.f. fW is defined through the
+the superlevel set Lx (fZ ) := {u ∈ R : fZ (u) ≥ x} for       superlevel sets of fZ . For all x ∈ R ,
+any x ∈ R and let Z̄ := max fZ . For any x ∈ 0, Z̄ ,
+                                                          
+                                                                                   −
+                                                              fW (x) = b+
+                                                                                             
+define b−                                                                 Z (x) − bZ (Z̄ − x) 1(0,Z̄ ) (x),
+         Z (x) = inf Lx (fZ ) and bZ (x) = sup Lx (fZ ). As
+                                   +
+
+illustrated in Figure 1, for a unimodal distribution,         E (X, S) = ⌈X/fW (WZ ) + U ⌋,
+sampling under the graph can be thought of as sam-                                                              −
+pling from a infinite mixture of uniform distributions                                              b+
+                                                                                                     Z (WZ ) + bZ (Z̄ −WZ )
+                                                              D(M, S) = (M −U ) fW (WZ ) +                                  .
+over continuous intervals.                                                                                     2
+
+Direct Layered Quantizer. In order to sample from             By construction, the shifted layered quantizer satisfies
+a real continuous random variable, it is sufficient to        the AINQ property (see details in Appendix B.1).
+uniformly sample in the area under its graph and then
+project onto the x-axis. The construction below has           3.2    Communication Complexity
+been mentioned in the special case of Gaussian noise in
+Agustsson and Theis (2020), and studied in the general        To transmit the integer M , we should encode it into
+unimodal case in Hegazy and Li (2022).                        bits. There are two general approaches. First, if a
+Definition 4. (Direct layered quantizer) Given any Z          fixed-length code is used where M is always encoded
+with a unimodal p.d.f. fZ , the direct layered quantizer,     to the same number of bits, then ⌈log | Supp M |⌉ bits
+producing an error Z, is defined using the encoder E ,        are required. Second, if a variable-length code is used,
+the decoder D, and PS such that S = (U, DZ ) with U ∼         for example, if we encode M using the Huffman code
+U(0, 1) independent of DZ ∼ fD where the p.d.f. fD is         (Huffman, 1952) on the conditional distribution pM |S ,
+defined through the superlevel sets of fZ . For all x ∈ R,   then we require an expected encoding length bounded
+fD (x) = λ(Lx (fZ )) = b+Z (x) −  b−
+                                   Z (x)   1(0,Z̄) (x) and    between H(M |S) and H(M |S)+1. We will see that the
+                                                              direct layered quantizer gives a better variable-length
+ M = E (X, S) = ⌈X/fD (DZ ) + U ⌋,                            performance, whereas the shifted layered quantizer
+                                    b+          −             gives a better fixed-length performance.
+                                     Z (DZ ) + bZ (DZ )
+ D(M, S) = (M − U ) fD (DZ ) +                          ·
+                                             2                For variable-length codes, it has been shown in (Hegazy
+                                                              and Li, 2022, Theorem 4) that every AINQ scheme with
+Shifted Layered Quantizer. Another approach for               error distribution fZ and uniform input X ∼ U(0, t)
+leveraging subtractive dithering is based on multishift       must satisfy
+coupling, as described in Wilson (2000). It is based on
+the idea of using a sequence of shifted uniform distri-                        H(M |S) ≥ log(t) + h(DZ ),                        (4)
+butions to generate a sequence of target distributions.
+The key idea is that the sampling from an area A and          where DZ is defined in Definition 4, and −h(DZ ) is
+then projecting onto the x-axis is equivalent to the          called the layered entropy. It has also been shown in
+sampling from any horizontal reflection of A and then         Hegazy and Li (2022) that the direct layered quantizer
+                                                  Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+is almost optimal, in the sense that as long as Z has a                                                                                  4     AGGREGATE MECHANISMS
+unimodal distribution and Supp(X) ⊆ [0, t], it achieves
+                                                                                                                                         4.1    Homomorphic Mechanisms
+                                                            8 log (e) p
+            H(M |S) ≤ log(t) +                                          V [Z] + h(DZ ).                                            (5)
+                                                                t                                                                        For an individual AINQ mechanism, the descriptions
+The gap between (4) and (5) tends to 0 as t → ∞.                                                                                         M1 , . . . , Mn sent from the users must all be available
+                                                                                                                                         to the server. The descriptions cannot be first aggre-
+While the shifted layered quantizer is not asymptot-                                                                                     gated into a single number before decoding. We study
+ically optimal, the optimality gap (the gap between                                                                                      aggregate AINQ mechanisms where such “intermediate
+the H(M |S) attained and its optimal value) is still                                                                                     aggregation” of descriptions is possible.
+relatively small as shown below.
+                                                                                                                                         Definition 6. (Homomorphic) An aggregate AINQ
+Proposition 1. (Optimality Gap) For a target uni-                                                                                        mechanism is homomorphic if there exists functions
+modal noise distribution fZ that is symmetric, the                                                                                       D : M×S×T → Rd (called the homomorphic decoding
+shifted layered quantizer achieves                                                                                                       function) such that the overall decoding function is!
+                                                                                                                                                                                  n        n
+                                                             8 log(e) p                                                                                                       1  X        X
+                          H(M |S) ≤ log(t) +                            V [Z] + h(WZ ),                                                     D(m1 , s1 , . . . , mn , sn , t) = D     mi ,     si , t
+                                                                 t                                                                                                            n  i=1      i=1
+and the optimality gap of using the shifted                                                                                                                                                          (6)
+                                      p layered quan-
+tizer is upper bounded by (8 log(e)/t) V [Z] + 2.                                                                                        and for all t, D(·, ·, t) : M × S → Rd is a homomor-
+                                                                                                                                         phism, i.e., D(m, s, t) + D(m′ , s′ , t) = D(m + m′ , s +
+Figure 2 below shows the conditional entropy H(M |S)                                                                                     s′ , t) for all m, m′ , s, s′ .
+needed to simulate a Gaussian noise and a Laplace
+noise with standard deviation σ ∈ {1; 3} according                                                                                       Here we require M and S to be abelian groups (e.g.,
+to the support size t where X ∼ U(0, t). The gap is                                                                                      M = Zd , S = Rd ) so we can perform addition over
+smaller than 1 bit for all the values computed.                                                                                          M and S. For a homomorphic scheme, the server
+                                                                                                                                         only requires the commonP      randomness (Si )i , T and the
+The advantage of the shifted layered quantizer is its                                                                                                                    n
+                                                                                                                                         sum of the descriptions i=1 Mi , not the individual
+fixed-length performance. A fixed-length code has the                                                                                    descriptions M1 , . . . , Mn .
+advantage that we do not have to build a Huffman code
+on the conditional distribution pM |S for each S, which                                                                                  In federated learning, homomorphic mechanisms have
+may be infeasible. Since the shifted layered quantizer                                                                                   several advantages. First, the descriptions M1 , . . . , Mn
+has a quantization step size bounded away from 0 as                                                                                      can be passed from the clients to the server through
+shown in Figure 1, it provides a fixed upper bound on                                                                                    a network for sum computation (Ramamoorthy and
+the number of quantization bits.                                                                                                         Langberg, 2013; Rai and Dey, 2012; Qu et al., 2021;
+                                                                                                                                         Rizk and Sayed, 2021), resulting in a reduction of com-
+                                                                                               5                                         munication cost. A simple method is to have each
+                              4                                                                                                          node in the network add all incoming signals and pass
+  Conditional Entropy (M|S)
+
+
+
+
+                                                                   Conditional Entropy (M|S)
+
+
+
+
+                                                                                               4                                         the sum to the next node. The internal nodes in the
+                              3
+                                                                                               3                                         network do not need to access (Si )i , T . Second, ho-
+                              2                                                                                                          momorphic mechanisms are compatible with SecAgg
+                                                                                               2
+                                                  Shifted ( = 1)                                                  Shifted ( = 1)         (Bonawitz et al., 2017) and other additive homomorphic
+                              1                   Direct ( = 1)                                1                  Direct ( = 1)
+                                                  Shifted ( = 3)                                                  Shifted ( = 3)         cryptosystems. We can perform SecAgg
+                                                                                                                                                                           Pn on M1 , . . . , Mn
+                                                  Direct ( = 3)                                                   Direct ( = 3)
+                              0                                                                0                                         so that the server can only know i=1 Mi , but not the
+                                  0       20           40                                          0      20           40
+                                        Support Size t                                                  Support Size t                   individual Mi ’s so as to preserve privacy.
+                                  (a) Gaussian error                                               (b) Laplace error                     The layered quantizers of the previous section do not
+                                                                                                                                         produce homomorphic mechanisms. The reason is that
+Figure 2: Conditional entropy H(M |S) of the layered                                                                                     the quantization step sizes of the n users are randomly
+quantizers with Gaussian/Laplace error distribution.                                                                                     drawn and different. Thus, the quantized data Mi ’s
+                                                                                                                                         are at different scales and cannot be added together.
+Proposition 2. (Minimal step size for shifted layered)                                                                                   A simple and naive way to obtain an homomorphic
+For a required fZ , denote by ηZ the minimal step size of                                                                                mechanism is to rely on subtractive dithering (Example
+the shifted layer quantizer, i.e. ηZ := min fW . Assume                                                                                  1) with a fixed step size w for each user.
+that the input X lies in a√fixed interval of √
+                                             length t.
+• If Z ∼ Laplace(0,√σ/ 2) then ηZ = σ 2 ln 2 and                                                                                         4.2    Irwin-Hall Mechanism
+|Supp M | ≤ 2 + t/(σ 2 ln 2).      √
+• If Z ∼ N (0, σ 2 ) then
+                       √ ηZ = 2σ ln 4 and                                                                                                When applying subtractive dithering for each of the n
+|Supp M | ≤ 2 + t/(2σ ln 4).                                                                                                             users, the resultant noise of the individual AINQ mech-
+                       Compression with Exact Error Distribution for Federated Learning
+
+
+anism follows a scaled Irwin-Hall distribution. More                     Basically, we generate A, B randomly, and then run
+precisely, consider S = (S1 , . . . , Sn ) to be an i.i.d. se-           the Irwin-Hall mechanism scaled by A and shifted by
+quence of U(−1/2, 1/2) random variables and T = 0                        B. The resultant noise distribution is Q as precised in
+to be degenerate. The encoding function        √ is Mi =                 the next Proposition.
+E (xi , Si ) = ⌈xi /w + Si ⌋ where   w  := P 3n, and the
+                                            2σ                           Proposition 3. The aggregate mechanism of Def.8
+decoding function is Y = w( i Mi − i Si ). The noise
+                               P
+                                                                         satisfies the AINQ property with noise distribution Q,
+is a scaled Irwin-Hall distribution IH(n, 0,P     σ 2 ), where           and is homomorphic.1
+                                                    n
+IH(n, µ, σ ) denotes the distribution of n
+             2                                −1
+                                                    i=1 Zi +µ
+                     iid       √         √
+with Z1 , . . . , Zn ∼ U(−σ 3n, σ 3n). Note that                         4.4    Aggregate Gaussian Mechanism
+IH(n, 0, σ 2 ) has mean 0 and variance σ 2 , and approx-
+imates the Gaussian distribution N (0, σ 2 ) when n is                   We now study the case where Q is the Gaussian dis-
+large. We call this the Irwin-Hall mechanism.                            tribution, and describe the construction of πA,B which
+While this mechanism is simple and P homomorphic                         decomposes Q into a mixture of Irwin-Hall distribu-
+                                                  P (the                 tions. We call this the aggregate Gaussian mechanism.
+decoding function only depends on i Mi and i Si ),
+an obvious downside is that the resultant noise distri-                  Step 1.       First, we study how to decompose
+bution is the Irwin-Hall distribution, not the Gaussian                  U(−1/2, 1/2) (instead of Q) into a mixture of shifted
+distribution. The Irwin-Hall distribution itself is not a                and scaled versions of the Irwin-Hall distribution P
+privacy-preserving noise for (ε, δ)-differential privacy                 with a pdf f . Assume f is appropriately scaled so its
+nor Rényi privacy. Moreover, specific FL applications                    support is [−1/2, 1/2]. For −1/2 ≤ x ≤ 1/2, decom-
+such as stochastic Langevin dynamics (Welling and                        pose U(−1/2, 1/2) into the mixture (1/f (0))f (x)+(1−
+Teh, 2011; Vono et al., 2022) or randomized smoothing                    1/f (0))φ(x) where φ(x) = (f (0) − f (x))/(f (0) − 1) is
+(Duchi et al., 2012; Scaman et al., 2018) specifically                   a bimodal distribution with modes {−1/2; 1/2}, and
+require a Gaussian distribution. This motivates the                      can be decomposed into uniform distributions using
+development of advanced aggregate AINQ mechanisms.                       the strategy in Section 3.1. These uniform distribu-
+                                                                         tions can be recursively decomposed into a mixture of
+4.3   Aggregate Q Mechanism                                              a shifted/scaled f and other uniform distributions, and
+                                                                         so on. See Figure 3, and Algorithm DecomposeUnif
+Let P = IH(n, 0, σ 2 ) be the Irwin-Hall distribution. We                in Appendix A.2.
+have seen in Section 4.2 that the Irwin-Hall mechanism
+produces a noise with distribution P . The idea is now                   Step 2. To decompose the Gaussian distribution Q
+to decompose the desired noise distribution Q (e.g.                      with a pdf g, we first decompose g into the mixture
+Gaussian) into a mixture of shifted and scaled versions                  g(x) = λf (x) + (1 − λ)ψ(x) where λ is as large as
+of P in the form “aP + b”, use the global common                         possible such that ψ is still unimodal. A practical
+randomness T to select the shifting and scaling factors                  choice is λ = inf x>0 dg(x)/df (x) if n ≥ 3, and λ = 0 if
+according to the mixture probabilities, and perform                      n ≤ 2. We then decompose ψ into a mixture of uniform
+the Irwin-Hall mechanism with the input and output                       distributions, using the strategy in Section 3.1, and
+shifted and scaled. In this section, we construct a                      decompose those uniform distributions using the afore-
+homomorphic aggregate AINQ mechanism with a noise                        mentioned strategy. Refer to Figure 3, and Algorithm
+distribution Q, called the aggregate Q mechanism, using                  Decompose in Appendix A.4.
+this strategy.
+                                                                         4.5    Theoretical Analysis
+Definition 7. (Mixture set) For probability distribu-
+tions P, Q, denote by ΠA,B (P, Q) the set of joint proba-                We now study the communication cost. Assuming
+bility distributions πA,B of the random variables A ∈ R                  the data xi is bounded by |xi | ≤ t/2 for i = 1, . . . , n,
+and B ∈ R such that if (A, B) ∼ πA,B is independent                      we have |E (xi , Si , A, B)| ≤ ⌈t/(2w|A|)⌉. Therefore, Mi
+of Z ∼ P , then AZ + B ∼ Q.                                              can be encoded into ⌈log(t/(w|A|)+3)⌉ bits conditional
+Definition        8. (Aggregate      Q     mechanism)              Let   on A. The expected amount of communication per
+            iid
+S1 , . . . , Sn ∼ U(−1/2, 1/2) and T = (A, B) ∼ πA,B ∈                   client is upper-bounded by E(⌈log(t/(w|A|)+3)⌉) √   which
+                                                                         is approximately equal to E[− log |A|] + log(t/(2σ 3n))
+ΠA,B (P, Q).    √ The aggregate Q mechanism is defined
+by w := 2σ 3n and                                                           1
+                                                                              Technically, D is not in the form (6) due to the “+b”
+                                                                         term, though it can be absorbed into si . Let b′i = b/n,
+  E (x, s, a, b) := ⌈x/(aw) + s⌋ ,
+                                                            !            and treat (si , b′i ) as the common randomness between client
+                                    n            n
+                                                                                              Pn We then′ have D((mi )i , (si , bi )i , a) =
+                                                                                                                                     ′
+                               aw   X            X                       i andPthe  server.
+  D((mi )i , (si )i , a, b) :=            mi −         si       + b.     aw     n
+                                                                                    m i  −          (si − b i ) , which is in the form (6) by
+                                n                                         n     i=1             i=1
+                                    i=1          i=1                     taking D(m, s, b′ , a) = aw(m − s + b′ ).
+                      Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+                           Decompose
+                                                                                6.0                   Agg. Gaussian                     10.5                  Agg. Gaussian
+                                                                                                      Ind. Gaussian                                           Ind. Gaussian
+                                                                                5.5                   Irwin-Hall                        10.0                  Irwin-Hall
+               Q       =       P       +
+
+
+
+
+                                                              Bits per client
+
+
+
+
+                                                                                                                      Bits per client
+                                                                                5.0                                                      9.5
+                                                                                                                                         9.0
+                        DecomposeUnif                                           4.5
+                                                                                                                                         8.5
+                                                                                4.0
+            Uniform    =                                                                                                                 8.0
+                               P       +
+                                                                                3.5
+                                                                                      5   10 15 20 25 30 35                                    5   10 15 20 25 30 35
+                                                                                          Number of clients n                                    Number of clients n
+                                                                                          (a) t = 64                                           (b) t = 2048
+Figure 3: Decomposition of Q into a mixture of scaled
+Irwin-Hall P . Algorithm Decompose decomposes Q               Figure 4: Comparison between the aggregated Gaus-
+into a mixture of P and a unimodal distribution, where        sian, individual Gaussian (direct) and Irwin-Hall mech-
+the latter is then decomposed into a mixture of uniform       anisms, σ = 1, (a) xi ∈ [−25 ; 25 ], (b) xi ∈ [−210 ; 210 ].
+distributions and passed to DecomposeUnif.
+                                                              Appendix B.6 and B.7. The pseudocode is given in Al-
+bits. Hence, we can construct an aggregate AINQ               gorithms Encode and Decode in Appendix A.5. Fig-
+mechanism with a small amount of communication if             ure 4 compares the communication cost per client of the
+we have a small E[− log |A|]. To study this quantity,         aggregate Gaussian mechanism, individual Gaussian
+we introduce a notion called relative mixture entropy.        mechanism (direct layered quantizer) and Irwin-Hall
+Definition 9 (Relative mixture entropy). Given prob-          mechanism where the bounds are computed using The-
+ability distributions P, Q over R, the relative mixture       orem 1 and Theorem 2. We can see that the aggregate
+entropy is hM (Q∥P ) := supΠA,B (P,Q) EΠA,B [log |A|]         Gaussian mechanism can have a smaller communica-
+where the supremum is over ΠA,B (P, Q).2                      tion cost than the individual Gaussian mechanism for
+                                                              a large number of clients, though not as small as the
+Relative mixture entropy has several desirable prop-          Irwin-Hall mechanism. We also remark that aggregate
+erties similar to the differential entropy (see Ap-           Gaussian is homomorphic (unlike individual Gaussian),
+pendix A.1). In particular, hM (Q∥P ) ≤ h(Q) − h(P )          and has a noise distribution that is exactly Gaussian
+can be upper-bounded in terms of the difference of            (unlike the Irwin-Hall mechanism).
+differential entropies. We have the following bound on
+the communication cost in terms of hM (Q∥P ).                 5                       COMPRESSION AND
+Theorem 1. (Complexity) Let P = IH(n, 0, σ 2 ) be                                     SUBSAMPLING FOR PRIVACY
+an Irwin-Hall distribution. Assume |xi | ≤ t/2 for i =
+1, . . . , n. There exists an aggregate AINQ mechanism        5.1                     Trusted server with subsampling strategy
+for simulating a noise distribution Q, with an expected
+amount of communication per client upper-bounded by           Subsampling (Li et al., 2012; Balle et al., 2018) is a
+                                 √                            technique for enhancing privacy, where only a subset
+                        t      6σ 3n log e EZ∼Q [|Z|]         of clients or their data is selected for transmission. It
+−hM (Q∥P )+log √ +                        ·            +1.
+                     2σ 3n          t       EZ∼P [|Z|]        can be leveraged to reduce communication cost while
+                                                              improving DP guarantees. Recently, (Chen et al., 2023)
+To give an upper bound on the expected communication          introduced coordinate-wise subsampling to derive DP
+cost, it remains to give a lower bound on hM (Q∥P ).          schemes with optimal communication utility tradeoffs.
+                                                              We now describe how this scheme can be improved
+Theorem 2. (Lower bound) For two distributions P, Q           with an AINQ mechanism.
+with pdfs f, g, respectively, that are unimodal, differ-
+entiable and symmetric around 0 with L := 2 sup{x :           We are interested in the subsampled individual Gaus-
+f (x) > 0} < ∞ and λ := inf x>0 dg(x)/df (x), we have         sian mechanism (SIGM) with shifted layered quan-
+                                                              tizer. First consider the case in dimension d = 1 with
+                                                              n clients and sampling variables B1 , . . . , Bn ∼ B(γ)
+                                                      
+                                     eL(g(0) − λf (0))
+hM (Q∥P ) ≥ −(1−λ) Lf (0) + log                         .
+                                         2(1 − λ)             (γ ∈ [0, 1]), where Bi = 1 if clientP i is selected and
+                                                              Bi = 0 otherwise. Let ñ =             i Bi be the num-
+We can then combine Theorems 1, 2 to give a bound             ber of selected clients and let E , D be the encod-
+on the communication cost of the aggregate Gaussian           ing and decoding functions in Def.5 for the noise
+mechanism. The proofs of the theorems are given in            distribution N (0, (σγn)2 ). The mechanism works as
+                                                              follows: (1) generate the global shared randomness
+   2
+       Take log 0 = −∞, so E[log |A|] = −∞ if P(A = 0) > 0.   B1 , . . . , Bn ∼ B(γ); (2) generate the shared random-
+                       Compression with Exact Error Distribution for Federated Learning
+
+                                   Homo- Gaussian Rényi Fixed
+  Quantized Aggregation Scheme                                   10 2                                                             10 2
+                                   morphic noise   DP length                     CSGM ( =0.3)    SIGM ( =0.3)                                       CSGM ( =0.3)       SIGM ( =0.3)
+                                                                                 CSGM ( =0.5)    SIGM ( =0.5)                                       CSGM ( =0.5)       SIGM ( =0.5)
+ Individual - Direct (Def.4)         ×      ✓      ✓      ×                      CSGM ( =1.0)    SIGM ( =1.0)                                       CSGM ( =1.0)       SIGM ( =1.0)
+ Individual - Shifted (Def.5)        ×      ✓      ✓      ✓
+ Irwin-Hall (Section 4.2)
+
+
+
+
+                                                                  MSE
+
+
+
+
+                                                                                                                                   MSE
+                                     ✓      ×      ×      ✓
+ Aggregate Gaussian (Def.8)          ✓      ✓      ✓      ×      10 3                                                             10 3
+ Subsampled ind. Gaussian (Sec. 5)   ×      ✓      ✓      ✓
+
+Table 1: Comparison of aggregate AINQ mechanisms –
+whether they are homomorphic, can produce a Gaus-
+                                                                 10 4                                                             10 4
+sian noise, achieve Rényi DP, and have a fixed number                   0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0                                  0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0
+                                                                                   Privacy ( )                                                      Privacy ( )
+of communication bits used.
+                                                                   (a) n = 1000, d = 100                                            (b) n = 2000, d = 500
+                                                     √
+ness Si if Bi = 1; (3) client i sends Mi = E (xi ñ, Si )       Figure 5: Mean Squared Error for CSGM and SIGM.
+if Bi = 1,√or MiP  = 0 if Bi = 0; and (4) server outputs
+Y = (γn ñ)−1 i: Bi =1 D(Mi , Si ). It can be checked           5.2      Less-trusted with SecAgg
+that Y − (γn)−1 i:Bi =1 xi ∼ N (0, σ 2 ). The proof,
+                    P
+the generalization to d dimensional data, and the algo-         The Distributed Discrete Gaussian (DDG) mechanism
+rithm are included in Appendix A.6. This mechanism              (Kairouz et al., 2021a) can leverage SecAgg to achieve
+achieves the same statistical behavior as CGSM (Chen            differential privacy guarantees against the server, which
+et al., 2023), with the benefit that it directly ensures an     is a stronger setting than that of the less-trusted server.
+exact Gaussian noise through quantization without the           However, in practical implementation, it often requires
+need to first incur a compression error independently           a much higher number of bits per coordinate.
+of DP noise. Invoking (Chen et al., 2023, Theorem 4.1)          We adapt the experiments from Kairouz et al. (2021a)
+and Prop. 2, we have the following result.                      which show the utility of the DDG mechanism with
+Proposition 4. If x1 , . . . , xn ∈ [−c, c]d , then SIGM is     different number of bits against the standard Gaussian
+(ε, δ)-DP with a noise level of order                           mechanism. On the other hand, using Elias gamma
+            2                                                  coding, we calculate the number of bits needed for
+             c ln(1/δ) c2 d(ln(d/δ) + ε) ln(d/δ)
+                                                       
+     2
+    σ =Θ               +                                ,       the aggregate Gaussian mechanism and the individual
+               n2 γ 2                 n2 ε2                     mechanism using shifted layered quantizer to match
+                                                    √           a Gaussian mechanism. The results3 of Figure 6 are
+where the cost per client is O γd log(2 + c/(σ nγ)) ,
+                                                          
+                                                                obtained over 30 runs with n = 500 and d = 75 and
+                                    2                2
+and the error E[ Y − n−1 i xi 2 ] is at most dc    nγ +dσ .
+                                                          2
+                                                                highlight the great performance of aggregate Gaussian.
+                            P
+
+Remark 1. (Flattening and geometry) To extend this              While DDG offers stronger privacy guarantees, i.e., DP
+result for data bounded in ℓ2 norm, one may rely                against the server, it comes at a heavy cost in terms
+on flattening techniques to convert the ℓ2 geometry             of bits in comparison to aggregate Gaussian, which is
+into an ℓ∞ geometry and obtain tighter utility analy-           also compatible with SecAgg.
+sis. Using Kashin’s representation as in Chen et al.            10 1             DDG (b=10)
+                                                                                 DDG (b=12)
+                                                                                                DDG (b=16)
+                                                                                                DDG (b=18)
+                                                                                 DDG (b=14)     Agg. Gaussian                     4.0
+(2023) or some Walsh-Hadamard/Fourier transform
+as in Kairouz et al. (2021a), the SIGM mechanism                                                                                  3.5
+                                                                                                                Bits per client
+
+
+
+
+enjoys the optimal utility bound of order O(d/(n2 ε2 )).        10 2                                                                                          Shifted (fixed)
+                                                                                                                                                              Shifted (variable)
+                                                                                                                                  3.0
+                                                                 MSE
+
+
+
+
+Observe that these flattening schemes require O(d2 ) or                                                                                                       Agg. Gaussian
+O(d log d) depending on the operation.                                                                                            2.5
+                                                                10 3
+Numerical comparison. We empirically evaluate                                                                                     2.0
+our distributed mean estimation scheme SIGM with                        1.0 1.5 2.0 2.5 3.0 3.5 4.0                                       1     2      3 4             5        6
+                                                                                 Privacy( )                                                         Privacy( )
+the method CSGM in a similar framework as in Chen
+et al. (2023). The parameter configuration is: number           Figure 6: MSE (left) and bits per client (right) against
+of clients n ∈ {1000; 2000}, dimension d ∈ {100; 500},          ε. The DDG mechanism can require up to b = 18
+probability of information accidentally being leaked            bits to match the privacy-utility tradeoff of aggregate
+δ = 10−5 , privacy budget ε ∈ [0.5; 4] and subsampling          Gaussian, where the latter only requires ≤ 2.5 bits on
+parameter γ ∈ {0.3; 0.5; 1.0}. Figure 5 displays the            average. We also plot the bits per client for shifted
+mean squared errors (MSE) obtained over 100 indepen-            layered quantizer (using a fixed or variable-length code)
+dent runs. The number of bits used by CSGM is kept              on the right figure for comparison (we remark that
+equal to the number of bits used by SIGM. For the               shifted layered quantizer is incompatible with SecAgg).
+same ε, γ and the number of bits used, SIGM allows a               3
+                                                                     The MSE curves for the DDG experiments are obtained
+smaller MSE compared to the CSGM.                               with the original code of Kairouz et al. (2021a).
+                  Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+Acknowledgements                                            learning. In proceedings of the 2017 ACM SIGSAC
+                                                            Conference on Computer and Communications Secu-
+The work of M. Hegazy, R. Leluc and A. Dieuleveut was       rity, pages 1175–1191, 2017.
+partially supported by Hi!Paris FLAG project. The         Clément L Canonne, Gautam Kamath, and Thomas
+work of Cheuk Ting Li was partially supported by            Steinke. The discrete gaussian for differential privacy.
+an ECS grant from the Research Grants Council of            Advances in Neural Information Processing Systems,
+the Hong Kong Special Administrative Region, China          33:15676–15688, 2020.
+[Project No.: CUHK 24205621].
+                                                          Kamalika Chaudhuri, Chuan Guo, and Mike Rabbat.
+References                                                 Privacy-aware compression for federated data analy-
+                                                           sis. In Uncertainty in Artificial Intelligence, pages
+Martin Abadi, Andy Chu, Ian Goodfellow, H. Bren-           296–306. PMLR, 2022.
+ dan McMahan, Ilya Mironov, Kunal Talwar, and
+ Li Zhang. Deep Learning with Differential Privacy.       Wei-Ning Chen, Christopher A Choquette Choo, Peter
+ In Proceedings of the 2016 ACM SIGSAC Confer-             Kairouz, and Ananda Theertha Suresh. The funda-
+ ence on Computer and Communications Security,             mental price of secure aggregation in differentially
+ CCS ’16, pages 308–318, Vienna, Austria, October          private federated learning. In International Confer-
+ 2016. Association for Computing Machinery. ISBN           ence on Machine Learning, pages 3056–3089. PMLR,
+ 978-1-4503-4139-4. doi: 10.1145/2976749.2978318.          2022.
+Eirikur Agustsson and Lucas Theis. Universally quan-      Wei-Ning Chen, Dan Song, Ayfer Ozgur, and Pe-
+  tized neural compression. In Advances in Neural          ter Kairouz. Privacy amplification via compres-
+  Information Processing Systems 34, 2020.                 sion: Achieving the optimal privacy-accuracy-
+                                                           communication trade-off in distributed mean esti-
+Dan Alistarh, Demjan Grubic, Jerry Li, Ryota Tomioka,
+                                                           mation. arXiv preprint arXiv:2304.01541, 2023.
+  and Milan Vojnovic. Qsgd: Communication-efficient
+  sgd via gradient quantization and encoding. Advances    Daniel J Costello, Joachim Hagenauer, Hideki Imai,
+ in neural information processing systems, 30:1709–        and Stephen B Wicker. Applications of error-control
+ 1720, 2017.                                               coding. IEEE Transactions on Information Theory,
+                                                           44(6):2531–2560, 1998.
+Saba Amiri, Adam Belloum, Sander Klous, and Leon
+  Gommans. Compressive differentially private feder-      John C. Duchi, Peter L. Bartlett, and Martin J. Wain-
+  ated learning through universal vector quantization.      wright. Randomized Smoothing for Stochastic Op-
+  In AAAI Workshop on Privacy-Preserving Artificial         timization. SIAM Journal on Optimization, 22
+  Intelligence, 2021.                                       (2):674–701, January 2012. ISSN 1052-6234. doi:
+Paul Nii Tackie Ammah and Ebenezer Owusu. Ro-               10.1137/110831659. Publisher: Society for Industrial
+  bust medical image compression based on wavelet           and Applied Mathematics.
+  transform and vector quantization. Informatics in       Cynthia Dwork, Frank McSherry, Kobbi Nissim, and
+  medicine unlocked, 15:100183, 2019.                      Adam Smith. Calibrating noise to sensitivity in pri-
+Sajid Anwar, Kyuyeon Hwang, and Wonyong Sung.              vate data analysis. In Theory of Cryptography: Third
+  Structured pruning of deep convolutional neural net-     Theory of Cryptography Conference, TCC 2006, New
+  works. ACM Journal on Emerging Technologies in           York, NY, USA, March 4-7, 2006. Proceedings 3,
+  Computing Systems (JETC), 13(3):1–18, 2017.              pages 265–284. Springer, 2006.
+Borja Balle, Gilles Barthe, and Marco Gaboardi. Pri-      Cynthia Dwork, Aaron Roth, et al. The algorithmic
+  vacy amplification by subsampling: Tight analyses        foundations of differential privacy. Foundations and
+  via couplings and divergences. Advances in neural        Trends® in Theoretical Computer Science, 9(3–4):
+ information processing systems, 31, 2018.                 211–407, 2014.
+Charles H Bennett, Peter W Shor, John A Smolin, and       Gergely Flamich, Marton Havasi, and José Miguel
+ Ashish V Thapliyal. Entanglement-assisted capacity        Hernández-Lobato. Compressing images by encod-
+  of a quantum channel and the reverse shannon theo-       ing their latent representations with relative entropy
+  rem. IEEE transactions on Information Theory, 48         coding. Advances in Neural Information Processing
+ (10):2637–2655, 2002.                                     Systems, 33:16131–16141, 2020.
+Keith Bonawitz, Vladimir Ivanov, Ben Kreuter, Anto-       Song Han, Jeff Pool, John Tran, and William Dally.
+  nio Marcedone, H Brendan McMahan, Sarvar Patel,           Learning both weights and connections for efficient
+  Daniel Ramage, Aaron Segal, and Karn Seth. Practi-        neural network. Advances in neural information
+  cal secure aggregation for privacy-preserving machine     processing systems, 28, 2015.
+                    Compression with Exact Error Distribution for Federated Learning
+
+
+P. Harsha, R. Jain, D. McAllester, and J. Radhakrish-        Dave Bacon. Federated learning: Strategies for im-
+  nan. The communication complexity of correlation.          proving communication efficiency. arXiv preprint
+  IEEE Trans. Inf. Theory, 56(1):438–449, Jan 2010.          arXiv:1610.05492, 2016.
+Marton Havasi, Robert Peharz, and José Miguel              Natalie Lang, Elad Sofer, Tomer Shaked, and Nir
+ Hernández-Lobato. Minimal random code learning:            Shlezinger. Joint privacy enhancement and quan-
+ Getting bits back from compressed model parame-            tization in federated learning. IEEE Transactions on
+ ters. In 7th International Conference on Learning          Signal Processing, 71:295–310, 2023. doi: 10.1109/
+ Representations, ICLR 2019, 2019.                          TSP.2023.3244092.
+Mahmoud Hegazy and Cheuk Ting Li. Randomized               C. T. Li and A. El Gamal. Strong functional repre-
+ quantization with exact error distribution. In 2022         sentation lemma and applications to coding theo-
+ IEEE Information Theory Workshop (ITW), pages               rems. IEEE Trans. Inf. Theory, 64(11):6967–6978,
+ 350–355. IEEE, 2022.                                        Nov 2018. ISSN 0018-9448. doi: 10.1109/TIT.2018.
+David A Huffman. A method for the construction of            2865570.
+ minimum-redundancy codes. Proceedings of the IRE,         Junyi Li, Jian Pei, and Heng Huang. Communication-
+ 40(9):1098–1101, 1952.                                      efficient robust federated learning with noisy labels.
+Benoit Jacob, Skirmantas Kligys, Bo Chen, Meng-              In Proceedings of the 28th ACM SIGKDD Conference
+  long Zhu, Matthew Tang, Andrew Howard, Hartwig             on Knowledge Discovery and Data Mining, pages 914–
+  Adam, and Dmitry Kalenichenko. Quantization                924, 2022.
+  and training of neural networks for efficient integer-   Ninghui Li, Wahbeh Qardaji, and Dong Su. On sam-
+  arithmetic-only inference. In Proceedings of the IEEE      pling, anonymization, and differential privacy or,
+ conference on computer vision and pattern recogni-          k-anonymization meets differential privacy. In Pro-
+ tion, pages 2704–2713, 2018.                                ceedings of the 7th ACM Symposium on Information,
+James D Johnston. Transform coding of audio signals         Computer and Communications Security, pages 32–
+  using perceptual noise criteria. IEEE Journal on           33, 2012.
+  selected areas in communications, 6(2):314–323, 1988.    Yujun Lin, Song Han, Huizi Mao, Yu Wang, and Bill
+Sangil Jung, Changyong Son, Seohyung Lee, Jinwoo             Dally. Deep gradient compression: Reducing the
+  Son, Jae-Joon Han, Youngjun Kwak, Sung Ju Hwang,           communication bandwidth for distributed training.
+  and Changkyu Choi. Learning to quantize deep net-          In 6th International Conference on Learning Rep-
+  works by optimizing quantization intervals with task      resentations, ICLR 2018, Vancouver, BC, Canada,
+  loss. In Proceedings of the IEEE/CVF Conference           April 30 - May 3, 2018, Conference Track Proceed-
+  on Computer Vision and Pattern Recognition, pages         ings, 2018.
+  4350–4359, 2019.                                         Feng Liu, Miguel Hernandez-Cabronero, Victor
+Peter Kairouz, Ziyu Liu, and Thomas Steinke. The dis-        Sanchez, Michael W Marcellin, and Ali Bilgin. The
+  tributed discrete Gaussian mechanism for federated         current role of image compression standards in med-
+  learning with secure aggregation. In International         ical imaging. Information, 8(4):131, 2017.
+  Conference on Machine Learning, pages 5201–5212.         Brendan McMahan, Eider Moore, Daniel Ram-
+  PMLR, 2021a.                                               age, Seth Hampson, and Blaise Aguera y Arcas.
+Peter Kairouz, H Brendan McMahan, Brendan Avent,             Communication-efficient learning of deep networks
+  Aurélien Bellet, Mehdi Bennis, Arjun Nitin Bhagoji,        from decentralized data. In Artificial intelligence
+  Kallista Bonawitz, Zachary Charles, Graham Cor-            and statistics, pages 1273–1282. PMLR, 2017.
+  mode, Rachel Cummings, et al. Advances and               Ilya Mironov. Rényi differential privacy. In 2017
+  open problems in federated learning. Foundations            IEEE 30th computer security foundations symposium
+  and Trends® in Machine Learning, 14(1–2):1–210,            (CSF), pages 263–275. IEEE, 2017.
+  2021b.                                                   Maxence Noble, Aurélien Bellet, and Aymeric
+Sai Praneeth Karimireddy, Satyen Kale, Mehryar              Dieuleveut. Differentially private federated learn-
+  Mohri, Sashank Reddi, Sebastian Stich, and                ing on heterogeneous data. In International Confer-
+  Ananda Theertha Suresh. Scaffold: Stochastic con-         ence on Artificial Intelligence and Statistics, pages
+  trolled averaging for federated learning. In Inter-       10110–10145. PMLR, 2022.
+  national Conference on Machine Learning, pages           Constantin Philippenko and Aymeric Dieuleveut. Pre-
+  5132–5143. PMLR, 2020.                                     served central model for faster bidirectional com-
+Jakub Konečnỳ, H Brendan McMahan, Felix X Yu,               pression in distributed settings. Advances in Neural
+  Peter Richtárik, Ananda Theertha Suresh, and              Information Processing Systems, 34:2387–2399, 2021.
+                   Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+Yuben Qu, Haipeng Dai, Yan Zhuang, Jiafa Chen,              Maxime Vono, Vincent Plassier, Alain Durmus,
+  Chao Dong, Fan Wu, and Song Guo. Decentralized             Aymeric Dieuleveut, and Eric Moulines. Qlsd: Quan-
+  federated learning for uav networks: Architecture,         tised langevin stochastic dynamics for bayesian fed-
+  challenges, and opportunities. IEEE Network, 35(6):        erated learning. In International Conference on Ar-
+ 156–162, 2021.                                              tificial Intelligence and Statistics, pages 6459–6500.
+Brijesh Kumar Rai and Bikash Kumar Dey. On network           PMLR, 2022.
+  coding for sum-networks. IEEE Transactions on             Kang Wei, Jun Li, Ming Ding, Chuan Ma, Howard H
+  Information Theory, 58(1):50–63, 2012.                     Yang, Farhad Farokhi, Shi Jin, Tony QS Quek, and
+Aditya Ramamoorthy and Michael Langberg. Commu-              H Vincent Poor. Federated learning with differential
+  nicating the sum of sources over a network. IEEE           privacy: Algorithms and performance analysis. IEEE
+ Journal on Selected Areas in Communications, 31(4):         Transactions on Information Forensics and Security,
+  655–665, 2013.                                             15:3454–3469, 2020.
+Mohammad Rastegari, Vicente Ordonez, Joseph Red-            Max Welling and Yee W Teh. Bayesian learning via
+ mon, and Ali Farhadi. Xnor-net: Imagenet classifi-          stochastic gradient langevin dynamics. In Proceed-
+ cation using binary convolutional neural networks.          ings of the 28th international conference on machine
+ In European conference on computer vision, pages            learning (ICML-11), pages 681–688, 2011.
+ 525–542. Springer, 2016.                                   Wei Wen, Cong Xu, Feng Yan, Chunpeng Wu, Yandan
+Elsa Rizk and Ali H Sayed. A graph federated architec-       Wang, Yiran Chen, and Hai Li. Terngrad: Ternary
+  ture with privacy preserving learning. In 2021 IEEE        gradients to reduce communication in distributed
+  22nd International Workshop on Signal Processing           deep learning. Advances in neural information pro-
+  Advances in Wireless Communications (SPAWC),               cessing systems, 30, 2017.
+  pages 131–135. IEEE, 2021.                                David Bruce Wilson. Layered multishift coupling for
+Lawrence G. Roberts. Picture coding using pseudo-            use in perfect sampling algorithms (with a primer
+  random noise. IRE Trans. Inf. Theory, 8(2):145–154,        on cftp). Monte Carlo Methods, 26:141–176, 2000.
+  1962. doi: 10.1109/TIT.1962.1057702.                      Yibo Yang, Stephan Mandt, Lucas Theis, et al. An in-
+Khalid Sayood. Introduction to data compression. Mor-         troduction to neural data compression. Foundations
+ gan Kaufmann, 2017.                                          and Trends® in Computer Graphics and Vision, 15
+Kevin Scaman, Francis Bach, Sebastien Bubeck, Lau-            (2):113–200, 2023.
+ rent Massoulié, and Yin Tat Lee. Optimal Algorithms        Ram Zamir and Meir Feder. On universal quantization
+ for Non-Smooth Distributed Optimization in Net-              by randomized uniform/lattice quantizers. IEEE
+ works. Advances in Neural Information Processing            Trans. Inf. Theory, 38(2):428–436, 1992. doi: 10.
+ Systems, 31:2740–2749, 2018.                                1109/18.119699.
+Abhin Shah, Wei-Ning Chen, Johannes Balle, Peter            Jacob Ziv. On universal quantization. IEEE Trans.
+ Kairouz, and Lucas Theis. Optimal compression of             Inf. Theory, 31(3):344–347, 1985. doi: 10.1109/TIT.
+ locally differentially private mechanisms. In Inter-         1985.1057034.
+ national Conference on Artificial Intelligence and
+ Statistics, pages 7680–7723. PMLR, 2022.
+Ananda Theertha Suresh, X Yu Felix, Sanjiv Kumar,
+ and H Brendan McMahan. Distributed mean estima-
+ tion with limited communication. In International
+ conference on machine learning, pages 3329–3337.
+ PMLR, 2017.
+Lucas Theis, Tim Salimans, Matthew D Hoffman, and
+  Fabian Mentzer. Lossy compression with Gaussian
+  diffusion. arXiv preprint arXiv:2206.08889, 2022.
+Stacey Truex, Nathalie Baracaldo, Ali Anwar, Thomas
+  Steinke, Heiko Ludwig, Rui Zhang, and Yi Zhou. A
+  Hybrid Approach to Privacy-Preserving Federated
+  Learning. In Proceedings of the 12th ACM Work-
+  shop on Artificial Intelligence and Security, AISec’19,
+  pages 1–11, London, United Kingdom, November
+  2019. Association for Computing Machinery. ISBN
+  978-1-4503-6833-9. doi: 10.1145/3338501.3357370.
+                    Compression with Exact Error Distribution for Federated Learning
+
+
+                                   Appendix:
+         Compression with Exact Error Distribution for Federated Learning
+Appendix A is dedicated to additional results on aggregated mechanisms with a focus on the relative mixture
+entropy and the details of the algorithms used in Section 4. Appendix B gathers all the proofs of the theoretical
+results. Appendix C presents additional details and results for the numerical experiments. Appendix D presents
+how the proposed quantizers with exact error distribution can be applied to obtain optimal algorithms for
+non-smooth distributed optimization problems.
+
+A Additional results on aggregated mechanisms                                                                       13
+   A.1 Properties of relative mixture entropy . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .     13
+   A.2 Algorithm DecomposeUnif . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .          13
+   A.3 Theoretical analysis of Algorithm DecomposeUnif . . . . . . . . . . . . . . . . . . . . . . . . .            14
+   A.4 Algorithm Decompose . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .        15
+   A.5 Algorithms for Aggregate Gaussian Mechanism . . . . . . . . . . . . . . . . . . . . . . . . . . . .          15
+   A.6 Algorithm SIGM for Differential Privacy Applications . . . . . . . . . . . . . . . . . . . . . . . .         16
+
+B Proofs of technical results                                                                                       17
+   B.1 Shifted Layered Quantizer satisfies AINQ . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .       17
+   B.2 Proof of Proposition 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   17
+   B.3 Proof of Proposition 2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   18
+   B.4 Proof of Proposition 3 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   18
+   B.5 Proof of Proposition 4 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   19
+   B.6 Proof of Theorem 1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   19
+   B.7 Proof of Theorem 2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   19
+
+C Additional Numerical Experiments                                                                                  20
+   C.1 Compression for free in Differential Privacy . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .     20
+   C.2 Langevin Dynamics . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .    22
+
+D Compression for Randomized Smoothing in Federated Learning                                                        23
+                    Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+A      Additional results on aggregated mechanisms
+
+A.1     Properties of relative mixture entropy
+
+Proposition 5. The relative mixture entropy satisfies:
+
+ 1. (Shifting and scaling) Let X, Y be random variables, and denote the distribution of X as PX . For constants
+    a, c ̸= 0 and b, d ∈ R,
+                                                                             |c|
+                                    hM (PcY +d ∥PaX+b ) = hM (PY ∥PX ) + log     .
+                                                                             |a|
+
+ 2. (Concavity in Q) For a fixed P , hM (Q∥P ) is concave in Q.
+
+ 3. (Chain rule) For distributions P, Q, R,
+
+                                            hM (R∥P ) ≥ hM (R∥Q) + hM (Q∥P ).
+
+ 4. (Bound via differential entropy) If P, Q are continuous distributions,
+
+                                                 hM (Q∥P ) ≤ h(Q) − h(P ),
+
+      where h(P ) is the differential entropy of P .
+
+Proof. Property (1) is straightforward. To show concavity (2), consider λ ∈ [0, 1] and two distributions Q1 , Q2 ,
+and consider (A1 , B1 ) independent of (A2 , B2 ) independent of Z ∼ P such that A1 Z + B1 ∼ Q1 , A2 Z + B2 ∼ Q2 .
+Take (A, B) = (A1 , B1 ) with probability λ, and (A, B) = (A2 , B2 ) with probability 1 − λ. We have
+
+                   AZ + B ∼ λQ1 + (1 − λ)Q2 ,          E[log |A|] = λE[log |A1 |] + (1 − λ)E[log |A2 |].
+
+Taking supremum gives us the desired result. To show the chain rule (3), consider (A1 , B1 ) independent of (A2 , B2 )
+independent of Z ∼ P such that Y = A1 Z + B1 ∼ Q, and A2 Y + B2 ∼ R. We have A1 A2 Z + A2 B1 + B2 ∼ R,
+and E[log |A1 A2 |] = E[log |A1 |] + E[log |A2 |]. Taking supremum gives us the desired result. To show the bound
+via differential entropy (4), if (A, B) is independent of Z ∼ P , then AZ + B ∼ Q and
+
+                            h(Q) = h(AZ + B) ≥ h(AZ + B | A, B) = h(Z) + E[log |A|].
+
+
+
+A.2     Algorithm DecomposeUnif
+
+As an intermediate step, we study how we can simulate U(−1/2, 1/2) using a noise with p.d.f. function f that is
+unimodal, symmetric around 0, and supported over [−1/2, 1/2] (e.g. a scaled version of Irwin-Hall). The idea is
+to recursively express uniform distributions as mixtures of shifted and scaled versions of f and other uniform
+distributions, and repeat ad infinitum.
+We now describe the operation of decomposing U(−1/2, 1/2) into a mixture of shifted and scaled versions of
+f (x). For the sake of simplicity, assume f (x) is unimodal, symmetric around 0, and supported over [−1/2, 1/2]
+(e.g. a scaled version of Irwin-Hall). First, we can express the uniform distribution U(−1/2, 1/2) as a mixture
+of f (x) and other uniform distributions as follows. Generate U ∼ U(−1/2, 1/2) independent of V ∼ U(0, 1).
+If V ≤ f (U )/f (0), then generate X ∼ f . If V > f (U )/f (0) and U > 0, then take S = f −1 (V f (0)) (where
+f −1 (y) := inf{x ≥ 0 : f (x) ≤ y}), and generate X ∼ U(S, 1/2). If V > f (U )/f (0) and U < 0, then take
+S = f −1 (V f (0)), X ∼ U(−1/2, −S). Then we can show that X ∼ U(−1/2, 1/2). We can then recursively express
+these uniform distributions in the mixture as mixtures of shifted and scaled versions of f (x) and other uniform
+distributions, and repeat ad infinitum.
+Algorithm DecomposeUnif takes f and a random number generator P as input (where we can invoke P() to
+obtain a U(0, 1) random number), and outputs two random variables A, B such that if we generate X ∼ f , then
+AX + B ∼ U(−1/2, 1/2).
+                     Compression with Exact Error Distribution for Federated Learning
+
+
+Algorithm 1 DecomposeUnif(f, P)
+  Input: pdf f , random number generator P
+  Output: scale a ∈ (0, ∞) and shift b ∈ R
+ 1: a ← 1, b ← 0
+ 2: while True do
+ 3:    u ← P() − 1/2
+ 4:    v ← P()
+ 5:    if v ≤ f (u)/f (0) then
+ 6:       return (a, b)
+ 7:    else
+ 8:       s ← f −1 (vf (0))             
+                                 s+1/2
+ 9:        b ← b + a · sgn(u)      2
+10:       a ← a(1/2 − s)
+11:    end if
+12: end while
+
+
+A.3    Theoretical analysis of Algorithm DecomposeUnif
+
+We now analyze the value of E[log A] given by Algorithm DecomposeUnif, which will give a bound on
+hM (U(−1/2, 1/2)∥P ). We invoke the following result which follows from (Hegazy and Li, 2022, Theorem 1).
+Theorem 3. For any probability density function f , we have
+                                             hM (f ∥ U(−1/2, 1/2)) ≤ hL (f )
+                                                                                        R∞
+and equality holds if f is a unimodal distribution4 with a finite mean, where hL (f ) := 0 λ(L+                 +
+                                                                                                 τ (f )) log λ(Lτ (f ))dτ
+is called the layered entropy of f , where Lτ (f ) := {x ∈ R : f (x) ≥ τ } is the superlevel set, and λ(Lτ (f )) is the
+                                             +                                                               +
+
+Lebesgue measure.
+
+If (X, Y ) ∼ U{(x, y) : 0 ≤ y ≤ f (x)}, then hL (f ) = −h(Y ) (Hegazy and Li, 2022). Therefore, hL (f ) ≥
+− log supx∈R f (x) is lower bounded by the differential min-entropy of f . We have the following bound.
+Corollary 1. For any unimodal p.d.f. f with a finite mean: hM (f ∥ U(−1/2, 1/2) ≥ − log supx∈R f (x).
+
+We can now bound hM (U(−1/2, 1/2)∥P ). The following lemma will be useful in the proof of Theorem 2.
+Lemma 1. For any unimodal probability density function f with f ∗ := supx f (x), with a bounded support
+L := sup{x : f (x) > 0} − inf{x : f (x) > 0}, we have hM (U(−1/2; 1/2) ∥ f ) ≥ −Lf ∗ − log(eL/2).
+
+Proof. Write U := Unif(−1/2, 1/2). By the shifting and scaling property in Proposition 5, we can assume L = 1
+and f is supported over [−1/2, 1/2] without loss of generality. Assume the maximum of f is attained at x0 . We
+can express Unif(−1/2, 1/2) as a mixture
+                                                      Z x0                       Z 1/2         
+         1                                                       f (x)                      f (x)
+           f (x) + ν1 g1 (x) + ν2 g2 (x), where ν1 :=        1− ∗        dx, ν2 :=        1− ∗      dx,
+        f∗                                             −1/2       f                 x0        f
+and
+                        1 − f (x)/f ∗       1                      1 − f (x)/f ∗             1
+                g1 (x) :=             for − ≤ x ≤ x0 , g2 (x) :=                 for x0 ≤ x ≤ .
+                              ν1            2                            ν2                  2
+Note that both g1 (x) and g2 (x) are unimodal, and ν1 + ν2 = 1 − 1/f ∗ . We have
+                                  (a)
+                        hM (U∥f ) ≥ ν1 hM (g1 ∥f ) + ν2 hM (g2 ∥f )
+                                  (b)
+                                  ≥ ν1 (hM (g1 ∥U) + hM (U∥f )) + ν2 (hM (g2 ∥U) + hM (U∥f ))
+                                                                          
+                                                                         1
+                                  = ν1 hM (g1 ∥U) + ν2 hM (g2 ∥U) + 1 − ∗ hM (U∥f ).
+                                                                        f
+   4
+     A probability density function f is unimodal if there exists x0 ∈ R such that f (x) is nondecreasing for x ≤ x0 , and
+nonincreasing for x ≥ x0 .
+                   Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+where (a) is by concavity, and (b) is by the chain rule (Proposition 5). Hence,
+
+                                hM (U∥f ) ≥ f ∗ ν1 hM (g1 ∥U) + f ∗ ν2 hM (g2 ∥U)
+                                          (c)
+                                          ≥ f ∗ ν1 log ν1 + f ∗ ν2 log ν2
+                                                    1 − 1/f ∗        1 − 1/f ∗
+                                                             
+                                          ≥ f ∗2                 log
+                                                        2                 2
+                                                            ∗
+                                                          f   −   1
+                                          = (f ∗ − 1) log
+                                                            2f ∗
+                                                                                       
+                                                 ∗            ∗                     1
+                                          = −(f − 1) − (f − 1) log 1 +            ∗
+                                                                                 f −1
+                                                                      log e
+                                          ≥ −(f ∗ − 1) − (f ∗ − 1)
+                                                                     f∗ − 1
+                                                      e
+                                          = −f ∗ − log ,
+                                                      2
+where (c) is by Corollary 1.
+
+A.4    Algorithm Decompose
+
+The goal is to simulate an additive noise channel with a noise p.d.f. g that is unimodal, symmetric around
+0 and differentiable knowing that we can simulate an additive noise channel with a noise p.d.f. f with same
+properties. The naive and quite inefficient way is to decompose g into a mixture of uniform distributions, and run
+the DecomposeUnif algorithm on those uniform distributions. Instead, we first decompose g into the mixture
+
+                                             g(x) = λf (x) + (1 − λ)ψ(x)
+
+where λ is as large as possible such that ψ is still unimodal. A practical choice is λ = inf x>0 dg(x)/df (x) if n ≥ 3,
+and λ = 0 if n ≤ 2. We then decompose ψ into a mixture of uniform distributions, and run DecomposeUnif.
+Algorithm Decompose below computes the decomposition of g into a mixture of shifted and scaled versions of f .
+It takes f, g and a random number generator P as input, and outputs two random variables A, B such that if we
+generate X ∼ f , then AX + B ∼ g.
+
+Algorithm 2 Decompose(f, g, P)
+  Input: pdfs f, g, random number generator P
+  Output: scale a ∈ (0, ∞) and shift b ∈ R
+                dg(x)
+ 1: λ ← inf x>0 df (x)
+ 2: Sample x ∼ g using P
+ 3: v ← g(x) · P()
+ 4: if v > g(x) − λf (x) then
+ 5:    return (1, 0)
+ 6: else
+ 7:    s ← sup{x′ ≥ 0 : v ≤ g(x′ ) − λf (x′ )}
+ 8:    L ← 2 sup{x : f (x) > 0}
+ 9:    f˜ ← (x 7→ f (x/L)/L) (support of f˜ is [−1/2, 1/2])
+10:    (a, b) ← DecomposeUnif(f˜, P)
+11:    return (2as/L, 2bs)
+12: end if
+
+
+A.5    Algorithms for Aggregate Gaussian Mechanism
+
+We describe the encoding and decoding algorithms for the aggregate Gaussian mechanism. We assume the
+server and all the clients share a common random seed, which they use to initialize their pseudorandom number
+generators (PRNG) P. Since each PRNG is initialized with the same seed, they are guaranteed to produce the
+same common randomness (Si )i , A, B at the clients and server.
+                     Compression with Exact Error Distribution for Federated Learning
+
+
+
+Algorithm 3 Encode(x, n, i, σ, P)                       Algorithm 4 Decode(Σm , n, σ, P)
+ 1: Input: data x ∈ R, number of clients n, client id i, 1: Input: sum of descriptions Σm =
+                                                                                                  Pn
+                                                                                                   i=1 mi ∈ Z,
+    standard deviation σ, RNG P                             number of clients n, standard deviation σ, RNG P
+ 2: Output: description m ∈ Z                            2: Output: estimated mean y ∈ R
+ 3: (a, b) ← Decompose(IH(n, 0, 1), N (0, 1), P)         3: (a, b) ← Decompose(IH(n, 0, 1), N (0, 1), P)
+ 4: for j = 1, . . . , n do                              4: for j = 1, . . . , n do
+ 5:     sj ← P() − 1/2                                   5:     sj ← P() − 1/2
+ 6: end for√                                             6: end for√
+ 7: w ← 2σ  3n                                          7: w ← 2σ 3n
+               x
+                                                                                 Pn
+ 8: return aw      + si                                  8: return awn (Σm −        i=1 si ) + bσ
+
+
+A.6    Algorithm SIGM for Differential Privacy Applications
+                                                                             √
+Condition on any B1 , . . . , Bn . Definition 5 ensures that D(Mi , Si ) − xi ñ ∼ N (0, (σγn)2 ). Therefore
+                                           X            √      X                       √ 
+                           Y − (γn)−1          xi = (γn ñ)−1           D(Mi , Si ) − xi ñ
+                                      i:Bi =1                  i: Bi =1
+                                                                √        
+                                                ∼ N 0, (σγn)2 (γn ñ)−2 ñ = N (0, σ 2 ).
+
+
+To generalize to d dimensional data x1 , . . . , xn ∈ Rd , we can simply apply SIGM on each coordinate individually.
+Note that each coordinate j ∈ [d] has B1 (j), . . . , Bn (j) sampled independently, indicating whether client i =
+1, . . . , n should send the coordinate xi (j), similar to the coordinate subsampling strategy in (Chen et al., 2023).
+The algorithm is given below.
+
+Algorithm 5 Subsampled Individual Gaussian Mechanism (SIGM)
+ Parameters: Noise variance σ 2 > 0, Subsampling Bernoulli parameter γ ∈ [0, 1]
+                                                       (Shared Randomness)
+                            d
+ B1 , . . . , Bn ∈ {0, 1} with Bi (j) ∼ B(γ)
+               n : Si (1, j) ∼ U (0, 1) , Si (2, j) ∼ WN (0,(σγn)2 )
+ S1 , . . . , SP
+                n
+ ñ(j) ← i=1 Bi (j) for j ∈ [d]
+
+                                                     (Client side)
+ input: private xi ∈ R with ∥xi ∥2 ≤ c
+                         d
+
+ Encode: For j ∈ [d]
+    If Bi (j) = 1 then Mi (j) ← E (xi (j) ñ(j), Si (· , j))
+                                         p
+
+    else Mi (j) ← 0
+ Send: Mi to the server
+
+                                                    (Server side)
+                             d
+ input: M1 , . . . , Mn ∈ Z
+ Decode: For j √    ∈ [d] P
+    µ̄(j) ← (γn ñ)−1 i: Bi (j)=1 D(Mi (j), Si (·, j))
+ Return: µ̄
+                   Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+B     Proofs of technical results
+
+B.1   Shifted Layered Quantizer satisfies AINQ
+
+Let us show that the shifted layered quantizer yields the same distribution oferror scheme as the direct layered
+quantizer (Definition 4). Let ∆ = Y − X, then ∆|V ∼ U b−        Z (Z̄ − V ), bZ (V ) . Denote M = argmax fZ (x) and
+                                                                              +
+
+m = median(M). It follows that
+
+                                      1 x ∈ b−            +
+                                  Z                           
+                                             Z (Z̄ − v), bZ (v)
+                       f∆ (x) =                                    WZ (v)dv
+                                                WZ (v)
+                                   ZR                                Z
+                              (a)             −
+                                                                         1 x ∈ m, b+
+                                                                                        
+                               =      1 x ∈ bZ (Z̄ − v), m dv +                       Z (v) dv
+                                  ZR                           Z       R
+                              (b)             −
+                                                                   1 x ∈ m, b+
+                                                                                   
+                              =       1 x ∈ bZ (v), m dv +                       Z (v) dv
+                                  ZR                             R
+                                             −       +
+                                                         
+                              =       1 x ∈ bZ (v), bZ (v) dv
+                                  ZR
+                              (c)
+                              =       1{x ∈ Lv (fZ )}dv = fZ (x)
+                                       R
+
+where (a) is due to the fact that m ∈ Lτ (fZ ) for any τ , (b) by the change of variable v = Z̄ − v, and (c) by
+unimodality of fZ .
+
+B.2   Proof of Proposition 1
+
+The conditional entropy H(Ms |Ss ) may be decomposed as follows
+                                                                    Z 1 Z Z̄
+                      H(Ms |Ss ) − log(t) = − log(t) +                         H(Ms |Ss = (u, τ ))fW (τ )dτ ds
+                                                                     0   0
+                                                                    Z 1 Z Z̄             
+                                                                                t
+                                                 ≤ − log(t) +           log           + 2 fW (τ )dτ
+                                                                0    0        fW (τ )
+                                                             Z Z̄                    
+                                                                             2fW (τ )
+                                                 = h(WZ ) +        log 1 +               fW (τ )dτ
+                                                              0                 t
+                                                             2 log(e) Z̄
+                                                                       Z
+                                                 ≤ h(WZ ) +                 fW (τ )2 dτ.
+                                                                  t      0
+
+
+The last integral on the right-hand side may be upper bounded by considering the random variables (Z, S) ∼
+U{(z, s)|s ∈ [a(z), b(z)]} with γ ∈ argmax fZ and
+
+                                           a(x) = 1{x < γ}(Z̄ − fZ (x))
+                                               b(x) = 1{x < γ}fZ (x) + 1{x ≥ γ}Z̄
+
+This coupling satisfies S ∼ WZ , Z ∼ fZ , Z|S ∼ U[b−
+                                                   Z (Z̄ − S), bZ (S)]. Then if follows that
+                                                                +
+
+
+                      Z Z̄                      Z Z̄                           −
+                                                                    b+
+                                                                                                
+                                                                     Z (τ ) + bZ (Z̄ − τ )
+                             fW (τ )2 dτ =4            E       Z−                          |S = τ fW (τ )dτ.
+                        0                        0                            2
+
+Since Z is uniformly distributed over an interval conditional on S = τ , we have that E[|Z − m||S = τ ] is minimized
+when m is the midpoint of the interval so it holds that
+                             Z Z̄                      Z Z̄
+                                           2
+                                    fW (τ ) dτ ≤ 4             E [|Z − median(Z)| |S = τ ] fW (τ )dτ
+                              0                            0
+                                                  = 4 E [|Z − median(Z)|]
+                      Compression with Exact Error Distribution for Federated Learning
+
+
+and the last term may be upper bounded using that E [|Z − median(Z)|] ≤ E [|Z|] combined with Jensen inequality
+                 R Z̄
+to finally obtain 0 fW (τ )2 dτ ≤ 4 V[Z] which gives the final bound
+                                   p
+
+
+                                                                  8 log(e) p
+                                   H(M |S) ≤ log(t) +                        V [Z] + h(WZ ).
+                                                                      t
+Observe that the optimality gap is
+
+                                        8 log(e) p
+                                                  V[Z] + h(WZ ) − h(DZ ).
+                                            t
+Thus it is sufficient to bound h(WZ ) − h(DZ ). As fW and fD are translation invariant, then we assume without
+                                                                                           −
+loss of generality that the mode of fZ is 0. Using the symmetry of fZ , we have b+
+                                                                                 Z (x) = −bZ (x). Then we recover
+                                              Z Z̄
+                                                     2b+           +
+                                                                        
+                                 h(DZ ) = −            Z (x) log 2bZ (x) dx,
+                                               0
+                                              Z Z̄
+                                                     2b+          +        +
+                                                                                     
+                                h(WZ ) = −             Z (x) log bZ (x) + bZ (Z̄ − x) dx.
+                                               0
+
+As b+
+    Z (x) ≥ 0, then
+                                                   Z Z̄
+                                                                                      2b+
+                                                                                                           
+                                                                                        Z (x)
+                             h(WZ ) − h(DZ ) ≤               2b+
+                                                               Z (x) log                                        dx
+                                                     0                         bZ (x) + b+
+                                                                                +
+                                                                                         Z (Z̄ − x)
+                                                     Z Z̄
+                                              =2                 DZ (X)dx = 2
+                                                         0
+
+Similarly as fW (X) ≥ ηZ ,
+                                                         Z Z̄                           
+                                                                                     1
+                                        h(WZ ) ≤                  2b+
+                                                                    Z (x) log                dx
+                                                             0                      ηZ
+                                                     = − log(ηZ )
+
+B.3   Proof of Proposition 2
+
+For the Gaussian case, refer to Wilson (2000, Page 22). We prove the case for Laplace random variable with
+a similar strategy. Note that fW is translation invariant w.r.t to fZ , so we consider zero mean Laplace. For
+Z ∼ Laplace (0, b), we have fW (x) = −b ln(2bx)
+                                            √ − b ln(1 − 2bx). Solving dfW (x )/dx = 0 gives x = 1/4b so that
+                                                                              ⋆               ⋆
+
+fW (x ) = 2b ln 2 and plug the value b = σ/ 2 to conclude.
+     ⋆
+
+
+
+B.4   Proof of Proposition 3
+
+Condition on A = a, B = b. Subtractive dithering gives
+                               aw l xi       k      x
+                                                        i
+                                                             aw aw 
+                                         + Si − Si −      ∼U −   ,    .
+                                n    aw                n       2n 2n
+Hence,
+                                 n             n                  n
+                                                                                             !          n
+                              1X         aw X l xi            k X                                    1X
+                          Y −       xi =                  + Si −     Si                          −         xi + b
+                              n i=1       n i=1 aw               i=1
+                                                                                                     n i=1
+                                                              
+                                                   n  aw 2
+                                       ∼ IH n, b,
+                                                   12 n
+                                       = IH n, b, a2 σ 2
+                                                         
+
+has the same distribution as aZ + P
+                                  b where Z ∼ P = IH(n, 0, σ 2 ). If we randomize over A, B, since (A, B) ∼
+                                    n
+πA,B ∈ ΠA,B (P, Q), we have Y − n i=1 xi ∼ Q by the definition of mixture set.
+                                1
+                   Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+We then demonstrate that the mechanism   Pis homomorphic. Since D only depends on m1 , . . . , mn through i mi ,
+                                                                                                               P
+it allows the server to decode using only i mi and the shared randomness. While D is technically not in the form
+(6) due to the “+b” term, that term it can be absorbed into si . Let b′i = b/n, and treat Pn (si , bi ) as
+                                                                                                    ′
+                                                                                                        Pthe common
+                                                                                                           n
+randomness between client i and the server. We then have D((mi )i , (si , bi )i , a) = n ( i=1 mi − i=1 (si − b′i )),
+                                                                           ′           aw
+
+which is in the form (6) by taking D(m, (s, b′ ), a) = aw(m − s + b′ ).
+
+
+B.5    Proof of Proposition 4
+
+The SIGM algorithm returns the mean estimate µ̄ = (µ̄1 , . . . , µ̄d ) where for j ∈ [d] we have
+                                          √        X
+                               µ̄(j) = (γn ñ)−1              D(Mi (j), Si (·, j)).
+                                                                i: Bi (j)=1
+
+
+Similarly to the proof in A.6, we have µ̄j − (nγ)−1 i:Bi (j)=1 xi (j) ∼ N (0, σ 2 ) and conclude by invoking the
+                                                     P
+
+proof of (Chen et al., 2023, Theorem 4.1) to obtain the bound on σ 2 .
+For the communication cost per client, Proposition 2 gives
+                                                                           t
+                                                    |Supp M | ≤ 2 +          √√   .
+                                                                       2σ nγ ln 4
+                                                                           √                  √
+Since the data x1 , . . . , xn belong to [−c; c]d and the clients encode xi ñ, we have t = 2c ñ. Since E[ñ] = γn and
+only γd coordinates are selected on average, taking the log on both sides gives the desired result.
+
+B.6    Proof of Theorem 1
+
+We have
+                                                                      
+                                          t                            3d|A|            t
+                     E        log            +3         < E log 1 +              + log + E[− log |A|] + 1
+                                        |A|d                             t              d
+                                                                        3d log e              t
+                                                        ≤ −E[log |A|] +          E [|A|] + log + 1.                 (7)
+                                                                            t                 d
+Recall that if Z ∼ P is independent of A, B, then AZ + B ∼ Q. We have
+                                                     h h             ii
+                                    E [|AZ + B|] = E E |AZ + B| A, B
+                                                 (a)  h h        ii
+                                                 ≥ E E |AZ| A, B
+                                                              = E [|A|] E [|Z|] ,
+
+where (a) is because the median of aZ is 0 for any a ∈ R, so E[|aZ + b|] is minimized when b = 0. Combining this
+with (7) gives the desired result.
+
+B.7    Proof of Theorem 2
+
+Write U := U(−1/2, 1/2). Express g(x) as a mixture g(x) = λf (x) + (1 − λ)ψ(x). We have
+                                            (a)
+                               hM (g∥f ) ≥ (1 − λ)hM (ψ∥f )
+                                            (b)
+                                            ≥ (1 − λ) (hM (ψ∥U) + hM (U∥f ))
+                                                                                            
+                                            (c)              g(0) − λf (0)                eL
+                                            ≥ −(1 − λ) log                 + Lf (0) + log      ,
+                                                                1−λ                        2
+
+where (a) is by concavity, (b) is by the chain rule (Proposition 5), and (c) is by Corollary 1 and Lemma 1.
+                         Compression with Exact Error Distribution for Federated Learning
+
+
+C     Additional Numerical Experiments
+
+Comparing AINQ mechanism with Quantization. Applying the shifted layered quantizer with a required
+compression error N (0, σ 2 Id ) coordinate-wise to an input x ∈ Rd that is unbounded does not necessarily lead to a
+bounded encoding M (alternatively bounded number of bits to send M ). However, a classical implementation of
+quantization starts by specifying the number of bits, then normalizing x by ∥x∥p to scale it to the ℓp unit sphere
+and finally perform quantization on each coordinate using b bits. For decompression, ∥x∥p is shared with the
+decoder to rescale the quantized vector. The communication cost of sharing ∥x∥p may be ignored as it is often
+negligible after normalizing by the dimension d. To have a fair comparison with classical quantization schemes,
+in DP experiments, shifted layered quantization is used to reproduce the desired error distribution. Then, the
+number of bits used by the shifted layered quantizer is measured on the one hand and the number of bits for
+quantization is adjusted on the other hand such that it is always equal or higher than the number of bits used for
+shifted layered quantizer.
+For Langevin dynamics, the number of bits b is specified first. Each client i ∈ [n] scales its vector xi by ∥xi ∥∞ .
+The variance σb2 used for the compression is calculated using Proposition 2 with t = 2. Finally, decoding achieves
+                                       2
+a compression error of variance σb2 ∥x∥∞ . As σb2 is known and the different norms {∥xi ∥∞ }i∈[n] are shared, the
+server does some accounting to calculate the error variance of the distributed mean operation and adjusts the
+added error to reproduce the desired Markov chain. Refer to Algorithm 6 for more details.
+Software/Hardware details. The code to reproduce the curves in the Figures below is available upon request.
+Other experiments were reproduced through the original implementation of Kairouz et al. (2021b) and Vono et al.
+(2022). The experiments on differential privacy applications (see Appendix C.1) were performed on a laptop Intel
+Core i7-10510U CPU 1.80GHz × 8. The experiments on stochastic Langevin dynamics (see Appendix C.2) with
+toy gaussian data were performed on 4 cores of slurm-based cluster with 2.1 Ghz frequency. The computations
+for Langevin experiments required around 72 hours.
+
+C.1     Compression for free in Differential Privacy
+
+Subsampling and Trusted Server. The parameter configuration for the experiments in Section 5 are: number
+of clients n ∈ {1000; 2000}, dimension d ∈ {100; 500}. The numerical results of Figure 7 below consider the setting
+d = 500 and n ∈ {250; 500; 1000}. For a subsampling parameter γ ∈ {0.3; 0.5; 1.0}, we set δ = 10−5 and privacy
+budget ε ∈ [0.5; 4]. The data is generated in a similar spirit to Chen et al. (2023). Denote√by Xi (j) the j-th
+coordinate of the i-th client data. Then, for i ∈ [n] and for j ∈ [d], Xi (j) ∼ (2B(p) − 1)U/ d where B(p) is a
+Bernoulli variable with parameter p = 0.8 and U ∼ U(0, 1) is a standard uniform variable. The multiplication by
+this uniform variable allows to work on continuous data X whereas the experiments in (Chen et al., 2023) consider
+discrete values. Figure 7 below reports the results of additional experiments obtained over 100 independent runs,
+where we plot the mean squared error curves against the privacy budget ε in dimension d = 500 with different
+number of clients n ∈ {250; 500; 1000}.
+
+                      CSGM ( =0.3)   SIGM ( =0.3)                   CSGM ( =0.3)   SIGM ( =0.3)                   CSGM ( =0.3)   SIGM ( =0.3)
+                      CSGM ( =0.5)   SIGM ( =0.5)   10 1            CSGM ( =0.5)   SIGM ( =0.5)                   CSGM ( =0.5)   SIGM ( =0.5)
+                      CSGM ( =1.0)   SIGM ( =1.0)                   CSGM ( =1.0)   SIGM ( =1.0)                   CSGM ( =1.0)   SIGM ( =1.0)
+
+                                                                                                  10 2
+      10 1
+                                                     MSE
+
+
+
+
+                                                                                                   MSE
+       MSE
+
+
+
+
+                                                    10 2
+
+                                                                                                  10 3
+      10 2
+             0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0               0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0               0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0
+                        Privacy ( )                                   Privacy ( )                                   Privacy ( )
+                   (a) n = 250                                   (b) n = 500                                   (c) n = 1000
+
+             Figure 7: Mean Squared Error for CSGM and SIGM with n ∈ {250; 500; 1000} and d = 500.
+                                      Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+Less-Trusted Server. The Distributed Discrete Gaussian (DDG) mechanism (Kairouz et al., 2021a) can leverage
+SecAgg to achieve DP guarantees against the server, which is a stronger setting than that of the less-trusted
+server. However, in practical implementation, it often requires a much higher number of bits per coordinate. The
+DDG mechanism relies on the discrete Gaussian distribution (Canonne et al., 2020) NZ (µ, σ 2 ) with µ, σ ∈ R and
+σ > 0. For any x ∈ Z, PNZ (X = x) is proportional to exp(−(x − µ)2 /(2σ 2 )). Using this discrete Gaussian noise,
+the DDG mechanism works as follows. The input parameters are: scaling factor γ; clipping threshold c > 0; bias
+β ≥ 0; modulus m ∈ N and noise scale σ 2 . The shared randomness is composed         of a random unitary matrix
+                                                                   ′                                         ′′
+U ∈ Cd×d . Each client i ∈ [n] first scales and clips the data as xi = γ −1 min 1, c/ xi 2 · xi then rotate xi =
+                                                                               
+   ′                ′′
+U xi and quantize xi to Mi such that ∥Mi ∥2 ≤ C(γ, β, c). The worker finally sends to the server M̃i = Mi + Gi
+                                                                                             Pn
+mod m, where Gi ∼ NZ (0, σ 2 ) using SecAgg. The server receives the results of SecAgg M̃ = i M̃i mod m and
+outputs (γ/n)U ∗ M (rescale and inverse the rotation). For more details, refer to Algorithms 1 and 2 in Kairouz
+et al. (2021a). Note that some recent work of Chen et al. (2022) aims at improving communication efficiency of
+DDG by applying projections to reduce the dimension of the data transmitted. However, it still uses DDG as a
+subroutine so we restrict our comparison to DDG.
+To compare with the utility-communication trade-off of DDG, we adapt the experiments from Kairouz et al.
+(2021a). On the one hand, we reproduce the figures comparing the utility of DDG with different number of bits
+against the standard Gaussian mechanism. On the other hand, using Elias gamma coding, we measure over 50
+runs the average number of bits needed for the aggregate Gaussian mechanism and the shifted layered quantizer
+to match the Gaussian mechanism. Note that only the aggregate Gaussian mechanism is compatible with SecAgg.
+Figures 8 and 9 below presents the mean squared error curves for different number of clients n ∈ {100; 500; 1000}
+and highlights that AINQ mechanisms requires much lower number of bits to realize the Gaussian mechanism.
+The graphs in Figure 9 compare the number of bits per client for the shifted layered quantizer (fixed or variable
+length) and the aggregate Gaussian mechanism, for a privacy budget ε ∈ [1, 10].
+                                        DDG (b=10)
+                                        DDG (b=12)
+                                                     DDG (b=16)
+                                                     DDG (b=18)                10 1                    DDG (b=10)
+                                                                                                       DDG (b=12)
+                                                                                                                      DDG (b=16)
+                                                                                                                      DDG (b=18)       10 1                            DDG (b=10)
+                                                                                                                                                                       DDG (b=12)
+                                                                                                                                                                                         DDG (b=16)
+                                                                                                                                                                                         DDG (b=18)
+                                        DDG (b=14)   Agg. Gaussian                                     DDG (b=14)     Agg. Gaussian                                    DDG (b=14)        Agg. Gaussian
+
+
+                                                                                                                                       10 2
+                     10 1                                                      10 2
+                                                                                                                                           MSE
+                                                                                   MSE
+                      MSE
+
+
+
+
+                                                                                                                                       10 3
+                                                                               10 3
+                     10 2                                                                                                              10 4
+                             1.0 1.5 2.0 2.5 3.0 3.5 4.0                                     1.0 1.5 2.0 2.5 3.0 3.5 4.0                                       1.0 1.5 2.0 2.5 3.0 3.5 4.0
+                                      Privacy( )                                                      Privacy( )                                                        Privacy( )
+                                     (a) n = 100                                                   (b) n = 500                                                    (c) n = 1000
+Figure 8: Mean Squared Error for the DDG mechanism and Aggregate Gaussian mechanism for n ∈
+{100; 500; 1000}, δ = 10−5 and d = 75. Data samples drawn from the ℓ2 sphere with radius c = 10.
+
+
+                    3.4     n=20                                                       6.0    n=20                                                                n=20
+                    3.2     n=100                                                             n=100                                                      3.2      n=100
+                            n=500                                                      5.5    n=500                                                               n=500
+                    3.0
+                            n=2000                                                            n=2000                                                     3.0      n=2000
+                            n=5000                                                     5.0    n=5000                                                              n=5000
+  Bits per client
+
+
+
+
+                                                                     Bits per client
+
+
+
+
+                                                                                                                                       Bits per client
+
+
+
+
+                                                                                                                                                         2.8
+                    2.8                                                                4.5
+                                                                                       4.0                                                               2.6
+                    2.6
+                                                                                       3.5                                                               2.4
+                    2.4
+                                                                                       3.0                                                               2.2
+                    2.2
+                                                                                       2.5                                                               2.0
+                              2        4       6     8       10                                2        4       6       8         10                               2       4       6          8          10
+                                        Privacy( )                                                       Privacy( )                                                         Privacy( )
+                          (a) Aggregate Gaussian                           (b) Shifted Layered - Upper Bound                                                     (c) Shifted Layered
+Figure 9: Number of bits per clients for the Aggregation Gaussian mechanism (left), shifted layered quantizer
+with fixed (center) or variable (right) length and different client size n ∈ {20; 100; 500; 2000; 5000}.
+                      Compression with Exact Error Distribution for Federated Learning
+
+
+C.2     Langevin Dynamics
+
+C.2.1    Quantized Langevin Stochastic Dynamics
+
+We consider the same FL framework as Vono et al. (2022) where the goal is to perform Bayesian inference on a
+parameter θ ∈ Rd with respect to a dataset D. The posterior distribution is assumed to admit a product-form
+density with respect to the d-dimensional Lebesgue measure in the form
+                                                                 n
+                                                                 Y                                 Z   n
+                                                                                                       Y
+                                                 π(θ|D) = Cπ−1         e   −Ui (θ)
+                                                                                     ,   Cπ =               e−Ui (θ) dθ
+                                                                 i=1                               Rd i=1
+
+                                                                                                      Pn
+where Ui are clients’ potential functions. Using a sequence (Hk )k∈N of unbiased estimates of ∇U = i=1 Ui , the
+Langevin dynamics with stochastic gradient aims at sampling from a target distribution with√ density π. Starting
+from θ0 ∈ Rd , it is a Markov chain defined by the update rule: θk+1 = θk − γHk+1 (θk ) + 2γZk+1 where γ > 0
+is a discretization stepsize and (Zk )k∈N is a sequence of i.i.d. standard Gaussian random variables.
+In the framework of Vono et al. (2022), at iteration k, a subset Ak+1 ⊂ [n] of clients is selected. Each client
+i ∈ Ak+1 computes an estimate of Hk+1,i and sends C (Hk+1,i − H    e k+1,i ) to the server where C is a compression
+operator and Hk+1,i is a variance reduction term. The server aggregates the clients gradients estimators, potentially
+             e
+compensates for the variance reduction, and updates the process. Throughout the remaining of this subsection,
+we consider C to be a shifted layered quantizer with a fixed number of bits as described at the beginning of
+                                             2          2
+Appendix C and returning x + N (0, σb2 ∥x∥∞ ), σb2 ∥x∥∞ ← C (x).
+
+C.2.2    Experiments on Gaussian
+
+We adapt this experiment from Vono et al. (2022). We use n = 20 clients with data dimension d = 50 and local
+                       PNi
+potentials Ui (θ) = j=1      ∥θ − yi,j ∥2 /2 where (yi,j ) is a set of synthetic independent but not identically distributed
+observations across clients and Ni = 50. The data is generated by sampling yi,j ∼ N (µi , Id ) with µi ∼ N (0, 25Id ).
+We set the discretization stepsize γ = 5 × 10−4 and use full participation and full batch. We adapt the QLSD⋆
+algorithm from Vono et al. (2022) to leverage the error of compression in the Langevin dynamics. If the error of
+compression is smaller than the required error, then the server adds additional noise. Otherwise, the server adds
+no additional noise to the dynamics. The theoretical analysis in Vono et al. (2022) still holds with this adaptation
+as it still satisfies the required assumptions on the compression operator (refer to their assumption H3).
+
+                                                                              QLSD* (b=4)              QLSD*-MS (b=4)
+                                                                              QLSD* (b=8)              QLSD*-MS (b=8)
+                                                10 3                          QLSD* (b=16)             QLSD*-MS (b=16)
+                                                                              LSD
+                           Mean Squared Error
+
+
+
+
+                                                10 4
+
+
+
+                                                10 5
+                                                       4.5   4.6                4.7          4.8         4.9         5.0
+                                                                               Iterations (x1e5)
+Figure 10: MSE of different methods, b refers to the number of bits, QLSD∗ to QLSD⋆ with unbiased quantization,
+QLSD∗ -MS to the algorithm with shifted layered quantization, LSD to the algorithm with no compression
+
+Figure 10 above shows the behavior of the mean squared error (MSE) between the true parameter and the
+sampling based estimation. We start sampling after 4.5 × 105 iteration to be sure the chain converge to a
+stationary distribution. The results were computed using 30 independent runs of each algorithm. Observe the
+great performance of shifted layered quantizers schemes. Indeed, all schemes using standard unbiased quantization
+performs worse than all schemes with shifted layered quantizers.
+                     Mahmoud Hegazy, Rémi Leluc, Cheuk Ting Li, Aymeric Dieuleveut
+
+
+Algorithm 6 QLSD⋆ with Shifted Layered Quantizer
+  Input: minibatch sizes {ni }i∈[b] , number of iterations K, compression operators C , step-size γ ∈ (0, γ̄] with
+  γ̄ > 0 and initial point θ0 .
+  for k = 0 to K − 1 do
+      for i ∈ Ak+1                                                                        ▷ On active clients do
+                  (i)
+          Draw Sk+1 ∼ Uniform (℘Ni ,ni ).
+               (i)
+                                                 [∇Ui,j (θk ) − ∇Ui,j (θ⋆ )].
+                                      P
+         Set Hk+1 (θk ) = (Ni /ni )        (i)
+                                        j∈Sk+1
+                                                 
+                                          (i)
+        Compute gi,k+1 , vi,k+1 ← C Hk+1 (θk ) .
+        Send gi,k+1 , vi,k+1 to the central server.
+     end for
+                                                                                          ▷ On the central server
+     Compute gk+1 = |Ak+1b
+                                      i∈Ak+1 gi,k+1 .
+                                 P
+                             |
+     Draw Zk+1 ∼ N(0d , Id ).                            
+                                  2 2
+     Compute β 2 = max 0, 2γ − |Abk+1
+                                   γ      P
+                                      | 2  i∈Ak+1 v i,k+1
+     Compute θk+1 = θk − γgk+1 + βZk+1 .
+     Send θk+1 to the b clients.
+  end for
+  Output: samples {θk }Kk=0 .
+
+
+
+D    Compression for Randomized Smoothing in Federated Learning
+In this section, we show how the proposed quantizers with exact error distribution can be applied to obtain
+optimal algorithms for non-smooth distributed optimization problems (Scaman et al., 2018). In particular, we
+highlight the link between compression and randomized smoothing (Duchi et al., 2012). In the framework of
+federated learning with bi-directional compression (Philippenko and Dieuleveut, 2021), it allows us to derive fast
+convergence rates for non-smooth objectives. To the best of found knowledge, such rates for federated learning
+with client compression on non-smooth objectives are novel.
+Federated Learning with double compression. Consider some optimization problems of the form
+                                       (          n
+                                                          )
+                                              1X
+                                  min f (θ) =       fi (θ)
+                                  θ∈Rd        n i=1
+
+where fi are local losses and f is a convex and potentially non-smooth objective function. This distributed
+setting
+  Pn includes      FL problems with ℓ1 norms used as regularizers to ensure sparsity, e.g. f (θ) = n1 ∥Aθ − b∥1 =
+     i=1 |ai θ − bi | with A ∈ R     , b ∈ Rn but also neural networks with ReLU activation function.
+1          ⊤                     n×d
+n
+
+In the standard setting of Federated Averaging with bi-directional compression, the model parameter θk at time
+step k ∈ N is updated as
+                                                           n
+                                                                             !
+                                                        1X
+                                     θk+1 = θk − γC↓           C↑ (gi (θk ))
+                                                        n i=1
+
+where γ > 0 is the learning rate, C↑ (resp. C↓ ) is the up-link/client compressor (resp. the down-link/server) and
+gi (θk ) is a subgradient of the local loss fi such that E[gi (θk )] ∈ ∂fi (θk ).
+Distributed Randomized Smoothing. Fast rates for non-smooth optimization problems can be attained
+using the smoothing approach of Duchi et al. (2012); Scaman et al. (2018). For σ > 0, denote by fσ the smoothed
+version of f defined by
+                                                      fσ (θ) = Eξ [f (θ + σξ)],
+where ξ ∼ N (0, Id ) is a standard Gaussian random variable. If f is L-Lipschitz then fσ is (L/σ) smooth and it
+holds (see Lemma E.3 in Duchi et al. (2012))
+                                                                         √
+                                    ∀θ ∈ Rd , f (θ) ≤ fσ (θ) ≤ f (θ) + σL d.
+                     Compression with Exact Error Distribution for Federated Learning
+
+
+Thus, accelerated optimization algorithms such as Distributed Randomized Smoothing (DRS) can be applied
+byPusing the smoothed version of f . These algorithms rely on approximating the smoothed gradient ∇fσ =
+    n
+    i=1 ∇fi,σ with sampled subgradients of the form gi (θ + σξj ) P
+                                                                  with j = 1, . . . , m. Each local client i = 1, . . . , n
+1
+n
+                                                                    m
+can sample standard Gaussian variables then compute ĝi (θ) = m1
+                                                                    j=1 gi (θ + σξj ) and send it to the server which
+aggregates the subgradients. Interestingly, the sampling steps may be replaced with compressors that produce
+exact error distribution.
+Quantizers act as randomized smoothing. The idea of sampling a random perturbation ξ to evaluate the
+subgradients as gi (θ + σξ) can be replaced by first compressing the model parameter θ with a Gaussian error
+distribution as E (θ) = θ + σξ and then evaluating the subgradients at compressed point as gi (E (θ)). Similarly
+to Philippenko and Dieuleveut (2021), let us consider the update rules where the subgradients are evaluted at
+perturbed point as
+                                                    n
+                                                γX
+                                  θk+1 = θk −         ĝi (θ̂k );   θ̂k = E (θk ) = θk + ξk ,
+                                                n i=1
+
+with a Gaussian error ξk = E (θk ) − θk ∼ N (0, σ 2 Id ). In view of approximating the sampling scheme of DRS, the
+                                                                         Pm
+local clients can perform m local compressions so that ĝi (θ̂k ) = m  1
+                                                                           j=1 gi (θk + σξj ) which gives an unbiased
+estimate of the smoothed gradient as E[ĝi (θ̂k )|θk ] = ∇fi,σ . Thus, one can exactly recover the Distributed
+Randomized Smoothing algorithm of Scaman et al. (2018) and the optimal convergence rates of Theorem 1
+therein.
+

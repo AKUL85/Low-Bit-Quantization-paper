@@ -1,0 +1,701 @@
+                                                RQP-SGD: D IFFERENTIAL P RIVATE M ACHINE L EARNING
+                                                THROUGH N OISY SGD AND R ANDOMIZED Q UANTIZATION ∗
+
+
+
+                                                                                    Ce Feng, Parv Venkitasubramaniam
+                                                                              Department of Electrical and Computer Engineering
+                                                                                              Lehigh University
+arXiv:2402.06606v1 [cs.LG] 9 Feb 2024
+
+
+
+
+                                                                                                     City
+                                                                                     {cef419, pav309}@lehigh.edu
+
+
+
+
+                                                                                                   A BSTRACT
+                                                     The rise of IoT devices has prompted the demand for deploying machine learning at-the-edge with
+                                                     real-time, efficient, and secure data processing. In this context, implementing machine learning
+                                                     (ML) models with real-valued weight parameters can prove to be impractical particularly for large
+                                                     models, and there is a need to train models with quantized discrete weights. At the same time, these
+                                                     low-dimensional models also need to preserve privacy of the underlying dataset. In this work, we
+                                                     present RQP-SGD, a new approach for privacy-preserving quantization to train machine learning
+                                                     models for low-memory ML-at-the-edge. This approach combines differentially private stochastic
+                                                     gradient descent (DP-SGD) with randomized quantization, providing a measurable privacy guarantee
+                                                     in machine learning. In particular, we study the utility convergence of implementing RQP-SGD
+                                                     on ML tasks with convex objectives and quantization constraints and demonstrate its efficacy over
+                                                     deterministic quantization. Through experiments conducted on two datasets, we show the practical
+                                                     effectiveness of RQP-SGD.
+
+                                        1       Introduction
+                                        As IoT devices proliferate across industries, there is an increasing demand to process data closer to the source [1, 2],
+                                        enabling real-time insights and decision-making. There is now a growing need for machine learning (ML) at-the-edge,
+                                        where ML models are deployed directly onto IoT devices or gateways, enabling them to perform data analysis and
+                                        make predictions locally, without the need to transmit raw data to centralized servers. This approach not only reduces
+                                        latency and conserves network resources but can also enhance privacy and security.
+                                        Although ML algorithms have shown tremendous success in various domains, ML at the edge brings unique constraints
+                                        in the limited dimensionality of the models learned, and the need for strong privacy guarantees, particularly for IoT
+                                        deployed in sensitive applications such as health monitoring and energy management. The objective of this work is to
+                                        propose a joint privacy-preserving quantization approach to train neural networks for ML-at-the-edge IoT applications.
+                                        Past studies [3–6] propose different approaches to guaranteeing privacy in ML, notably through the concept of
+                                        differential privacy [7] - a widely accepted quantitative measure of privacy. Specifically, these methods rely on a
+                                        noisy training approach known as Differentially Private Stochastic Gradient Descent (DP-SGD). DP-SGD [8] directly
+                                        perturbs the gradient at each descent update with random noise drawn from the Gaussian distribution, resulting in a
+                                        significant impact on utility. Several recent papers propose noise reduction methods for the differentially private noise
+                                        added to the reduced gradient. For instance, recent studies by [4, 9, 10] have explored methods for applying DP-SGD
+                                        to gradients in a reduced dimensional space. Another work [11] performs differentially private perturbations in the
+                                        spectral domain and introduces filtering for noise reduction.
+                                        In this work, we propose Randomized Quantization Projection-Stochastic Gradient Descent (RQP-SGD), a new
+                                        approach to achieving differential privacy in ML when weights need to be discretized. Our work is motivated by the
+                                        knowledge that quantization is a process of removing redundant information by converting model parameters from
+                                            ∗
+                                                This work is accepted by the 5th AAAI Workshop on Privacy-Preserving Artificial Intelligence.
+high-precision to low-precision representations. Since privacy also requires the removal of sensitive information, our
+approach exploits the synergies between these two processes. Furthermore, quantization effectively reduces the memory
+and computation costs of deploying ML models, thus catering to the specific application in consideration. In this work,
+our approach is to develop and analyze a randomized quantization approach in the training of ML models that can
+provide measurable differential privacy. A study [12] introduced a randomized requantization technique, primarily
+used as a compression mechanism in IoT systems and sensor networks. This technique simultaneously achieves local
+differential privacy and compression. However, it also highlights a notable trade-off between privacy, compression, and
+utility, a consequence of the information loss inherent in quantization. Our research extends the paradigm of randomized
+quantization to the domain of machine learning, adapting it into a projected stochastic gradient descent (Proj-SGD).
+We further show that our proposed approach achieves a better utility-privacy trade-off than deterministic quantization
+through theoretical analysis and experimental validation.
+Main Contribution The main contributions of the paper are as follows:
+       • We propose RQP-SGD, a randomized quantization projection based SGD in ML with a differential privacy
+         guarantee.
+       • We theoretically study the utility-privacy trade-off of RQP-SGD for ML with convex and bounded loss
+         functions.
+       • Through experiments on two classification datasets: MNIST and Breast Cancer Wisconsin (Diagnostic)
+         dataset [13], the latter being a dataset collected from IoT devices, we demonstrate that RQP-SGD can
+         achieve better utility performance than implementing DP-SGD in machine learning with quantized parameters.
+         Significantly, RQP-SGD achieves a 35% higher accuracy on the Diagnostic dataset while maintaining a
+         (1.0, 0)-DP, thereby validating its compatibility and efficacy for deployment in IoT systems.
+       • We conduct a comprehensive experimental analysis of how various RQP parameters influence the utility-
+         privacy balance. This includes examining the effects of quantization-induced randomness, noise scale in
+         gradient updates, and quantization bit granularity. Our findings highlight that while quantization-induced
+         randomness can enhance utility, excessive randomness may have a detrimental effect on utility.
+
+1.1   Related Work
+
+The subject of differential privacy in ML has attracted significant scientific interest in recent years. Specifically,
+it has been used in support vector machine [14], linear/logistic regression [15, 16] and risk minimization [17–20].
+DP-SGD [3, 8] as mentioned earlier perturbs the gradient at each SGD update.
+Quantization in ML is categorized into two types: post-training quantization (PTQ) [21–23], and quantization aware
+training (QAT) [24–26]. Our work fits into the latter category, modeling the quantized ML as a quantization-constrained
+optimization problem [27].
+Differentially private quantization scheme in releasing data has been studied in [12, 28]. We note another application
+of differential privacy and quantization in ML is federated learning. In recent years, there’s been a growing body of
+research [29–31] that aims to study privacy-communication trade-off in federated learning. The main objective of
+private and efficient federated learning is transferring private, low-bandwidth gradient vectors to the server.
+
+2     Preliminary
+Differential Privacy (DP) Differential privacy [7] is a quantitative definition of privacy, initially designed in the
+context of databases. Specifically, it ensures that whether or not an individual’s data is included in a dataset does not
+significantly affect the analysis results on that dataset. A randomized mechanism M : D 7→ R satisfies (ϵ, δ)-DP if for
+any two adjacent sets d, d′ ∈ D and all possible outputs O of M, it holds that
+                                          Pr[M(d) ∈ O] ⩽ eϵ Pr[M(d′ ) ∈ O] + δ
+A prevalent approach in applying differential privacy to a real-valued function f : D 7→ R involves the addition of
+noise that is carefully calibrated to function’s sensitivity Sf . The sensitivity, Sf , is defined as the maximum possible
+difference |f (d) − f (d′ )| between the outputs of f for any two adjacent inputs d and d′ . A common example is the
+Gaussian mechanism, which involves adding noise perturbed by a Gaussian distribution directly to the output of the
+function f . This process can be formulated as:
+                                           Gauss(f, d, σ) = f (d) + N (0, Sf2 σ 2 )
+where N (0, Sf2 σ 2 ) is the Gaussian distribution with zero mean and variance Sf2 σ 2 . The Gaussian mechanism achieves
+                       p
+(ϵ, δ)-DP when σ = 2 log(1.25/δ)/ϵ [32].
+
+
+                                                            2
+Machine Learning As Empirical Risk Minimization In this paper, we frame the training of a machine learning
+(ML) model as empirical risk minimization (ERM), utilizing a dataset S = {(xi , yi ) ∈ X × Y) : i = 1, 2, · · · , n} of n
+data-label pairs. The ML model is denoted by a predictor f : X × W 7→ Y featured by a set of parameters w ∈ W.
+The quality of the predictor on training data is quantified through a non-negative loss function l : Y × Y 7→ R. We aim
+to choose optimal w that minimizes the empirical loss:
+                                                                n
+                                                             1X
+                                          min L̂(w; S) :=          l(f (xi ; w), yi )                                 (1)
+                                         w∈W                 n i=1
+Stochastic Gradient Descent (SGD) is a widely used optimization method in machine learning.        PAt   each iteration, SGD
+                                                                                                       m
+selects a mini-batch consisting of m training samples and computes the stochastic gradient j=1 ∇l(f (wt ; xj ); yj ).
+This gradient serves as an estimation of the gradient derived from the entire training dataset. This technique incrementally
+adjusts model parameters by the stochastic gradient, effectively guiding the model towards optimal performance.
+
+Differential Privacy in Machine Learning In the realm of machine learning, the ability of models to discern
+intricate patterns from training datasets brings forth significant privacy concerns, particularly regarding the inadvertent
+memorization and subsequent exposure of individual data points. This issue becomes more pronounced with the
+advent of sophisticated techniques such as model inversion and membership inference attacks, which can exploit these
+vulnerabilities to infringe upon individual privacy.
+In addressing the privacy concerns inherent in machine learning, the framework of differential privacy (DP) has
+emerged as a formalized methodology. It is intricately designed to quantify and attenuate the risks associated with the
+dissemination of information extracted from sensitive datasets. It ensures that machine learning model outputs are
+carefully calibrated to prevent the inference of sensitive information about any particular individual.
+Mathematically, for the machine learning predictor denoted as f , it satisfies (ϵ, δ)-DP if for any two adjacent sets
+x, x′ ∈ X , the following holds:
+                                          Pr[f (w; x)] ≤ eϵ Pr[f (w; x′ )] + δ                                        (2)
+This formula is foundational to the principle of differential privacy in machine learning. It is designed to control the
+probability distribution of outcomes from the private machine learning model in a manner that is minimally influenced
+by the presence or absence of any individual data within the training dataset.
+A prevalent technique to attain differential privacy in machine learning is differentially private stochastic gradient
+descent (DP-SGD). DP-SGD modifies the standard SGD update rule to incorporate the Gaussian mechanism, as
+described by the following formulation:
+                                                        m
+                                                    1 X
+                                 wt+1 = wt − η · [        ∇l(f (wt ; xj ); yj ) + Gt ]                             (3)
+                                                    m j=1
+where wt+1 denotes the updated model parameters, η is the step size, and the gradient ∇l(f (wt ; xj ); yj ) is calculated
+at each t-th iteration using the data pair (xj , yj ). The key to DP-SGD is to add Gaussian noise vector Gt which is
+calibrated to the sensitivity of ∇l(f (wt ; xj ); yj ). The inclusion of this noisy gradient, processed through the Gaussian
+mechanism, ensures the privatization of the gradient. The gradient descent serves as the post-processing, which
+inherently preserves the differential privacy.
+However, these techniques typically presume that the model weights are real-valued. Our research pivots from this norm
+by aiming to achieve DP with quantized weights, essential in resource-constrained environments where model size and
+computational efficiency are critical. This pursuit addresses the need for privacy-preserving models in environments
+where resources are limited and hence quantization is essential for reducing computational demands and model size.
+
+Quantized ML optimization In the context of quantized machine learning models, the parameters are restricted to a
+discrete set within the parameter space. This approach to training quantized ML models formulates the optimization
+problem as follows:
+                                              min L̂(w; S) s.t. w ∈ Q                                           (4)
+                                               w∈W
+where Q ⊆ Rd represents a discrete, non-convex quantization set. Given that (4) is an integer optimization with
+non-linear constraints, it necessitates relaxation to a form amenable to solution via projected SGD (Proj-SGD) [33, 34]:
+                                                vt+1 = wt − η∇l(f (wt ; ·); ·)
+                                             (
+                                                                                                                     (5)
+                                                wt+1 = ProjQ (vt+1 )
+where ∇l(f (wt ; ·); ·) is the sampled mini-batch gradient at the t-th iteration, η is the step size, and ProjQ (v) =
+arg minu∈Q ∥u − v∥ is a projection that projects v onto the quantization set.
+
+
+                                                             3
+3     Method
+
+Problem Setting Our goal is to develop a differentially private optimization solution to (4). More specifically, we aim
+to solve the following ERM problem:
+                                                           Pn
+                                     min L̂(w; S) := n1 i=1 l(f (xi ; w), yi )
+                                          w∈W
+
+                                               (
+                                                   w∈Q                                                                      (6)
+                                        s.t.
+                                                   Pr[f (w; x)] ≤ eϵ Pr[f (w; x′ )] + δ
+
+where x, x′ are two adjacent subset of X . In this work, we incorporate two key assumptions:
+
+       • The parameter space W ⊂ Rd is a closed, convex set bounded by M : ∥w∥ ≤ M , and the quantization set Q is
+         a discrete subset of W.
+       • For all data-label pair (xi , yi ) ∈ S, the loss function, l(f (xi ; w), yi ), is a convex and ρ-Lipschitz with respect
+         to w, for example, binary cross-entropy loss in Logistic regression, and hinge loss in SVM classification.
+
+A conventional approach to solving (6) is adapting DP-SGD (3) to the Proj-SGD (5):
+                              
+                                                   1
+                                                      Pm
+                               vt+1 = wt − η · m    [ j=1 ∇l(f (wt ; xj ); yj ) + Gt ]
+                                                                                                                            (7)
+                                     wt+1 = ProjQ (vt+1 )
+                                 
+
+Here, Gt ∼ N (0, σ 2 Id )) represents noise independently drawn at each SGD update. This adaptation of DP-SGD
+to Proj-SGD presents certain limitations: First, the deterministic nature of the projection step, although serving as a
+post-processing phase of DP-SGD, does not contribute additional privacy safeguards. Instead, it induces a "projection
+error", a consequence of aligning model parameters with the nearest point in Q. Second, a stricter privacy budget
+necessitates scaling up the noise, which in turn leads to an increased noise error.
+To address these limitations, we propose randomized projection (RP), a novel methodology that integrates stochastic
+elements into the projection phase. The crux of this method lies in leveraging the projection phase as a mechanism to
+bolster privacy protection. By injecting controlled randomness into the projection, we target achieving the designated
+privacy budget while concurrently lowering the noise error.
+
+Randomized Projection In randomized projection, we consider b-bit quantized parameters with uniformly distributed
+levels
+                                     QM,b = {Q0 , Q1 , · · · , Q2b −1 }
+where QM,b denotes the b-bit uniform quantization set with quantization bound M ∈ R+ , and each quantization level
+is given by
+                                                             2M
+                                             Qi = −M + b           ·i                                          (8)
+                                                            2 −1
+Randomized projection is a variant of the classical projection of unquantized inputs onto the quantization set. Formally,
+the classical projection of input Qin onto QM,b is
+
+                                      ProjD
+                                          QM,b (Qin ) = arg min ∥⌊Qin , M ⌉ − Q∥2                                           (9)
+                                                              Q∈Q
+
+where ⌊·, M ⌉ denotes clipping function that clips the parameters into [−M, M ]. In contrast to classical projection,
+randomized projection (outlined in Algorithm 1) adds randomness by using a coefficient q ∈ (0, 1), enhancing privacy
+by making the input value less deducible from its deterministic projection.
+
+3.1   RQP-SGD
+
+Based upon randomized projection, we propose an iterative SGD method for solving (6), termed RQP-SGD. This
+method is comprehensively detailed in Algorithm 2. RQP-SGD is an adaptation of DP-SGD into a variant of Proj-SGD
+that incorporates the randomized projection in place of the deterministic one.
+
+
+                                                                4
+Algorithm 1 Randomized Projection
+Require: k-bit uniform quantization set QM,b , randomness coefficients q ∈ [ 2b1−1 , 1), quantization input Qin
+ 1: Find Q∗ = ProjDQM,b (Qin ) using (9)
+ 2: Project Qin onto QM,b randomly:
+                                             ∗
+                                             Q                with probability q
+                        ProjR     (Q    ) =
+                            QM,b     in
+                                              Q for Q ∈ Q \ {Q∗ } with probability 21−q
+                                                            u
+                                                                                            b −1
+
+
+
+ 3: Return Output of ProjR
+                         QM,b (Qin )
+
+
+
+Algorithm 2 RQP-SGD
+Require: Training dataset: S = {(xi , yi ) ∈ X × Y) : i = 1, 2, · · · , n}, ρ-Lipschitz, convex loss function l, convex
+    set W ⊆ Rd , step size η, mini-batch size m, number of iterations T , Quantization set QM,b , projection randomness
+    coefficient q.
+ 1: Choose arbitrary initial point w0 ∈ W.
+ 2: for t = 0 to T − 1 do
+ 3:    Sample a batch Bt = {(xj , yj )}mj=1 ← S uniformly with replacement.
+                        1
+                           Pm
+ 4:    vt+1 = wt − η · m [ j=1 ∇l(f (wt ; xj ); yj ) + Gt )]
+       where Gt ∼ N (0, σ 2 Id ) drawn independently each iteration.
+ 5:    wt+1 := ProjR                        R
+                    QM,b (vt+1 ) where ProjQM,b denotes the random projection onto Qr .
+ 6: end for
+ 7: Return WT .
+
+
+
+Privacy of RQP-SGD The essence of RQP-SGD lies in its strategy for privacy enhancement. In step 4 of Algorithm
+2, it upholds DP by incorporating a Gaussian noise vector, which is integral to DP-SGD. Subsequently, step 5 amplifies
+privacy protection via randomized projections. This dual-pronged method, which effectively combines DP-SGD and
+randomized projection, is designed to achieve the desired privacy budget. It simultaneously aims to mitigate the adverse
+effects of noise on the model’s accuracy and performance, thereby addressing the inherent limitations of escalated noise
+levels in traditional DP-SGD applications. The differential privacy guarantee of RQP-SGD is rigorously established in
+Theorem 1.
+Theorem 1. For any ϵ > 0, there exists mini-batch sampling rate m   n , training iterations T , quantization bit b and
+randomness coefficient p, noise scale σ such that Algorithm 2 achieves (ϵ, 0)-DP.
+
+Proof. The key to the proof is determining the differential privacy budget for each update in the RQP-SGD process.
+This total budget is then assembled using a composition method. In each update of RQP-SGD, the gradient is calculated
+from a mini-batch dataset Bt = {(xj , yj )}m j=1 , which is uniformly sampled from the training dataset S. The term
+fsgd (wt ; Bt ) represents the standard SGD update employing the stochastic mini-batch Bt , which is defined as
+                                                                   m
+                                                              1 X
+                                   fsgd (wt ; Bt ) = wt − η ·       ∇l(f (wt ; xj ); yj )
+                                                              m j=1
+
+In contrast to fsgd (wt ; Bt ), step 4 of Algorithm 2, denotes as fv (wt ; Bt ), adds noise drawn from normal distribution.
+The noise is scaled accordingly, leading to the formula:
+                                                                         η
+                                     fv (wt ; Bt ) = fsgd (wt ; Bt ) +     · N (0, σ 2 Id )
+                                                                         m
+The mechanism MtRQP (wt , Bt ) denotes the differential private mechanism used in each RQP-SGD update with the
+mini-batch Bt . For any quantization level Qi ∈ QM,b , the probability can be expressed as
+
+            P r{MtRQP (wt , Bt ) = Qi } = P r{ProjR
+                                             R
+                                                        QM,b (vt+1 ) = Qi } · P r{fv (wt ; Bt ) = vt+1 }dvt+1
+
+This equation combines the probabilities related to the projection ProjRQM,b (vt+1 ) achieving a particular quantization
+level Qi with those of the function fv (wt ; Bt ) being equal to vt+1 .
+
+
+                                                              5
+       • Randomized projection:
+         For the projection input vt+1 , let i∗ = arg mini ∥Qi − vt+1 ∥2 , the probability of ProjR
+                                                                                                  QM,b (vt+1 ) equaling to
+         Qi∗ is given by
+                                                                              −
+                                  P r{ProjR  QM,b (vt+1 ) = Qi∗ } = q · P r{Qi∗ ≤ vt+1 < Qi∗ }
+                                                                                              +
+
+         where Q−            M          +              M
+                 i∗ = Qi∗ − 2b −1 and Qi∗ = Qi∗ + 2b −1 .
+         For any Qj ∈ QM,b but not equal to Qi∗ , the probability is
+                                                              1−q
+                             P r{ProjRQM,b (vt+1 ) = Qj } = b        · P r{Q−           +
+                                                                            j ≤ vt+1 < Qj }
+                                                             2 −1
+         where Q−           M          +            M
+                 j = Qj − 2b −1 and Qj = Qj + 2b −1 .
+
+
+       • Distribution of fv (wt ; Bt ):
+         The function fv (wt ; Bt ) introduces noise to fsgd (wt ; Bt ). This implies that vt+1 adheres to a normal distribu-
+                                    η
+         tion N (fsgd (wt ; Bt ), ( m σ)2 ).
+
+Based on the probability distributions of randomized projection and fv (wt ; Bt ), the probability distribution of
+MtRQP (wt , Bt ) for any Qi ∈ QM,b can be formulated as follows:
+            P r{MtRQP (wt , Bt ) = Qi }
+
+                   Q+
+                    i −fsgd (wt ;Bt )       Q− −f    (wt ;Bt )               Q+ −f   (wt ;Bt )       Q− −f    (wt ;Bt )
+       = q · [Φ(         σl           ) − Φ( i sgdσl           )] + 1−q
+                                                                     2b
+                                                                        · [Φ( i sgdσl          ) − Φ( i sgdσl           )]
+                        +                         −
+            2b q−1     Q −f      (wt ;Bt )       Q −f    (wt ;Bt )
+       =    2b −1
+                   [Φ( i sgd   σl          ) − Φ( i sgd
+                                                      σl           )] + 21−q
+                                                                          b −1
+
+
+where Q−                  M       +              M                    η
+         i = Qi − 2b −1 , Qi = Qi + 2b −1 , and σl = m σ. The next step involves finding the upper bound
+             t
+       P r{M      (wt ,Bt )=Qi }
+of log P r{MtRQP (wt ,B ′ )=Qi } for any two adjacent sets Bt , Bt′ ∈ S. The upper bound of this logarithmic ratio
+             RQP        t
+is synonymous with the definition of the ∞-th order of Rényi divergence [35]. Specifically, for two probability
+distributions P1 and P2 defined over R, the ∞-th order of Rényi divergence [35] is given as
+                                                                       P1 (d)
+                                              D∞ (P1 ∥P2 ) = log sup
+                                                                  d∈D P2 (d)
+Utilizing this definition, the following relation can be established for the RQP-SGD update:
+                                                 P r{Mt      (wt ,Bt )=Qi }
+                                    sup     log P r{MtRQP (wt ,B ′ )=Qi }
+                                                       RQP           t
+                                 Qi ∈QM,b
+
+
+                            =    D∞ (P r{MtRQP (wt , Bt ) = Qi }∥P r{MtRQP (wt , Bt′ ) = Qi })
+
+                                             2b q−1
+                                               b    [Φ+ (f (Bt ))−Φ− (f (Bt ))]+ 1−q
+                                              −1                                2b −1
+                            =    max{log 22b q−1                                         }
+                                                   [Φ+ (f (Bt′ ))−Φ− (f (Bt′ ))]+ 1−q                                        (10)
+                                             2b −1                               2b −1
+
+
+                                                   Q+
+                                                    i −fsgd (wt ;Bt )
+                       where     Φ+ (f (Bt )) = Φ(       σl           )
+                                                   Q−
+                                                    i −fsgd (wt ;Bt )
+                                 Φ− (f (Bt )) = Φ(       σl           )
+                                                                  ′
+                                         ′         Q+
+                                                    i −fsgd (wt ;Bt )
+                                 Φ+ (f (Bt )) = Φ(       σl           )
+                                         ′         Q−             ′
+                                                    i −fsgd (wt ;Bt )
+                                 Φ+ (f (Bt )) = Φ(       σl           )
+Given that Rényi divergence is quasi-convex [35], (10) achieves its maximum at the extreme points.
+The loss function l(f (wt ; ·); ·) is ρ-Lipschitz with respect to wt , according to Lemma 14.7 in [36]. This means for any
+data-label pair (xi , yi ) ∈ S, the norm of the gradient is bounded by ρ: ∥∇l(f (wt ; xi ); yi ∥ ≤ ρ. With the assumption
+that wt is bounded by M , for any two adjacent Bt , Bt′ ∈ S, the maximum difference of fsgd (wt ; ·) is constrained by C:
+max ∥fsgd (wt ; Bt ) − fsgd (wt ; Bt )∥ ≤ C where C = M − ηρ. Incorporating the extreme value of fsgd (wt ; Bt ) into
+(10), the following inequality is obtained:
+                                                 P r{MtRQP (wt , Bt ) = Qi }
+                                           log                                ≤ ϵt
+                                                 P r{MtRQP (wt , Bt′ ) = Qi }
+
+                                                                 6
+                    2b q−1       a
+                           [2Φ( σ1 )−1]+ 1−q
+                     2b −1                2b −1
+where ϵt = log   2b q−1      a2
+                                   l
+                                     a3       1−q
+                                                     , a1 = 2bM−1 ,a2 = M + 2bM−1 + C, and a3 = M − 2bM−1 + C. This shows
+                         [Φ(    )−Φ(    )]+
+                  2b −1      σl      σl      2b −1
+that each RQP-SGD update is (ϵt , 0)-DP with respect to the stochastic mini-batch Bt .
+Considering that RQP-SGD performs a total of T iterations, with each iteration involving the uniform sampling of a
+stochastic mini-batch with replacement, the total privacy budget can be composed. By leveraging the DP composition
+theorem [32] and amplification of DP via subsampling [37], the overall privacy budget for RQP-SGD is established as
+(T m
+   n ϵt , 0)-DP.
+
+
+Utility of RQP-SGD In Theorem 2, we provide the utility guarantee of Algorithm 2 based on the convergence
+analysis of the stochastic oracle model (see [34, 36]) with convex loss. Compared to the utility analysis in [36], the
+RQP-SGD leads to two additional errors: Quantization error (EQ ) and noise error (EN ). The former is predominantly
+influenced by the quantization bits (b) and the randomness coefficient (q), where a smaller value of q induces higher
+randomness in quantization, subsequently increasing EQ . However, this increase under a fixed privacy budget can
+reduce the reliance on added noise of differential privacy, thereby potentially decreasing EN . This presents a delicate
+trade-off in RQP-SGD: optimizing the value of q becomes crucial in balancing the quantization and noise errors to
+achieve effective performance within the constraints of the given privacy budget.
+                           PT
+Theorem 2. Let W̄T = T1 t=1 wt . Suppose the parameter set W is convex and M -bounded, and the quantization set
+Qp is generated by a randomized quantizer with probability q and b-bit. For any η > 0, the excess empirical loss of
+AProjNSGD satisfies
+                                 h           i                                     2
+                                                                   M2
+                               E L̂(w̄T ; S) − min L̂(w; S) ≤ 2ηT      + EQ + ηρ2 + EN                              (11)
+                                                          w∈W
+
+                      q      2b+1 (2b+1 −1)
+where EQ = dM 2 [ (2b −1)2 +   3(2b −1)2
+                                            (1 − q)] denotes the quantization error and EN = ησ 2 d denotes the noise
+error.
+
+Proof. The key to the proof is determining the boundary of the randomized projection. The projection process
+wt+1 = ProjR
+           QM,b (vt+1 ) involves the randomized projection of w̃t+1 onto QM,b . For the projection, we have:
+
+                                                                                b
+                                                                               2P −1
+                                                                                              2 1−q
+                                         ∥vt+1 − wt+1 ∥2 ≤ d( 2bM−1 )2 · q + d      ( 22M
+                                                       
+                                E                                                      b −1 i) 2b −1
+                            w∈QM,b                                                     i=1
+                                                                       h               b+1     b+1
+                                                                                                             i
+                                                            ≤ dM 2             q
+                                                                           (2b −1)2
+                                                                                    + 2 3(2(2b −1)−1)
+                                                                                                   2  (1 − q)]
+
+By the triangle inequality, for u ∈ W,
+                                           ∥wt+1 − u∥2 ≤ ∥wt+1 − vt+1 ∥2 + ∥vt+1 − u∥2
+                 h                 b+1     b+1
+                                                          i
+Let EQ = dM 2           q
+                     (2b −1)2
+                                + 2 3(2(2b −1)−1)
+                                               2  (1 − q)] , we can derive the following inequality from the previous principles:
+
+                                                ∥vt+1 − u∥2 − ∥wt+1 − u∥2 ≥ −EQ                                             (12)
+
+We next analyze the excess empirical loss under the assumption that the loss function is ρ-Lipschitz and convex over W.
+                                                                     ∂l
+According to Lemma 14.7 in [36], for all w ∈ W and gradient ∇ ∈ ∂w      , the norm of the gradient is bounded: ∥∇∥ ≤ ρ.
+Let w∗ be the optimal parameter in the parameter space W, defined as w∗ = min L̂(w; S). Given that wt+1 is the
+                                                                                              w∈W
+projection of vt+1 and w∗ ∈ W, the following inequality is obtained:
+                                              ∥wt − w∗ ∥2 − ∥wt+1 − w∗ ∥2
+
+                                          ≥   ∥wt − w∗ ∥2 − ∥vt+1 − w∗ ∥2 − EQ
+
+                                          ≥   2η⟨wt − w∗ , ∇⟩ − η 2 ∥∇∥2 − η 2 ∥Gt ∥2 − EQ
+
+Taking expectation of both sides, rearranging, and using the fact that E[∥∇∥2 ] ≤ ρ2 and E[∥Gt ∥2 ] = dσ 2 , we have:
+                                                                                 η 2
+                       ⟨wt − w∗ , ∇t ⟩ ≤         1          ∗ 2           ∗ 2                 2
+                                                2η E[∥wt − w ∥ − ∥wt+1 − w ∥ ] + 2 ρ + EQ + ησ d
+
+
+                                                                   7
+                                                                                h           i
+Given the convexity of the loss function l, we can further derive the bound of E L̂(w̄T ; S) − min L̂(w; S):
+                                                                                                              w∈W
+                                   h           i                               2
+                                                                 M2
+                                  E L̂(w̄T ; S) − min L̂(w; S) ≤ 2ηT + EQ + ηρ2 + ησ 2 d
+                                                      w∈W
+
+This is achieved through the analytical methods used for SGD applied to Convex-Lipschitz-Bounded functions [36].
+
+
+Theorem 2 shows the convergence order for EQ is O(dM 2 [ 2bq−1 + (1 − q)]), highlighting the influence of the coefficient
+q on the utility bound.
+
+RQP vs Proj-DP-SGD We employ the utility bound formally characterized in Theorem 2 as a basis to compare
+RQP-SGD against the adaption of DP-SGD to P-SGD (Proj-DP-SGD), which serves as a baseline. This baseline treats
+privatization and quantization as distinct processes. Our numerical analysis, illustrated in Figure 1, assesses RQP-SGD
+under a strict (ϵ, 0)-DP setting, contrasting it with Proj-DP-SGD under a slightly more relaxed (ϵ, 10−7 )-DP. Results in
+Figure 1b reveal that RQP-SGD has lower utility bounds than Proj-DP-SGD at equivalent privacy levels. However, as
+shown in Figure 1a, a lower projection randomness coefficient in RQP-SGD, which adds more randomness, can result
+in a higher utility bound, indicating a critical balance between utility bound and privacy in these SGD frameworks.
+
+
+
+
+                          (a) q = 0.90                                                         (b) q = 0.95
+Figure 1: Noise scale (σ) and projection randomness coefficient (q) trade-off of RQP-SGD (blue) and Proj-DP-SGD.
+Parameter settings: b = 4, M = 0.3, ρ = 0.45, T = 445, m       1
+                                                       n = 445 .
+
+
+
+4   Experiments
+
+Setup We applied RQP-SGD to classification tasks using the Diagnostic [13] and MNIST datasets [38]. The
+Diagnostic dataset, with 569 30-dimensional instances, was split into 80% training and 20% testing. MNIST contains
+70,000 28x28 pixel grayscale images of handwritten digits, split into 60,000 for training and 10,000 for testing.
+
+
+
+
+     (a) 4-bit with (0.5, 0)-DP        (b) 3-bit with (0.5, 0)-DP       (c) 4-bit with (1.0, 0)-DP    (d) 3-bit with (1.0, 0)-DP
+Figure 2: Noise scale (σ) and projection randomness coefficient (q) trade-off. Test accuracy values are the median over
+10 runs.
+
+                                                                    8
+Training Details We used logistic regression (LogRes) [39] and linear support vector machine (SVM) [40] classifiers
+on the Diagnostic dataset, implementing DP-SGD, the adaption of DP-SGD to P-SGD (Proj-DP-SGD), and RQP-SGD
+with a mini-batch size of 10, step size of 1, and 46 training iterations. For the MNIST dataset, we implemented LogReg
+classifier with a mini-batch size of 64, step size of 1.0, and 938 training iterations. For all learning algorithms, we
+employed the gradient clipping technique with l2 norm of 0.45. For RQP-SGD and Proj-DP-SGD, we set [−0.3, 0.3] as
+the parameter space bound and set 4 as the quantization bit.
+
+Results We set (1.0, 10−7 ) as the privacy budget of DP-SGD and Proj-DP-SGD, and set (1.0, 0) as the privacy budget
+of RQP-SGD. We report the test accuracy of the resulting ML models in Table 1. It clearly demonstrates that RQP-SGD
+achieves better utility performance than Proj-DP-SGD. Especially, the SVM classifier using RQP-SGD leads to 35.84%
+median test accuracy gain among the DP-SGD with deterministic projection on the Diagnostic dataset.
+
+
+Table 1: Test accuracy (%) of Logistic regression classifiers with DP-SGD, Proj-DP-SGD, and ARQP-SGD . We report
+median and standard deviation values over 10 runs.
+                                      Diagnostic               Diagnostic                 MNIST
+                                  (LogReg Classifier)       (SVM Classifier)        (LogReg Classifier)
+               Non-Private          97.37% (0.56%)           98.68% (0.68%)           87.25% (0.07%)
+                DP-SGD              96.92% (1.80%)           96.49% (1.24%)           86.02% (0.33%)
+              Proj-DP-SGD           94.30% (1.41%)          69.74% (18.37%)           84.32% (0.29%)
+               RQP-SGD              95.18% (1.42%)           94.74% (1.53%)           84.81% (0.30%)
+
+
+Impact of Noise Scale and Projection Randomness To better understand the Privacy-Utility trade-off, we adjusted
+noise scales while maintaining a fixed privacy budget and quantization bits. The quantization randomness coefficient
+(q) is calculated by Theorem 1. As presented in Fig. 2, the quantization randomness coefficient - noise scale curve
+(shown in the blue line) illustrates that decreasing quantization probability can enhance privacy while allowing less
+noise. On the utility front (represented by the red line), a lower projection randomness coefficient (q) leads to degraded
+test accuracy. For instance, when the projection randomness coefficient (q) is 0.3, the test accuracy decreases to around
+62.5%. The utility drop is attributed more to the randomness from quantization than from noise addition. From our
+observation, the standard deviation of test accuracy is higher when the projection randomness coefficient (q) is lower.
+This further illustrates the impact of the projection randomness coefficient (q) on utility.
+
+Impact of Quantization Bit We also extend our experiments with different quantization bits to explore the impact of
+the quantization bits. Based on our observation, the test accuracy does not increase as increasing the quantization bits.
+This is because the higher the quantization bits, the less randomness is provided by quantization. To maintain the same
+privacy level, the randomness coefficient (q) is lower which results in higher utility loss.
+
+
+5   Conclusion
+
+In this work, we propose RQP-SGD, a new approach to providing differential privacy in ML with quantized compu-
+tational models. RQP-SGD combines differentially private noise addition with randomized quantization projection,
+which introduces additional randomness that enables the reduction of noise to improve utility. We theoretically analyze
+the feasibility of RQP-SGD in the training of ML models with convex objectives and validate the effectiveness of
+RQP-SGD through experiments on real datasets.
+There are scopes for further research on RQP-SGD. First, the utility performance of RQP-SGD is highly sensitive to
+the projection randomness, RQP-SGD training with low quantization probability is still challenging, due to the high
+randomness. A comprehensive study of introducing randomness would be a promising avenue for future research.
+Second, there are other ML problems, such as non-convex optimization and training neural networks, that can be
+explored for further analysis.
+
+
+6   Acknowledgments
+
+This research is funded in part by Lehigh CORE grant CNV-S00009854, and the CIF 1617889 grant from the National
+Science Foundation.
+
+
+                                                            9
+References
+ [1] Ce Feng and Parv Venkitasubramaniam. Inferential separation for privacy: Irrelevant statistics and quantization.
+     IEEE Transactions on Information Forensics and Security, 17:2241–2255, 2022.
+ [2] Dan Wang, Ju Ren, Zhibo Wang, Yaoxue Zhang, and Xuemin Sherman Shen. Privstream: A privacy-preserving
+     inference framework on iot streaming data at the edge. Information Fusion, 80:282–294, 2022.
+ [3] Lei Yu, Ling Liu, Calton Pu, Mehmet Emre Gursoy, and Stacey Truex. Differentially private model publishing for
+     deep learning. In 2019 IEEE Symposium on Security and Privacy (SP), pages 332–349, 2019.
+ [4] Da Yu, Huishuai Zhang, Wei Chen, Jian Yin, and Tie-Yan Liu. Large scale private learning via low-rank
+     reparametrization. In International Conference on Machine Learning, pages 12208–12218. PMLR, 2021.
+ [5] Nicolas Papernot, Abhradeep Thakurta, Shuang Song, Steve Chien, and Úlfar Erlingsson. Tempered sigmoid
+     activations for deep learning with differential privacy. In Proceedings of the AAAI Conference on Artificial
+     Intelligence, volume 35, pages 9312–9321, 2021.
+ [6] Galen Andrew, Om Thakkar, Brendan McMahan, and Swaroop Ramaswamy. Differentially private learning with
+     adaptive clipping. Advances in Neural Information Processing Systems, 34:17455–17466, 2021.
+ [7] Cynthia Dwork. Differential privacy. In International colloquium on automata, languages, and programming,
+     pages 1–12. Springer, 2006.
+ [8] Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan McMahan, Ilya Mironov, Kunal Talwar, and Li Zhang.
+     Deep learning with differential privacy. In Proceedings of the 2016 ACM SIGSAC conference on computer and
+     communications security, pages 308–318, 2016.
+ [9] Da Yu, Huishuai Zhang, Wei Chen, and Tie-Yan Liu. Do not let privacy overbill utility: Gradient embedding
+     perturbation for private learning. In International Conference on Learning Representations, 2021.
+[10] Milad Nasr, Reza Shokri, et al. Improving deep learning with differential privacy using gradient encoding and
+     denoising. arXiv preprint arXiv:2007.11524, 2020.
+[11] Ce Feng, Nuo Xu, Wujie Wen, Parv Venkitasubramaniam, and Caiwen Ding. Spectral-dp: Differentially private
+     deep learning through spectral perturbation and filtering. In 2023 IEEE Symposium on Security and Privacy (SP),
+     pages 1944–1960. IEEE Computer Society, 2023.
+[12] Sijie Xiong, Anand D Sarwate, and Narayan B Mandayam. Randomized requantization with local differential
+     privacy. In 2016 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP), pages
+     2189–2193. IEEE, 2016.
+[13] William Wolberg, Olvi Mangasarian, Nick Street, and W. Street. Breast cancer wisconsin (diagnostic). UCI
+     Machine Learning Repository, 1995. DOI: https://doi.org/10.24432/C5DW2B.
+[14] Haoran Li, Li Xiong, Lucila Ohno-Machado, Xiaoqian Jiang, et al. Privacy preserving rbf kernel support vector
+     machine. BioMed research international, 2014, 2014.
+[15] Jun Zhang, Zhenjie Zhang, Xiaokui Xiao, Yin Yang, and Marianne Winslett. Functional mechanism: Regression
+     analysis under differential privacy. Proceedings of the VLDB Endowment, 5(11), 2012.
+[16] Kamalika Chaudhuri and Claire Monteleoni. Privacy-preserving logistic regression. Advances in neural informa-
+     tion processing systems, 21, 2008.
+[17] Raef Bassily, Adam Smith, and Abhradeep Thakurta. Private empirical risk minimization: Efficient algorithms
+     and tight error bounds. In 2014 IEEE 55th annual symposium on foundations of computer science, pages 464–473.
+     IEEE, 2014.
+[18] Kamalika Chaudhuri, Claire Monteleoni, and Anand D Sarwate. Differentially private empirical risk minimization.
+     Journal of Machine Learning Research, 12(3), 2011.
+[19] Shiva Prasad Kasiviswanathan and Hongxia Jin. Efficient private empirical risk minimization for high-dimensional
+     learning. In International Conference on Machine Learning, pages 488–497. PMLR, 2016.
+[20] Raef Bassily, Vitaly Feldman, Kunal Talwar, and Abhradeep Guha Thakurta. Private stochastic convex optimization
+     with optimal rates. Advances in neural information processing systems, 32, 2019.
+[21] Srivatsan Krishnan, Sharad Chitlangia, Maximilian Lam, Zishen Wan, Aleksandra Faust, and Vijay Janapa Reddi.
+     Quantized reinforcement learning (quarl). 2019.
+[22] Markus Nagel, Rana Ali Amjad, Mart Van Baalen, Christos Louizos, and Tijmen Blankevoort. Up or down?
+     adaptive rounding for post-training quantization. In International Conference on Machine Learning, pages
+     7197–7206. PMLR, 2020.
+
+
+                                                        10
+[23] Yury Nahshan, Brian Chmiel, Chaim Baskin, Evgenii Zheltonozhskii, Ron Banner, Alex M Bronstein, and Avi
+     Mendelson. Loss aware post-training quantization. Machine Learning, 110(11-12):3245–3262, 2021.
+[24] Markus Nagel, Marios Fournarakis, Yelysei Bondarenko, and Tijmen Blankevoort. Overcoming oscillations in
+     quantization-aware training. In International Conference on Machine Learning, pages 16318–16330. PMLR,
+     2022.
+[25] Charbel Sakr, Steve Dai, Rangha Venkatesan, Brian Zimmer, William Dally, and Brucek Khailany. Optimal clip-
+     ping and magnitude-aware differentiation for improved quantization-aware training. In International Conference
+     on Machine Learning, pages 19123–19138. PMLR, 2022.
+[26] Matthieu Courbariaux, Yoshua Bengio, and Jean-Pierre David. Binaryconnect: Training deep neural networks
+     with binary weights during propagations. Advances in neural information processing systems, 28, 2015.
+[27] Yu Bai, Yu-Xiang Wang, and Edo Liberty. Proxquant: Quantized neural networks via proximal operators. arXiv
+     preprint arXiv:1810.00861, 2018.
+[28] Ruochi Zhang and Parv Venkitasubramaniam. Optimal local differentially private quantization. IEEE Transactions
+     on Signal Processing, 68:6509–6520, 2020.
+[29] Natalie Lang, Elad Sofer, Tomer Shaked, and Nir Shlezinger. Joint privacy enhancement and quantization in
+     federated learning. IEEE Transactions on Signal Processing, 71:295–310, 2023.
+[30] Saba Amiri, Adam Belloum, Sander Klous, and Leon Gommans. Compressive differentially private federated
+     learning through universal vector quantization. In AAAI Workshop on Privacy-Preserving Artificial Intelligence,
+     pages 2–9, 2021.
+[31] Venkata Gandikota, Daniel Kane, Raj Kumar Maity, and Arya Mazumdar. vqsgd: Vector quantized stochastic
+     gradient descent. In International Conference on Artificial Intelligence and Statistics, pages 2197–2205. PMLR,
+     2021.
+[32] Cynthia Dwork, Aaron Roth, et al. The algorithmic foundations of differential privacy. Foundations and Trends®
+     in Theoretical Computer Science, 9(3–4):211–407, 2014.
+[33] Penghang Yin, Shuai Zhang, Jiancheng Lyu, Stanley Osher, Yingyong Qi, and Jack Xin. Binaryrelax: A
+     relaxation approach for training deep neural networks with quantized weights. SIAM Journal on Imaging Sciences,
+     11(4):2205–2223, 2018.
+[34] Hao Li, Soham De, Zheng Xu, Christoph Studer, Hanan Samet, and Tom Goldstein. Training quantized nets: A
+     deeper understanding. Advances in Neural Information Processing Systems, 30, 2017.
+[35] Tim Van Erven and Peter Harremos. Rényi divergence and kullback-leibler divergence. IEEE Transactions on
+     Information Theory, 60(7):3797–3820, 2014.
+[36] Shai Shalev-Shwartz and Shai Ben-David. Understanding machine learning: From theory to algorithms. Cam-
+     bridge university press, 2014.
+[37] Borja Balle, Gilles Barthe, and Marco Gaboardi. Privacy amplification by subsampling: Tight analyses via
+     couplings and divergences. Advances in neural information processing systems, 31, 2018.
+[38] Yann LeCun, Léon Bottou, Yoshua Bengio, and Patrick Haffner. Gradient-based learning applied to document
+     recognition. Proceedings of the IEEE, 86(11):2278–2324, 1998.
+[39] Raymond E Wright. Logistic regression. 1995.
+[40] Marti A. Hearst, Susan T Dumais, Edgar Osuna, John Platt, and Bernhard Scholkopf. Support vector machines.
+     IEEE Intelligent Systems and their applications, 13(4):18–28, 1998.
+
+
+
+
+                                                        11
+

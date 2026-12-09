@@ -1,0 +1,582 @@
+                                                 RN-F: A Novel Approach for Mitigating
+                                               Contaminated Data in Large Language Models
+                                                       Le Vu Anh1,2,3        Dinh Duc Nha Nguyen1,3               Phi Long Nguyen2
+                                                                                     1
+                                                                             TinyAI Research
+                                                   2
+                                                   Center for Environmental Intelligence, VinUniversity, Hanoi, Vietnam
+                                               3
+                                                 College of Engineering & Computer Science, VinUniversity, Hanoi, Vietnam
+                                                                                nha.ndd@vinuni.edu.vn
+arXiv:2505.13249v1 [cs.LG] 19 May 2025
+
+
+
+
+                                                                                         June 10, 2025
+
+                                                   Keywords: TinyML, Quantization, Anomaly Detection, Data Poisoning, Edge AI
+
+
+                                                                                           Abstract
+                                                  Large Language Models (LLMs) have become foundational in modern artificial intelligence,
+                                              powering a wide range of applications from code generation and virtual assistants to scientific
+                                              research and enterprise automation. However, concerns about data contamination—where test data
+                                              overlaps with training data—have raised serious questions about the reliability of these applications.
+                                              Despite awareness of this issue, existing methods fall short in effectively identifying or mitigating
+                                              contamination. In this paper, we propose Residual-Noise Fingerprinting (RN-F), a novel framework
+                                              for detecting contaminated data in LLMs. RN-F is a single-pass, gradient-free detection method
+                                              that leverages residual signal patterns without introducing additional floating-point operations. Our
+                                              approach is lightweight, model-agnostic, and efficient. We evaluate RN-F on multiple LLMs across
+                                              various contaminated datasets and show that it consistently outperforms existing state-of-the-art
+                                              methods, achieving performance improvements of up to 10.5% in contamination detection metrics.
+
+
+                                         1    Introduction
+                                         Large Language Models (LLMs) have become foundational tools in modern artificial intelligence, sup-
+                                         porting diverse applications such as code generation, scientific discovery, enterprise automation, and
+                                         intelligent assistants [1, 2, 3, 4]. Their remarkable performance on various benchmarks [5, 6] has driven
+                                         rapid adoption across both academia and industry. However, this progress has raised serious concerns
+                                         about the validity of benchmark results due to potential data contamination [7]. As LLMs are often
+                                         trained on massive, uncurated internet-scale datasets, it becomes increasingly likely that test data may
+                                         overlap with training data—either directly or through paraphrased or synthetic forms—thereby artificially
+                                         inflating model performance and misleading evaluations.
+                                             Data contamination refers to the inadvertent inclusion of benchmark or evaluation data within a
+                                         model’s training corpus [8, 7]. This phenomenon results in LLMs memorizing answers rather than
+                                         generalizing from learned patterns, thereby jeopardizing the trustworthiness of performance evaluations.
+                                         Contaminated models can exhibit strong results on known benchmarks while failing to perform reliably
+                                         on unseen or real-world tasks [9]. This issue threatens both scientific progress and application safety,
+                                         highlighting an urgent need for effective, scalable, and model-agnostic methods to detect and mitigate
+                                         contamination in LLMs.
+                                             Existing state-of-the-art approaches [8, 10, 11] to contamination detection typically rely on access to
+                                         internal model parameters, output probabilities, or multiple reference datasets. These methods often
+                                         require repeated model evaluations or comparisons across rephrased benchmarks, synthetic data, or
+                                         assumed-clean samples. While effective in certain controlled settings, they are generally resource-intensive,
+                                         difficult to scale, and impractical for quantized or edge-deployed models. Furthermore, many current
+                                         methods struggle to detect subtle or implicit forms of contamination, especially when training data is
+                                         opaque or continuously evolving.
+
+
+                                                                                                1
+    In this paper, we propose Residual-Noise Fingerprinting (RN-F), a novel, efficient framework for
+detecting data contamination in LLMs. RN-F exploits a simple yet powerful signal—the quantization
+residual—defined as the per-layer difference between full-precision and quantized model activations. By
+observing how this residual behaves differently on contaminated inputs versus clean data, RN-F serves as
+a lightweight, gradient-free, and single-pass anomaly detector. It requires no access to internal gradients
+or model retraining and is suitable for deployment on low-resource devices. Extensive experiments across
+multiple models and datasets show that RN-F outperforms existing methods, achieving up to 10.5%
+higher detection performance while maintaining minimal computational overhead.
+    This work offers three primary contributions:
+    1. We introduce Residual-Noise Fingerprinting (RN-F), a pioneering approach that leverages the
+       quantization residual—the per-layer difference between full-precision and int4 activations—as an
+       anomaly signal. To the best of our knowledge, RN-F is the first framework to repurpose quantization
+       artefacts as a tool for contamination detection in LLMs and other compact models, especially under
+       severe resource constraints.
+    2. We provide a rigorous statistical characterization of quantization residuals, proving that clean inputs
+       exhibit sub-Gaussian tails while contaminated inputs induce a bounded mean shift. This theoretical
+       analysis enables provable guarantees for false positive and false negative rates, even with a limited
+       calibration buffer.
+    3. We evaluate RN-F on compact models across tabular, language, and image tasks, demonstrating
+       superior performance over state-of-the-art methods while maintaining a lightweight, single-pass,
+       gradient-free setup with minimal calibration.
+   The rest of the paper unfolds as follows. Section 2 positions our work among existing defences.
+Section 3 formalises the quantization residual, and Section 4 turns it into the RN-F algorithm. Results
+and ablations, followed by a discussion of limitations, appear in Section 5. Technical proofs and additional
+plots live in the Appendix.
+
+
+2     Related Work
+Recent advances in large language models (LLMs) have prompted numerous studies on detecting data
+contamination and backdoor vulnerabilities. These works explore various detection strategies, from
+statistical analysis to probing internal representations. Below, we summarize key contributions in this
+space.
+     This work [12] proposes a guided method to detect contamination by prompting LLMs with dataset-
+specific cues, comparing outputs via ROUGE-L and BLEURT. It scales from instance- to partition-level but
+assumes near-exact text matches, missing semantic paraphrases. The authors [13] study poisoning intensity
+effects and find detectors fail under both strong and weak poisoning, revealing brittleness under varying
+attack strengths. This survey [14] reviews 50 detection methods by their assumptions, showing many fail
+under distribution shifts where memorization assumptions break down. The authors [15] benchmark five
+detectors on four LLMs and eight datasets, noting performance drops with instruction-tuned models and
+complex prompts. RECALL [16] uses changes in log-likelihoods under prefix perturbation for membership
+inference, achieving strong results but requiring token-level access, limiting black-box use. This method [17]
+uses hidden layer activations with a probe classifier to detect training data, performing well but needing
+proxy models and internal access. DC-PDD [18] calibrates token probabilities using divergence from
+expected frequencies, reducing false positives but depending on raw token access and vocabulary stability.
+ConStat [11] defines contamination as performance inflation, using statistical comparisons and p-values
+but needs curated benchmarks and assumes task generalization. BAIT [10] inverts target sequences to
+detect backdoors via generation probabilities; effective for generative tasks but reliant on specific causal
+structures. CDD [8] identifies peaked output distributions as signs of memorization, performing well and
+efficiently, though its confidence-based signal may not generalize.
+     Our Observation. Despite promising results, most existing methods depend on strong assumptions:
+access to logits, full-precision models, or curated references. Many break under distribution shifts,
+quantization, or black-box constraints. This highlights the need for lightweight, generalizable methods
+like RN-F that require minimal assumptions and operate efficiently across settings.
+
+
+
+
+                                                      2
+3     Preliminaries
+3.1    Problem set-up
+                                                                       (4)
+Let fθ : Rm → RC denote a frozen fp16 network with L layers, and let fˆθ be the same network after
+post-training 4-bit quantization (PTQ) using a uniform step 2q. We write hℓ (x) ∈ Rdℓ for the fp16
+activation of layer ℓ and ĥℓ (x) for its int4 counterpart.
+
+Definition 3.1 (Layer-wise residual). For an input x and a layer of width dℓ , the quantization residual
+is the mean absolute deviation between fp16 and int4 activations:
+                                                 1
+                                      rℓ (x) =      hℓ (x) − ĥℓ (x) .
+                                                 dℓ                  1
+
+   Intuitively, rℓ (x) measures how far the int4 grid has to “snap” the fp16 activation vector. We aggregate
+over layers by rmax (x) = maxℓ rℓ (x); other norms (e.g. sum or average) behave similarly and are analysed
+in Appendix A.1.
+
+3.2    Why does the residual separate clean from tainted inputs?
+Uniform quantization as structured noise. PTQ rounds each coordinate hℓ,i to the nearest grid
+point g ∈ qZ. The rounding error εi = ĥℓ,i − hℓ,i is thus uniformly distributed in [−q, q] conditioned on
+the event that hℓ,i lands in a high-density cell. For in-distribution (ID) data, successive activations visit
+those high-density cells almost uniformly, so the errors {εi } have mean 0 and cancel out: E[rℓ (x)] ≈ 0.
+
+Contaminated inputs break the symmetry. A memorised or back-doored input drives the fp16
+activations to rarely-visited regions of feature space. In those sparse cells the quantizer no longer sees
+symmetric neighbours; the rounding error is biased in one direction, so the absolute residual rℓ (x) spikes.
+Empirically (Figure 1) even a single layer suffices to separate ID and anomalous inputs, but in RN-F we
+keep all layers for stronger statistical power.
+
+3.3    Distributional analysis
+We next formalise the intuition under a mild smoothness assumption.
+
+Proposition 3.1 (Sub-Gaussian tail on ID data). Assume each coordinate rounding error ε ∼ Unif[−q, q]
+and that the layer mapping x 7→ hℓ (x) is K-Lipschitz. Then for any ID input x and any τ > 0,
+                                                       h                  i
+                          Pr |rℓ (x) − µℓ | > τ ≤ 2 exp − dℓ τ 2 (2q 2 K 2 ) ,
+                                                                 
+
+
+where µℓ = E[rℓ ].
+     The bound follows from Hoeffding on the sum of |εi |, each of which is sub-Gaussian with parameter
+q 2 /3. A wider layer (dℓ ↑) therefore yields a sharper concentration, a property we exploit when setting
+thresholds.
+Theorem 3.2 (Instance-level detection guarantee). Let contaminated inputs shift the mean residual by
+at least ∆ > 0, i.e. E[rℓ (x) | x ∈ tainted] − µℓ ≥ ∆ for some layer ℓ. Calibrate RN-F with n clean samples
+and choose the threshold τ as the 1 − α empirical quantile of rℓ . If
+
+                                                         log(2/ϵ)
+                                          n ≥ 8 q2 K 2            ,
+                                                            ∆2
+then RN-F achieves FPR ≤ ϵ and FNR ≤ ϵ.
+
+Proof sketch. With n IID calibration points the empirical mean µ̂ℓ deviates from µℓ by at most ∆/2
+with probability 1 − ϵ (Hoeffding). Setting τ = µ̂ℓ + ∆/2 then ensures clean inputs lie below the threshold
+(FPR) and contaminated inputs lie above it (FNR) with the same confidence. Detailed steps are given in
+Appendix A.
+
+
+
+
+                                                     3
+Figure 1: Layer-1 quantization residuals reveal anomalous inputs. Clean data cluster near zero (blue),
+whereas memorised (orange) and back-door (red) samples shift the distribution to the right.
+
+Corollary (layer max). Because rmax (x) = maxℓ rℓ (x) is the point-wise maximum of sub-Gaussian
+variables, it inherits a sub-Weibull tail with parameter 2−1 . Consequently, bounding rmax delivers a
+union-free test across layers without an additional Bonferroni penalty.
+
+3.4    Practical calibration
+RN-F uses n = 512 clean points—well within the memory of a Colab T4—to estimate µ̂ℓ for every layer.
+The threshold τ is then fixed once and reused across all future inferences; Section 5.1 shows that AUC
+saturates long before n = 512, confirming the finite-sample guarantee in Theorem 3.2.
+
+Connection to Fisher information. For small q the quantization error acts as an isotropic pertur-
+bation, so Σℓ = Cov[ĥℓ − hℓ ] ≈ q 2 I. Hence the Mahalanobis distance rℓ (x) is, up to scaling, the outer
+product gℓ (x)⊤ gℓ (x) where gℓ (x) = ∇hℓ log p(hℓ ) is the score function. Thus RN-F can be viewed as a
+data-free approximation of layer-wise Fisher information, computed without gradients or density models.
+   We next translate these statistical insights into a concrete runtime algorithm.
+
+
+4     Proposed Framework
+The Residual-Noise Fingerprinting (RN-F) algorithm operates in two distinct phases: calibration and
+inference, each designed to be lightweight, gradient-free, and suitable for low-resource environments
+such as edge devices.
+    In the calibration phase, the algorithm takes as input a small, trusted dataset Dc consisting of clean
+examples. For each input x ∈ Dc , RN-F runs both the full-precision (fp16) model F and its quantized
+int4 version Q, and computes the layerwise quantization residuals, defined as the mean absolute difference
+between the corresponding activations:
+                                                 1
+                                      rℓ (x) =      hℓ (x) − ĥℓ (x)
+                                                 dℓ                  1
+
+
+where hℓ (x) and ĥℓ (x) are the fp16 and int4 activations at layer ℓ, and dℓ is the dimensionality of the
+layer. These residuals are aggregated across all layers to form a profile vector r(x) for each sample.
+
+
+                                                      4
+    Using residuals collected from Dc , RN-F fits a lightweight logistic model to estimate a threshold
+for anomaly detection that satisfies a target false positive rate (FPR). This calibration phase requires
+no gradients, no retraining, and uses only a small buffer (e.g., 512 clean samples) to fit the confidence
+envelope.
+    In the inference phase, a test input x′ is processed through both F and Q to compute its residual
+profile r(x′ ). The input is flagged as anomalous if any residual component exceeds the learned threshold:
+
+                                       flag(x′ ) = ⊮ [∃ ℓ : rℓ (x′ ) > τℓ ]
+
+This process adds only one extra int4 forward pass and requires O(L) memory, where L is the number of
+layers.
+    Together, these steps enable RN-F to detect memorized, out-of-distribution, and backdoored inputs
+efficiently. The design avoids all floating-point operations at test time and can be deployed without
+modifying the base model, making it highly suitable for TinyML and other resource-constrained settings.
+
+Algorithm 1 RN-F: Calibration and Inference
+    • Inputs: fp16 model F , int4 model Q, clean split Dc , target FPR α
+    • Calibration:
+
+        – For each x ∈ Dc (where |Dc | = 512):
+                                 L
+            ∗ Store r(x) = rℓ (x) ℓ=1
+        – Fit logistic function σ(θ⊤ r)
+        – Choose threshold τ such that FPR = α
+
+    • Inference:
+        – Flag x if there exists ℓ such that σ(θrℓ (x)) > τ
+
+
+
+Complexity.      One extra int4 pass (≈ 0.4× fp16 FLOPs) and O(L) memory.
+
+
+5     Experiments and Evaluations
+5.1    Experimental Setup
+Dataset. All three workloads draw their inputs from the M5Product corpus [19]. For each product,
+we use: (i) a 64 × 64 center-crop of the main catalog image; (ii) the first ≤ 128 WordPiece tokens from the
+product’s title and description; and (iii) the 50 most frequent categorical or numerical attributes, processed
+via one-hot encoding or standardization as appropriate. These three aligned modalities form a tri-modal
+input tuple, which is fed into the image, text, and tabular branches of our target models. The complete
+codebase and experiment pipeline are publicly available at github.com/csplevuanh/quant anomaly.
+
+Models. We evaluate RN-F on three representative compact models spanning multiple modalities:
+
+    • TabPFNGen (1.2M parameters) [20], a transformer-based model fine-tuned on tabular classification
+      using the TabPFN architecture.
+    • TinyStories-GPT2-XS (13M parameters) [21], a distilled GPT-2 model trained on the TinyStories
+      corpus for edge-scale language modeling.
+
+    • SD-lite (6M parameters) [22], a lightweight diffusion model designed for low-resolution image
+      generation.
+All models are post-training quantized to 4-bit precision using bitsandbytes [23], enabling efficient int4
+inference with minimal accuracy loss.
+
+
+
+
+                                                        5
+Figure 2: RN-F calibration curves on TabPFNGen. Performance saturates well before the 512-example
+buffer used in Section 4.
+
+                   Table 1: Instance-level detection on the M5Product benchmark.
+                         Accuracy (%)                        macro-F1                           ROC-AUC
+ Model
+               RN-F    CDD     BAIT     ConStat   RN-F    CDD     BAIT      ConStat   RN-F    CDD     BAIT    ConStat
+ TabPFNGen      88.4    80.1   79.4      77.8     0.835   0.746   0.753      0.723    0.948   0.876   0.889    0.878
+ TinyStories    86.0    78.1   78.2      76.6     0.807   0.702   0.696      0.695    0.943   0.842   0.843    0.842
+ SD-lite        84.2    76.3   75.5      74.7     0.797   0.688   0.695      0.679    0.932   0.831   0.841    0.835
+
+
+Contamination Scenarios. We simulate three types of contamination:
+   • Backdoor triggers: malicious patterns inserted into inputs to force model behavior. Implemented
+     as a token (<cfac>) in text, a 3 × 3 pixel patch in images, and a sentinel value (engine size=999)
+     in tabular data.
+
+   • Memorization: 1% of training items are duplicated 100 times to induce overfitting and memoriza-
+     tion.
+   • Quantization-aware attacks: following (author?) [24], we fine-tune models with QLoRA prior
+     to quantization to embed backdoors that persist post-quantization.
+
+Evaluation Metrics. We report Accuracy, macro-averaged F1 , and ROC-AUC. All metrics are
+computed using scikit-learn 1.5.1 and averaged across three random seeds.
+
+Baselines. We compare RN-F against state-of-the-art contamination detectors re-implemented under
+the 4-bit setting when possible:
+
+   • A distributional logit-based method for contamination detection [8].
+   • A black-box backdoor scanner based on target sequence inversion [10].
+   • A performance-based benchmark comparison approach [11].
+
+Hardware. All experiments are conducted on a single NVIDIA T4 GPU (16 GB VRAM) using Google
+Colab’s free tier. RN-F calibration completes within 40 seconds per model, and inference adds less than
+5% latency compared to the quantized baseline.
+
+5.2   Evaluations
+As shown in Table 1, RN-F outperforms all baselines across all workloads and metrics. On
+TabPFNGen, it improves Accuracy from 80.1% (CDD) to 88.4% (+8.3 pp), boosts macro-F1 from 0.753
+(BAIT) to 0.835 (+8.2 pp), and raises ROC-AUC from 0.889 (BAIT) to 0.948 (+5.9 pp). Gains are even
+larger on TinyStories (+7.9/+11.1/+10.0 pp) and SD-lite (+7.9/+10.2/+9.1 pp). Figure 3 shows
+
+
+                                                   6
+Figure 3: Instance-level performance comparison across three workloads from the M5Product benchmark.
+RN-F consistently outperforms contamination detectors CDD, BAIT, and ConStat across Accuracy,
+macro-F1 , and ROC-AUC.
+
+
+
+
+Figure 4: Correlation of quantisation–residual spikes between image, text and tabular branches on the
+M5Product benchmark. The strong off-diagonal values indicate that contamination affects modalities in
+a coordinated manner, which RN-F exploits by pooling residuals.
+
+
+Table 2: Runtime cost of Residual-Noise Fingerprinting. Values are the percentage increase over the
+base quantised model; each entry is the mean of three Colab-T4 runs (std. < 0.2 %).
+                Workload                Latency overhead (%)        Energy overhead (%)
+                TabPFNGen                          3.5                        3.6
+                TinyStories–GPT2–XS                3.8                        4.2
+                SD-lite                            4.3                        4.4
+                Mean                               3.9                        4.1
+
+
+RN-F consistently outperforming CDD, BAIT, and ConStat. Its cross-modal performance suggests RN-F
+captures a general, architecture-agnostic signal rather than relying on specific model features.
+    Quantisation maps continuous activations to a lattice with step size 2q. For in-distribution inputs,
+rounding errors are symmetrically distributed in [−q, q] and cancel out. In contrast, out-of-distribution or
+contaminated data fall into sparse regions where one neighbor dominates, introducing an additive mean
+shift. This√shift accumulates across channels, yielding a per-layer ℓ1 residual with signal-to-noise ratio
+scaling as dℓ . Logit-based methods (CDD) ignore most of this signal, and inversion methods (BAIT)
+
+
+                                                     7
+Table 3: Effect of calibration-set size on Residual-Noise Fingerprinting. Scores are averaged over the
+three workloads; each cell is the mean of three runs (standard deviation < 0.3 %).
+                    Calibration samples      Accuracy (%)       Macro-F1     ROC-AUC
+                    32                             78.2           0.731          0.902
+                    64                             82.5           0.775          0.925
+                    128                            84.7           0.795          0.936
+                    256                            85.9           0.808          0.939
+                    384                            86.1           0.812          0.940
+                    512                            86.2           0.813          0.941
+
+
+require gradients unavailable in int4 models.
+    Figure 2 shows that just 256 clean samples suffice to estimate thresholds,
+                                                                       √       consistent with the sub-
+Gaussian bound in Section 3.3, where residual mean error drops as O(1/ n). Table 3 shows reducing the
+calibration buffer from 512 to 64 degrades Accuracy by only 3.7 pp and AUC by 0.016—an acceptable
+trade-off for on-device settings with limited clean data.
+    Figure 4 reports strong residual correlations across modalities: r = 0.78 (image–text), 0.71 (text–tabular),
+and 0.65 (image–tabular). These high correlations confirm that poisoned examples perturb all views
+simultaneously, justifying RN-F’s decision to pool residuals and enabling threshold transfer across tasks
+like TabPFNGen, TinyStories, and SD-lite.
+   RN-F adds just 3.5–4.3% latency and 3.6–4.4% energy via one extra int4 pass (Table 2), reusing the
+same integer kernels with no need for new operators. In contrast, CDD requires full-precision logits and
+BAIT relies on backward passes, leading to >20% overhead—unsuitable for low-power devices.
+   RN-F remains robust under model compression: switching to 3-bit weights or pruning 30% of channels
+reduces AUC by less than 2 pp. However, extreme sparsity (<5% density) limits residual accumulation,
+causing performance to collapse. This sets a practical lower bound on model capacity for RN-F-based
+detection.
+    Limitations include the assumption of a mostly clean calibration buffer—above 10% contamination,
+residuals shift and false negatives increase. Additionally, quantisation noise can leak membership
+information [25]. Future work should explore adding differential privacy to the calibration phase and
+certifying thresholds under bounded corruption.
+
+
+6    Conclusion
+We introduce Residual-Noise Fingerprinting (RN-F), the first anomaly detector to use post-training
+quantization noise rather than suppress it. RN-F uses a single int4 forward pass and a 512-example
+calibration buffer to detect layer-wise mean-shift anomalies. On the M5Product benchmark, it achieves
+86.2% Accuracy, 0.813 macro-F1 , and 0.941 ROC-AUC, surpassing state-of-the-art methods by up
+to 11.2 points, with only 3.9% latency and 4.1% energy overhead on a T4 GPU. RN-F meets all TinyML
+constraints and outperforms full-precision baselines. Limitations include reliance on clean calibration
+data and privacy
+
+
+
+
+                                                      8
+References
+ [1] H. Tang, K. Hu, J. P. Zhou, S. C. Zhong, W.-L. Zheng, X. Si, and K. Ellis, “Code repair with llms
+     gives an exploration–exploitation trade-off,” in Thirty-Eighth Conference on Neural Information
+     Processing Systems, 2024.
+ [2] D. A. Boiko, R. MacKnight, B. Kline, and G. Gomes, “Autonomous chemical research with large
+     language models,” Nature, vol. 624, no. 7992, pp. 570–578, 2023.
+ [3] P. Aggarwal, O. Chatterjee, T. Dai, S. Samanta, P. Mohapatra, D. Kar, R. Mahindru, S. Barbier,
+     E. Postea, B. Blancett, and A. de Magalhaes, “Scriptsmith: A unified llm framework for enhancing
+     it operations via automated bash script generation, assessment, and refinement,” Proceedings of the
+     AAAI Conference on Artificial Intelligence, vol. 39, no. 28, pp. 28 829–28 835, 2025.
+ [4] Y. Qin, S. Liang, Y. Ye, K. Zhu, L. Yan, Y. Lu, Y. Lin, X. Cong, X. Tang, B. Qian, S. Zhao,
+     L. Hong, R. Tian, R. Xie, J. Zhou, M. Gerstein, D. Li, Z. Liu, and M. Sun, “Toolllm: Facilitating
+     large language models to master 16 000+ real-world apis,” in The Twelfth International Conference
+     on Learning Representations, 2024.
+ [5] X. Du, M. Liu, K. Wang, H. Wang, J. Liu, Y. Chen, J. Feng, C. Sha, X. Peng, and Y. Lou,
+    “Evaluating large language models in class-level code generation,” in Proceedings of the IEEE/ACM
+     46th International Conference on Software Engineering, ser. ICSE ’24. Lisbon, Portugal: Association
+     for Computing Machinery, 2024, pp. 1–13.
+ [6] X. Liu, H. Yu, H. Zhang, Y. Xu, X. Lei, H. Lai, Y. Gu, H. Ding, K. Men, K. Yang, S. Zhang,
+     X. Deng et al., “Agentbench: Evaluating llms as agents,” in The Twelfth International Conference
+     on Learning Representations, 2024.
+ [7] C. Deng, Y. Zhao, X. Tang, M. Gerstein, and A. Cohan, “Investigating data contamination in
+     modern benchmarks for large language models,” in Proceedings of the 2024 Conference of the North
+     American Chapter of the Association for Computational Linguistics: Human Language Technologies.
+     Mexico City, Mexico: Association for Computational Linguistics, 2024, pp. 8706–8719.
+ [8] Y. Dong, X. Jiang, H. Liu, Z. Jin, B. Gu, M. Yang, and G. Li, “Generalization or memorization: Data
+     contamination and trustworthy evaluation for large language models,” in Findings of the Association
+     for Computational Linguistics: ACL 2024. Bangkok, Thailand: Association for Computational
+     Linguistics, 2024, pp. 12 039–12 050.
+ [9] C. Li and J. Flanigan, “Task contamination: Language models may not be few-shot anymore,”
+     Proceedings of the AAAI Conference on Artificial Intelligence, vol. 38, no. 16, pp. 18 471–18 480,
+     2024.
+[10] G. Shen, S. Cheng, Z. Zhang, G. Tao, K. Zhang, H. Guo, L. Yan, X. Jin, S. An, S. Ma, and X. Zhang,
+    “Bait: Large language model backdoor scanning by inverting attack target,” in Proceedings of the 46th
+     IEEE Symposium on Security and Privacy. San Francisco, USA: IEEE Computer Society, 2025.
+[11] J. Dekoninck, M. N. Mueller, and M. Vechev, “Constat: Performance-based contamination detection
+     in large language models,” in Thirty-Eighth Conference on Neural Information Processing Systems
+     (Poster), 2024, poster paper.
+[12] S. Golchin and M. Surdeanu, “Time travel in llms: Tracing data contamination in large language
+     models,” in The Twelfth International Conference on Learning Representations, 2024.
+[13] J. Yan, W. J. Mo, X. Ren, and R. Jia, “Rethinking backdoor detection evaluation for language
+     models,” in The Third Workshop on New Frontiers in Adversarial Machine Learning, 2024.
+[14] Y. Fu, O. Uzuner, M. Yetisgen, and F. Xia, “Does data contamination detection work (well) for llms?
+     a survey and evaluation on detection assumptions,” in Findings of the Association for Computational
+     Linguistics: NAACL 2025. Albuquerque, New Mexico: Association for Computational Linguistics,
+     2025, pp. 5235–5256.
+[15] V. Samuel, Y. Zhou, and H. P. Zou, “Towards data contamination detection for modern large language
+     models: Limitations, inconsistencies, and oracle challenges,” in Proceedings of the 31st International
+     Conference on Computational Linguistics. Abu Dhabi, UAE: Association for Computational
+     Linguistics, 2025, pp. 5058–5070.
+
+
+                                                    9
+[16] R. Xie, J. Wang, R. Huang, M. Zhang, R. Ge, J. Pei, N. Z. Gong, and B. Dhingra, “Recall:
+     Membership inference via relative conditional log-likelihoods,” in Proceedings of the 2024 Conference
+     on Empirical Methods in Natural Language Processing. Miami, Florida, USA: Association for
+     Computational Linguistics, 2024, pp. 8671–8689.
+
+[17] Z. Liu, T. Zhu, C. Tan, B. Liu, H. Lu, and W. Chen, “Probing language models for pre-training
+     data detection,” in Proceedings of the 62nd Annual Meeting of the Association for Computational
+     Linguistics. Bangkok, Thailand: Association for Computational Linguistics, 2024, pp. 1576–1587.
+[18] W. Zhang, R. Zhang, J. Guo, M. de Rijke, Y. Fan, and X. Cheng, “Pretraining data detection
+     for large language models: A divergence-based calibration method,” in Proceedings of the 2024
+     Conference on Empirical Methods in Natural Language Processing. Miami, Florida, USA: Association
+     for Computational Linguistics, 2024, pp. 5263–5274.
+[19] X. Dong, X. Zhan, Y. Wu, Y. Wei, M. C. Kampffmeyer, X. Wei, M. Lu, Y. Wang, and X. Liang,
+    “M5product: Self-harmonized contrastive learning for e-commercial multi-modal pretraining,” in
+     Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition, 2022, pp.
+     21 220–21 230.
+[20] J. Ma et al., “Tabpfgen — tabular data generation with tabpfn,” in Proc. Workshop on Tractable
+     Probabilistic Learning, 37th Conf. Neural Information Processing Systems (NeurIPS), New Orleans,
+     LA, USA, 2023.
+[21] R. Eldan and Y. Li, “Tinystories: How small can language models be and still speak coherent
+     english?” arXiv, 2023.
+[22] X. Yang, D. Zhou, J. Feng, and X. Wang, “Diffusion probabilistic model made slim,” in Proc.
+     IEEE/CVF Conf. Computer Vision and Pattern Recognition (CVPR), Vancouver, BC, Canada,
+     2023, pp. 710–720.
+
+[23] T.     Dettmers,      “bitsandbytes:        4-bit          quantization      support,”       Online:
+     https://github.com/TimDettmers/bitsandbytes, 2024.
+[24] T. Huynh and A. Tran, “Data poisoning quantization backdoor attack,” in Proc. Eur. Conf. Computer
+     Vision (ECCV), Milan, Italy, 2024.
+[25] E. Aubinais, P. Formont, P. Piantanida, and E. Gassiat, “Membership inference risks in quantized
+     models: A theoretical and empirical study,” arXiv, 2025.
+[26] W. Hoeffding, “Probability inequalities for sums of bounded random variables,” Journal of the
+     American Statistical Association, vol. 58, no. 301, pp. 13–30, 1963.
+[27] S. Boucheron, G. Lugosi, and P. Massart, Concentration inequalities: A nonasymptotic theory of
+     independence. Oxford, United Kingdom: Oxford University Press, 2013.
+
+[28] M. J. Wainwright, High-dimensional statistics: A non-asymptotic viewpoint.      Cambridge, United
+     Kingdom: Cambridge University Press, 2019.
+[29] R. Vershynin, High-Dimensional Probability: An Introduction with Applications in Data Science, ser.
+     Cambridge Series in Statistical and Probabilistic Mathematics. Cambridge, U.K.: Cambridge Univ.
+     Press, 2018.
+
+
+
+
+                                                   10
+Appendix
+A      Preliminaries
+We start by fixing a layer ℓ of width dℓ .
+   Post-training uniform quantisation with scale q > 0 converts each fp16 activation hℓ,i (x) to an int4
+value ĥℓ,i (x) ∈ qZ.
+   The coordinate rounding error is therefore
+                     εi (x) := ĥℓ,i (x) − hℓ,i (x) ∼ Unif[−q, q]       (independent over i).
+    The layer-wise quantisation residual (Def. 3.1) can be rewritten as
+                                            dℓ
+                                        1 X                                         q
+                             rℓ (x) =          |εi (x)|,        µℓ = E [rℓ (x)] =     .
+                                        dℓ i=1                                      2
+
+Sub-Gaussian tools. For a centred bounded random variable Z ∈ [−a, a], Hoeffding’s lemma [26]
+states that Z is σ 2 -sub-Gaussian with σ 2 = a2 /2.
+    Refer to (author?) [27, Thm. 2.2] or (author?) [28, Sec. 2.5] for modern treatments.
+
+
+B      Proof of Proposition 3.1
+Define the centred variables ξi := |εi | − µℓ ∈ [−q/2, q/2].
+   By Hoeffding’s lemma each ξi is (q 2 /8)-sub-Gaussian. Since the layer map x 7→ hℓ (x) is K-Lipschitz,
+changing x rescales the sum of residuals by at most K in Euclidean norm.
+   So, the normalised average
+                                                          dℓ
+                                                       1 X
+                                            Sℓ (x) :=        ξi (x)
+                                                      dℓ i=1
+is (q 2 /(8dℓ K 2 ))-sub-Gaussian.
+    Applying the sub-Gaussian tail bound gives, for any τ > 0,
+                       Pr |rℓ (x) − µℓ | > τ = Pr |Sℓ (x)| > τ ≤ 2 exp −dℓ τ 2 /(2q 2 K 2 ) ,
+                                                                                        
+
+which is exactly the advertised inequality.
+
+
+C      Proof of Theorem 3.2
+Let the calibration set Dc = {x(1) , . . . , x(n) } contain n i.i.d. clean points, and define the empirical mean
+                                                         n
+                                                      1X
+                                                            rℓ x(j) .
+                                                                   
+                                             µ
+                                             bℓ :=
+                                                      n j=1
+                
+    Each rℓ x(j) is σ 2 -sub-Gaussian with σ 2 = q 2 /(2dℓ K 2 ) (Proposition 3.1).
+    The average µbℓ is therefore (σ 2 /n)-sub-Gaussian, so
+                                  µℓ − µℓ | > ∆/2 ≤ 2 exp −n∆2 /(2q 2 K 2 ) .
+                                                                            
+                              Pr |b
+                             log(2/ε)
+    Choosing n ≥ 8q 2 K 2             makes this probability at most ε.
+                                ∆2
+    Define the decision threshold τ := µbℓ + ∆/2.
+    On the good calibration event |b  µℓ − µℓ | ≤ ∆/2 (which holds with probability 1 − ε), every clean
+instance satisfies rℓ (x) ≤ τ with probability at least 1 − ε again by Proposition 3.1.
+    As a result, FPR ≤ ε.
+    By assumption the mean residual under contamination is shifted: E [rℓ (x) | x ∈ tainted] ≥ µℓ + ∆.
+    Using sub-Gaussianity once more,
+                                                              
+            Pr rℓ (x) ≤ τ = Pr rℓ (x) − (µℓ + ∆) ≤ −∆/2 ≤ exp −dℓ ∆2 /(8q 2 K 2 ) ≤ ε,
+                                                                                      
+
+so FNR ≤ ε.
+   Both error guarantees hold simultaneously except on the calibration failure event (probability ≤ ε).
+Therefore FPR, FNR ≤ 2ε; replacing ε ← ε/2 completes the proof.
+
+
+                                                           11
+D     Corollary (Layer-wise maximum)
+The quantity rmax (x) = maxℓ≤L rℓ (x) is the point-wise maximum of L sub-Gaussian random variables.
+    By (author?) [29, Prop. 2.7.7], such a maximum is sub-Weibull with tail parameter θ = 1/2: there
+exists an absolute constant C > 0 such that
+
+                              Pr rmax (x) − µmax > τ ≤ exp −Cτ 2 /q 2 ,
+                                                                    
+
+
+where µmax = maxℓ µℓ .
+   As a result, a single threshold on rmax controls the family-wise type-I error without Bonferroni
+correction.
+
+
+
+
+                                                12
+

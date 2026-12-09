@@ -1,0 +1,1691 @@
+                                                          Mitigating Membership Inference Attacks by Self-Distillation
+                                                                    Through a Novel Ensemble Architecture
+
+                                                               Xinyu Tang                       Saeed Mahloujifar                       Liwei Song
+                                                           Princeton University                Princeton University                 Princeton University
+                                                                  Virat Shejwalkar                                             Milad Nasr
+                                                        University of Massachusetts Amherst                       University of Massachusetts Amherst
+arXiv:2110.08324v1 [cs.CR] 15 Oct 2021
+
+
+
+
+                                                                           Amir Houmansadr                                      Prateek Mittal
+                                                                  University of Massachusetts Amherst                        Princeton University
+                                                                   Abstract                                      1   Introduction
+                                         Membership inference attacks are a key measure to evaluate
+                                         privacy leakage in machine learning (ML) models. These at-              Machine learning has achieved tremendous success in many
+                                         tacks aim to distinguish training members from non-members              areas, but it requires access to data that may be sensitive. Re-
+                                         by exploiting differential behavior of the models on member             cent work has shown that machine learning models are prone
+                                         and non-member inputs. The goal of this work is to train ML             to memorizing sensitive information of training data incurring
+                                         models that have high membership privacy while largely pre-             serious privacy risks [3,4,12,13,40,43,45]. Even if the model
+                                         serving their utility; we therefore aim for an empirical mem-           provider is trusted and only provides query services via an
+                                         bership privacy guarantee as opposed to the provable privacy            API, i.e., black-box model access in which only prediction
+                                         guarantees provided by techniques like differential privacy,            vectors are available, private information can still be obtained
+                                         as such techniques are shown to deteriorate model utility.              by attackers. The membership inference attack (MIA) is one
+                                         Specifically, we propose a new framework to train privacy-              such threat in which an adversary tries to identify whether a
+                                         preserving models that induces similar behavior on member               target sample was used to train the target machine learning
+                                         and non-member inputs to mitigate membership inference                  model or not based on model behavior [43]. MIAs pose a se-
+                                         attacks. Our framework, called SELENA, has two major com-               vere privacy threat by revealing private information about the
+                                         ponents. The first component and the core of our defense is             training data. For example, knowing the victim’s presence in
+                                         a novel ensemble architecture for training. This architecture,          the hospital health analytic training set reveals that the victim
+                                         which we call Split-AI, splits the training data into random            was once a patient in the hospital.
+                                         subsets, and trains a model on each subset of the data. We use             Shokri et al. [43] conducted MIAs against machine learning
+                                         an adaptive inference strategy at test time: our ensemble archi-        in the black-box manner. They formalize the attack as a binary
+                                         tecture aggregates the outputs of only those models that did            classification task and utilize a neural network (NN) model
+                                         not contain the input sample in their training data. We prove           along with shadow training technique to distinguish mem-
+                                         that our Split-AI architecture defends against a large family           bers of training set from non-members. Following this work,
+                                         of membership inference attacks, however, it is susceptible to          many MIAs have been proposed which can be divided into
+                                         new adaptive attacks. Therefore, we use a second component              two categories: direct attacks [32, 33, 46, 47, 54, 55], which
+                                         in our framework called Self-Distillation to protect against            directly query the target sample and typically utilize only
+                                         such stronger attacks. The Self-Distillation component (self-           a single query; indirect attacks [8, 28, 29], which query for
+                                         )distills the training dataset through our Split-AI ensemble,           samples that are in the neighborhood of the target sample
+                                         without using any external public datasets. Through exten-              to infer membership, and typically utilize multiple queries.
+                                         sive experiments on major benchmark datasets we show that               The research community has further extended the MIA to
+                                         SELENA presents a superior trade-off between membership                 federated settings [31, 33] and generative models [14]. MIAs
+                                         privacy and utility compared to the state of the art. In particu-       have also provided a foundation for more advanced data ex-
+                                         lar, SELENA incurs no more than 3.9% drop in classification             traction attacks [4] and for benchmarking privacy-preserving
+                                         accuracy compared to the undefended model. Compared to                  mechanisms [19, 35].
+                                         two state-of-the-art empirical defenses to membership privacy,             The effectiveness of MIAs and the resulting privacy threat
+                                         MemGuard and adversarial regularization, SELENA reduces                 has motivated the research community to design several de-
+                                         the membership inference attack advantage over a random                 fense mechanisms against these attacks [1, 21, 32, 42]. As
+                                         guess by a factor of up to 3.7 compared to MemGuard and a               MIAs distinguish members and non-members of the target
+                                         factor of up to 2.1 compared to adversarial regularization.             model based on the difference in model’s behavior on mem-
+
+
+                                                                                                             1
+bers, defense mechanisms need to enforce similar model be-              member or a non-member, the adaptive inference will always
+havior on members and non-members. There exist two main                 use only those sub-models which have not used that sample
+categories of membership inference defenses, as shown in                for their training; this ensures membership privacy which we
+Table 1: techniques that offer provable privacy, and defenses           demonstrate through a formal analysis.
+that offer empirical membership privacy. The first category                Self-Distillation: Our Split-AI shows promising perfor-
+mainly uses differential privacy mechanisms [1, 30, 52] to be           mance against the traditional type of MIA, i.e., the direct
+able to provide a provable privacy guarantee for all inputs.            single-query attack [46, 47, 54, 55]. However, it falls short in
+However, the use of DP (e.g., in DP-SGD [1]) is shown to sig-           protecting against recent adaptive MIAs, which work by craft-
+nificantly reduce the utility of the underlying models in many          ing multiple, particularly-fabricated queries [8,28]. Moreover,
+machine learning tasks (see Section 7.4). This has motivated            Split-AI has a high computational overhead, as it needs to
+the second category of membership inference defenses, where             search for each queried sample within the training set, and
+privacy is empirically evaluated through practical MIAs with            perform inference on multiple sub-models. To protect Split-
+the aim of preserving model utility. Our work in this paper             AI against adaptive attacks and to reduce its computational
+falls in the second category, and as we will show, our tech-            overhead, we use the second component of our framework,
+nique offers a superior trade-off between MIA protection                which we call Self-Distillation. Our Self-Distillation com-
+and model utility compared to the state-of-the-art empirical            ponent performs a novel form of knowledge transfer on the
+privacy defenses [21, 32, 42] (see Section 6 for more details).         model created by Split-AI to produce a final protected model.
+                                                                        Specifically, it first queries Split-AI with its exact training
+                    Low utility          High utility                   samples to get their corresponding prediction vectors. Then,
+    Provable         DP-based:       Desired (No method                 it uses these prediction vectors as the soft labels of the train-
+     privacy        DP-SGD [1]     achieves this goal so far)           ing set to train the protected model, which will be used for
+                                         Adversarial                    inference. During the inference stage, the protected model
+   Empirical
+                       Not be        Regularization [32],               only need to perform a single computation for each queried
+  membership
+                     considered        MemGuard [21],                   sample, therefore it has a much lower overhead compared to
+    privacy
+                                     SELENA(Our work)                   Split-AI’s model. Furthermore, the protected model protects
+                                                                        not only against traditional single-query MIA attacks, but also
+Table 1: Two categories of membership inference defenses:               against adaptive MIA attacks as shown in our analysis in
+provable privacy with low utility vs. empirical membership              Section 6. Note that, unlike conventional uses of distillation
+privacy with high utility.                                              for membership privacy [42], our Self-Distillation component
+                                                                        does not need a public dataset for knowledge transfer as it
+Our Framework. In this paper, we introduce a novel empiri-              uses its own training dataset for (self-)distillation.2
+cal MIA defense framework, called SELENA,1 whose goal is                Evaluation. We evaluate our SELENA on three benchmark
+to protect against practical black-box MIAs while also achiev-          datasets (CIFAR100, Purchase100, Texas100) and compare
+ing high classification accuracy. Our framework consists of             with existing defenses [21, 32, 46] in a rigorous manner us-
+two core components: Split-AI and Self-Distillation.                    ing two types of existing attacks and one type of adaptive
+   Split Adaptive Inference Ensemble (Split-AI): Our first              attack. (1) We first analyze our defense by direct single-query
+component, called Split-AI, is proposed to enable the model to          attacks, which have been typical used in most previous MI
+have similar behavior on members and non-members. We ob-                attacks and defenses. (2) We next evaluate our framework by
+tain this goal by training multiple models (called sub-models)          label-only attacks, which infer membership information only
+with random subsets from the training set. While such ensem-            based on labels and hence simply obfuscating prediction con-
+ble architectures have been considered in different ML con-             fidence vector can not protect against such attacks. (3) We fi-
+texts, our framework’s novelty lies in the particular adaptive          nally study adaptive attacks, which are tailored to our defense
+approach it uses to respond to the queries. The key intuition is        mechanism. Overall, SELENA achieves a better trade-off be-
+that for a training sample, if one of sub-models is not trained         tween the utility, i.e., classification accuracy, and the practical
+with it, this sub-model will have similar behavior on this train-       membership privacy without requiring additional public data.
+ing sample and other non-members. We use this intuition in              For utility, SELENA incurs only a little drop in classification
+our adaptive inference strategy. When the queried sample is             accuracy compared to the undefended model (no more than
+in the training set, the adaptive inference procedure will only         3.9%), and outperforms adversarial regularization [32] by up
+call the sub-models that did not use the query in their training        to 7.0% (on Texas100). For membership privacy risks, SE-
+set. When the queried sample is not in the training set, we             LENA reduces the MIA advantage over a random guess by a
+query a particular subset of sub-models (as explained later             factor of up to 4.0 compared to undefended model, a factor of
+in Section 4). Our approach provides an intuitive foundation            up to 3.7 compared to MemGuard [21] and a factor of up to 2.1
+for membership privacy: no matter if the queried sample is a               2 Note that our usage of the term self distillation is different from what
+   1 SELf ENsemble Architecture.                                        Zhang et al. [56] refer to as self-distillation.
+
+
+                                                                    2
+                  0.700                                                  2     Preliminaries and Problem Formulation
+                                                  Undefended model
+                  0.675
+                                                                         In this section, we introduce the machine learning concepts
+                  0.650                               MemGuard           and notation relevant to our work, as well as our threat model
+   MIA accuracy
+
+
+
+                  0.625                                                  and design goals.
+                  0.600
+                                                    AdvReg
+                  0.575                                                  2.1    ML Preliminaries and Notation
+                  0.550 DP-SGD                     Our SELENA            In this paper, we consider supervised machine learning for
+                  0.525                                                  classification. Let Fθ : Rd 7→ Rk be a classification model
+                                                                         with d input features and k classes, which is parameterized
+                  0.500
+                      0.55 0.60 0.65 0.70 0.75 0.80 0.85                 by θ. For a given example z = (x, y), Fθ (x) is the classifier’s
+                               Classfication accuracy                    confidence vector for k classes and the predicted label is the
+                                                                         corresponding class which has the largest confidence score,
+Figure 1: Comparison of our method with undefended model,                i.e., ŷ = argmaxi Fθ (x).
+DP-SGD [1] (ε = 4), MemGuard [21] and adversarial regular-                  The goal of supervised machine learning is to learn the
+ization [32] with respect to classification accuracy and MIA             relationship between training data and labels and generalize
+accuracy on Purchase100 dataset. Our SELENA outperforms                  this ability to unseen data. The model learns this relationship
+adversarial regularization in both classification and MIA ac-            by minimizing the predicted loss across the training set Dtr :
+curacy. Our SELENA significantly reduces MIA accuracy
+compared to undefended model and MemGuard while incur-                                                 1
+ring little classification accuracy drop. Our SELENA achieves
+                                                                                               min
+                                                                                                θ
+                                                                                                             ∑ l(Fθ , z)
+                                                                                                     |Dtr | z∈Dtr
+much higher classification accuracy compared to DP-SGD
+while only incurs little additional practical membership risks.          Here |Dtr | is the size of the training set and l(Fθ , z) is the loss
+                                                                         function. When clear from the context, we use F, instead of
+                                                                         Fθ , to denote the target model.
+compared to adversarial regularization [32]. Unlike DP-SGD
+that offers a provable privacy guarantee, our approach only              2.2    Threat Model
+provides an empirical membership inference defense (similar
+to MemGuard and adversarial regularization). However, our                Black-box attack: In this paper, we follow previous de-
+evaluation shows that SELENA achieves a much better utility              fenses [21,32] and assume the attacker has black-box access to
+than DP-SGD (See Figure 1).                                              the target model, i.e., the attacker can only make queries to the
+                                                                         model provider and obtain corresponding prediction vectors
+   In summary, we propose a membership inference defense
+                                                                         or predicted labels, instead of having access to target model’s
+to achieve high classification accuracy and highly mitigate
+                                                                         parameters. Therefore, the adversary can perform standard
+practical MIAs. Our key contributions are as follows:
+                                                                         black-box attacks, in particular the direct single-query attacks,
+   • We propose Split-AI as the first component of our frame-            which directly query the target sample one time and is the
+      work that enforces the model to have a similar behavior            typical benchmarking technique, and the label-only attacks,
+      on members and non-members while maintaining a good                which make multiple queries for a single target sample and
+      classification accuracy using sub-models trained on over-          exploit predicted label information. We also introduce a third
+      lapping subsets of data and an adaptive inference strategy.        type of black-box attack which is an adaptive attack tailored
+     We further prove that the direct single-query attack can            to our system. See Section 3 for a detailed explanation of di-
+      not achieve higher attack accuracy than a random guess             rect single-query attacks and label-only attacks and Section 5
+      against this component.                                            for the adaptive attacks.
+   • We introduce Self-Distillation of the training set as the              Partial knowledge of membership for members: Like
+      second component of our framework to overcome the                  previous defenses [32, 46], we assume the adversary knows
+      limitations of the Split-AI while largely preserving its           a small ratio of samples from the training set, i.e., it knows
+      defense abilities without relying on an additional public          some members. The goal of the adversary is to identify any
+      dataset.                                                           other member sample.
+   • We systematically evaluate our framework on three
+      benchmark datasets including Purchase100, Texas100,
+      and CIFAR100 against a suite of MIAs including direct              2.3    Design Goals
+      single-query attacks, label-only (indirect multi-query)            In this paper, we aim to overcome the limitations of existing
+      attacks and adaptive attacks to show that our framework            membership inference defenses [21, 32, 42], which estimate
+      outperforms prior defenses.                                        the membership risk through practical MIAs: none of these
+
+
+                                                                     3
+defenses are able to provide sufficient MIA protection and                  vector. Since ML models typically have only one output for
+high utility simultaneously in the absence of public datasets.              each queried sample, just a single query is sufficient.
+   Low MIA accuracy: Our goal is to design practical de-                        NN-based attack [32, 43]: The attacker can use the predic-
+fenses against MIAs. We will evaluate our defense in a sys-                 tion vectors from the target model along with the one-hot en-
+tematic and rigorous manner to ensure that it achieves low                  coded ground truth labels as inputs and build a NN model [32]
+MIA accuracy (i.e., high membership privacy) across a broad                 INN for the membership inference task.
+class of attacks, instead of only one specific family of attacks.              Correctness-based attack [55]: Generalization gap (i.e.,
+   High classification accuracy: We aim to protect member-                  the difference between training accuracy and test accuracy) is
+ship privacy without significantly decreasing the classification            a simple baseline for MIA as samples with correct prediction
+accuracy (model utility).                                                   are more likely to be training members.
+   No additional public data required for defense: Some
+prior works [36, 42] have proposed to preserve membership                               Icorr (F(x), y) = 1{argmax F(x)i = y}
+                                                                                                               i
+privacy by knowledge distillation using publicly available
+datasets. However, this is a limiting assumption since public                  Confidence-based attack [46,47,54]: Prediction confidence
+datasets may not be available in many real-world ML training                corresponding to training samples F(x)y is typically higher
+scenarios such as healthcare data. In this paper, we consider               than prediction confidence for testing samples. Therefore,
+a more realistic scenario, where the model provider does not                confidence-based attack will only regard the queried sample
+have access to external public dataset.                                     as a member when the prediction confidence is larger than
+                                                                            either a class-dependent threshold τy or a class-independent
+                                                                            threshold τ.
+3     Existing Attacks and Defenses
+                                                                                          Iconf (F(x), y) = 1{F(x)y ≥ τ(y) }
+Next, we overview prior MI attacks and MI defenses.
+                                                                               Entropy-based attack [43, 46]: The prediction entropy of a
+                                                                            training sample is typically lower than the prediction entropy
+3.1    Membership Inference Attacks (MIAs)                                  of a testing sample. Therefore, entropy-based attack will only
+                                                                            regard the queried sample as a member when the prediction
+MIAs can utilize the prediction vector as a feature using
+                                                                            entropy is lower than a class-dependent threshold τy or a class-
+a neural-network-based model, called NN-based attacks, or
+                                                                            independent threshold τ.
+can compute a range of custom metrics (such as correctness,
+confidence, entropy) over the prediction vector to infer mem-
+bership, called metric-based attacks. These attacks can be                        Ientr (F(x), y) = 1{− ∑ F(x)i log(F(x)i ) ≤ τ(y) }
+mounted either by knowing a subset of the training set [32]                                              i
+or by knowing a dataset from the same distribution of the
+training set and constructing shadow models [43].                              Modified entropy-based attack [46]: Song et al. [46] pro-
+   Let us denote Dtr as the training set for the target model, i.e.,        posed the modified prediction entropy metric which combines
+members and Dte as the test set, i.e., non-members. Dtr    A and            the information in the entropy metric and ground truth labels.:
+  A
+Dte are, respectively, the sets of members and non-members
+                                                                                     Mentr(F(x), y) = −(1 − F(x)y ) log(F(x)y )
+that the attacker knows. I(x, y, F(x)) is the binary member-
+ship inference classifier in the range of {0, 1} which codes                                         − ∑ F(x)i log(1 − F(x)i )
+members as 1, and non-members as 0. The literature typically                                           i6=y
+measures MIA efficacy as the attack accuracy:
+                                                                            Training samples typically have lower values of modified en-
+∑(x,y)∈Dtr \DtrA I(x, y, F(x)) + ∑(x,y)∈Dte \DteA (1 − I(x, y, F(x)))       tropy metric than testing samples and either a class-dependent
+                                                                            threshold τy or a class-independent threshold τ attack is ap-
+                             A | + |D \DA |
+                      |Dtr \Dtr      te te                                  plied to infer membership:
+   In most previous attacks [32, 43, 46, 55], the number of                          IMentr (F(x), y) = 1{Mentr(F(x), y) ≤ τ(y) }
+members and non-members used to train and evaluate the
+attack model are the same. With this approach, the prior prob-                 Indirect multi-query attacks (label-only attacks): Long
+ability of a sample being either a member or a non-member                   et al. [29] stated that indirect attacks can make queries that
+is 50% (corresponding to a random guess).                                   are related to target sample x to extract additional member-
+   Next, we summarize black-box MIAs in the following two                   ship information as a training sample influences the model
+categories: direct attacks and indirect attacks.                            prediction both on itself and other samples in its neighbor-
+   Direct single-query attacks: Most existing MIAs directly                 hood. These indirect attacks usually make multiple queries
+query the target sample and utilize the resulting prediction                for a single target sample [8,28,29]. For example, multi-query
+
+
+                                                                        4
+label-only attacks leverage the predicted label of the queried        compared with early stopping as a baseline.
+data as features, and are thus immune to defenses that only              MemGuard [21]: Jia et al. [21] obfuscate the prediction
+obfuscate prediction confidences, e.g., MemGuard [21]. The            vector with a well-designed noise vector using the perspective
+key idea in label-only attacks is that the model should be more       of adversarial examples to confuse the membership inference
+likely to correctly classify the samples around the training          classifier. Since MemGuard doesn’t change prediction re-
+data than the samples around test data, i.e., members are more        sults, and only obfuscates confidence information, it maintains
+likely to exhibit high robustness than non-members [8, 28].           the original classification accuracy of the undefended model.
+Simply obfuscating a model’s confidence scores can not hide           Song et al. [46] shows that MemGuard [21] lacks consider-
+label information to defend against such label-only attacks.          ation of strategic adversaries; though resistant to NN-based
+   Boundary estimation attacks [8, 28]: As the target model           attack, MemGuard underestimates the threat of metric-based
+is more likely to correctly classify the samples around train-        attacks.
+ing samples than those around test samples, the distance to              DP-based defenses: Differential privacy [9] is a formal
+classification boundary for training sample should be larger          framework that provides a rigorous privacy guarantee. In
+than that for the test samples. An attacker can either lever-         machine learning, DP-based defenses add noise to the training
+age techniques for finding adversarial examples under the             process of a classifier such as DP-SGD [1]. However, it is
+black-box assumption [2, 7] or add noise to find the adversar-        challenging to perform machine learning with differential
+ial examples that change the predicted label with minimum             privacy while achieving acceptable utility loss and privacy
+perturbation. Such attacks should not achieve higher attack           guarantees [19, 39] (See Section 7.4 and Section 8).
+accuracy than the white-box adversarial examples attack such
+as Carlini-Wagner attack [5], which has full access to the
+                                                                      4     Our Defense Architecture
+model parameters and can find the adversarial example with
+the least distance for each target sample.                            In this section, we first present an overview of our defense
+   Data augmentation attacks [8]: In computer vision tasks,           framework and then describe the two key framework compo-
+data augmentation techniques based on translation, rotation,          nents: Split-AI and Self-Distillation.
+and flipping help improve test accuracy. However, such data
+augmentation techniques pose a privacy threat: the target
+model is more likely to correctly classify the augmented data         4.1    Overview
+of training samples. An attacker can query the augmented              MIAs aim to distinguish members and non-members of the
+data of the target record and use the percentage of correct           private training data of a model. These attacks use the fact
+predictions to identify membership of the target record.              that the trained model has a different behavior on member
+                                                                      and non-member data. This difference in behavior can ap-
+3.2    Existing Defenses                                              pear in different forms, for example, the accuracy of model
+                                                                      might be different on members and non-members [41], or the
+Multiple defenses have been proposed to mitigate MIAs. We             confidence might be higher on member inputs [46, 47, 54].
+summarize them below. Section 8 gives a more comprehen-               Similarly, the model might be more likely to correctly clas-
+sive summary of prior defenses.                                       sify the samples around the member examples compared to
+   Adversarial Regularization [32]: Nasr et al. [32] include          those around non-member examples [8, 28]. MIAs leverage
+the estimation of membership threat in the training process           these differences to obtain an attack advantage that is better
+of the ML model. They optimize a min-max game to train a              than a random guess even in the black-box setting. Current
+privacy-preserving target classifier, which aims to reduce the        defenses typically consider adding specific constraints during
+prediction loss while also minimizing the MIA accuracy.               the optimization process, either in the training phase [32] or
+   Early Stopping [6, 46]: During the training process, the           in the inference phase [21], to reduce the mismatch of model
+model may learn too much information in the training samples          behavior on members and non-members. However, optimiza-
+thus the difference between its behavior on members and non-          tion under multiple constraints for machine learning, which
+members becomes larger and larger, and the model becomes              is usually non-convex, is a computationally hard task. We
+more vulnerable to MIAs. Therefore, early stopping, which is          instead propose a framework to defend against MIAs by train-
+a general technique to prevent model overfitting by stopping          ing multiple sub-models using subsets from whole training
+model training before the whole training process ends, can            set and introducing a specific adaptive inference technique
+mitigate MIA accuracy with a sacrifice of model utility. Song         that exploits the following intuition: if a training sample is
+et al. [46] find that adversarial regularization is not better        not used to train a sub-model, that sub-model will have simi-
+than early stopping [6] when evaluated by a suite of attacks          lar behavior on that training sample and non-members. Sec-
+including both NN-based attacks and metric-based attacks.             tion 6.2 shows the advantage of our defense in improving the
+They recommend that any defense that trades off a reduction           trade-off between membership privacy and utility, which is
+in MIA accuracy at the cost of a reduction in utility should be       based on this intuition, over existing membership inference
+
+
+                                                                  5
+                                           Training data
+                                                                   Not accessible by adversary          Accessible by
+                                                                                                        adversary
+              Generate Idnon(x) (L numbers) for each x as constraints and record
+                                                                              Self-Distillation
+                                  𝐷"             𝐹"                                ( 𝐹$%% )
+                                                                                Training                 𝐹$ %% which
+                                                               Adaptive         data with                mimics the
+                Subset            𝐷'             𝐹'                                                                         Queries
+                                                               Inference       soft labels               prediction
+              generation          …              …                              from 𝐹$%                  from 𝐹$%
+                                   𝐷(             𝐹(         Split-AI (𝐹$ %)
+
+                     Data feeding                 Training                     Prediction
+
+                Figure 2: Our end-to-end defense framework with the Split-AI and Self-Distillation components.
+
+
+defenses (MemGuard [21] in Section 6.2.2 and adversarial                 and protected model from Self-Distillation as FθII .3 Next, we
+regularization [32] in Section 6.2.3).                                   detail Split-AI and Self-Distillation.
+   Based on this intuition, we propose a framework, SELENA,
+composed of two components to defend against MIAs. The                   4.2     Our Split-AI Ensemble Architecture
+first component, which we call Split-AI, trains an ensemble of
+K sub-models with overlapping subsets of the training dataset.           Here we describe Split-AI, the first component of our system.
+The constraint for each subset is as follows: for a given train-
+ing sample, there are L sub-models which are not trained with            Split-AI’s training: Following the intuition in Section 4.1:
+that training sample, and therefore, they will behave similarly          we train K sub-models and ensure that each training sample is
+on that training sample and the non-member samples. Split-               not used to train L sub-models such that these L sub-models
+AI applies adaptive inference for members and non-members:               will have similar behavior on this training sample and other
+For a member sample, Split-AI computes L predictions of the              non-members. We accomplish this via a specific data parti-
+L sub-models which are not trained with the member sam-                  tioning strategy:
+ple, and outputs the average of the L predictions as the final               For each data point x in the training set, we randomly
+prediction. For a non-member sample, the adaptive inference              generate L non-model indices from {1, 2, ..., K} to denote
+randomly samples L sub-models from the K total sub-models,               the L non-models that are not trained with the data point
+subject to a specific distribution, and returns the average of the       and record the identification numbers of these L non-model
+L predictions on the non-member as the final prediction. We              indices (denoted as Id non (x)4 ). We then generate the dataset
+detail our algorithm and explain why it preserves membership             partition based on these non-model indices. For each subset
+privacy in Section 4.2.                                                  Di , we will only use those training samples which do not
+                                                                         include i in their non-model indices.
+   The second component, which we call Self-Distillation,
+                                                                             Figure 3(a) illustrates this partition strategy for three
+addresses the two weaknesses of Split-AI: its potential pri-
+                                                                         training samples (A, B, C) under the setting of K = 5, L =
+vacy risks due to multi-query/adaptive attacks and its high
+                                                                         2. We randomly generate non-member sub-model indices:
+inference-time computation overhead. Specifically, the Self-
+                                                                         Id non (A) = (4, 5), Id non (B) = (2, 3), Id non (C) = (1, 2). There-
+Distillation component transfers the knowledge of the model
+                                                                         fore, A is used to train sub-model 1, 2, 3. B is used to train
+obtained by Split-AI into a new model by using the soft labels
+                                                                         sub-model 1, 4, 5. C is used to train sub-model 3, 4, 5.
+of the training set from Split-AI. We call this Self-Distillation
+                                                                             This specific data partition strategy ensures that for each
+because it does not require any public dataset for distilla-
+                                                                         data point, we have L sub-models which are not trained with
+tion. As we will demonstrate, this protected model from Self-
+                                                                         it. This facilitates our key intuition in Split-AI: we use models
+Distillation has similar classification performances as Split-AI
+                                                                         that are not trained with a data point to estimate its soft label
+with significantly lower computation overhead, and can pro-
+                                                                         while protecting the membership information. K and L are
+tect against advanced multi-query and adaptive MIA attacks.
+                                                                         parameters of our framework. The approximate size of each
+  As we study the black-box MIAs, only the final prediction                 3 PATE [36, 37] also trains multiple sub-models to provide privacy but
+vectors or predicted labels of the protected model from Self-            with a public dataset. We detailed the difference between our SELENA and
+Distillation are available to the attacker. Figure 2 gives an            PATE in Section 7.2.
+overview of our defense, where we denote Split-AI as FθI                    4 Id
+                                                                                 non (x) records L sub-model indices which are not trained with x.
+
+
+
+                                                                     6
+                                                                        Algorithm 1 Split-AI Model FθI
+                                                             C            Initialize:
+         A B                             A DB
+                        A                 C1    A B                       K: total number of sub-models F1 , F2 , ..., FK
+                                                2 D
+               1
+                        2                                                 L: for each training sample, the number of sub-models
+                                                 C
+        B                             A DB                                which are not trained with it.
+      C5                 A             C5        A DB                     (Xtrain ,Ytrain ): training data and labels
+                   4     3                       3
+                       B C                A D4 B C                        Training Phase:
+                                                      B                   Randomly generate the L non-model indices for each train-
+            C                         A    C
+                                                                          ing sample Id non (x).
+           A       B    C                 A    B   C    D                 for i = 1 to K do
+                                                                             Construct subset (Xtrain     i      i
+                                                                                                             ,Ytrain ) for model Fi based
+       (a) Split-AI’s training          (b) Split-AI’s inference             on the recorded Id non s for models: {(x, y): (x, y) ∈
+                                                                             (Xtrain ,Ytrain ), i not in Id non (x)}
+Figure 3: Illustration of Split-AI’s data partition for training             for number of the training epochs do
+and adaptive inference in K = 5, L = 2 for member samples                       Update Fi by descending its stochastic gradients over
+                                                                                        i
+                                                                                l(Fi (Xtrain      i
+                                                                                              ),Ytrain ).
+A, B,C and non-member sample D (red color for members and
+blue color for non-members). Id non (A) = (4, 5), Id non (B) =               end for
+(2, 3), Id non (C) = (1, 2).                                              end for
+                                                                          Inference Phase: FθI (x)
+                                                                          Given x
+subset is ((K − L)/K) × |Dtr |. We then train K sub-models Fi ,           if x in Xtrain then
+one for each subset of the training data Di , which have the
+same architecture and hyper-parameter settings.                                                          1
+                                                                                             FθI (x) =              Fi (x)
+                                                                                                         L i∈Id∑ (x)
+                                                                                                               non
+Split-AI’s inference: We now describe the adaptive infer-
+                                                                          else
+ence based ensemble strategy for members and non-members.
+                                                                             Randomly select x0 in the training set,
+For each queried sample x, the ensemble will check whether
+there is an exact match of x in the training set:                                                        1
+                                                                                             FθI (x) =                Fi (x)
+    • If so, which indicates that x is a member, the defender                                            L i∈Id∑ (x0 )
+                                                                                                               non
+      will average the prediction vectors on x from L models
+      which are not trained with x as the output;
+    • If not, the defender will randomly use non-member in-               end if
+      dices of a member sample x0 and average the prediction
+      vectors on x from L models of Id non (x0 ) as the output.
+   Figure 3(b) illustrates the adaptive inference for three mem-        sification accuracy by leveraging flexible overlapping subsets
+ber samples (A, B, C) and one non-member sample D follow-               and an ensemble of L sub-models.
+ing the setting in Figure 3(a). A is non-member for sub-model
+4, 5; B is non-member for sub-model 2, 3; C is non-member               4.3    Our Self-Distillation Mechanism
+for sub-model 1, 2; and D is non-member for all sub-models.
+Adaptive inference will average on non-member indices in                Limitations of Split-AI. While Split-AI is resilient to di-
+sub-models for A, B, C and randomly select one member sam-              rect single-query MIAs, an adversary can leverage more ad-
+ple’s non-member indices for non-member sample D.                       vanced attacks. For example, instead of direct query, attacker
+   Algorithm 1 presents the entire procedure for Split-AI.              may do an indirect query [29] for the target sample (see Sec-
+We formally prove that Split-AI strategy is resilient to direct         tion 3.1 for definitions) or may do multiple queries for one
+single-query MIAs (discussed in Section 3.1) and can reduce             target sample to identify membership information, as sug-
+the accuracy of such attacks to a random guess by Theorem 2             gested in recent work [8]. Split-AI suffers from severe privacy
+in Appendix A.1, which provides the theoretical foundation              risks under the setting of such aggressive attacks that exploit
+of our defense capability. The intuitive explanation for this           the matching process for training samples: (1) An adaptive
+proof is that for each data point, the distribution of output of        attacker can make a single indirect query by adding a small
+this algorithm on this given point x is independent of the pres-        noise to the target sample. Such adaptive attacks can fool the
+ence of x in the training set. This is because, we will not use         matching process used in the inference strategy that checks if
+models that are trained with x to answer queries, even if x is in       the input is a training member or non-member. Split-AI will
+the training set. Our evaluation on Split-AI in Appendix B.1            recognize noisy training samples as non-members and may
+is consistent with Theorem 2: Split-AI maintains a good clas-           end up using sub-models trained with the target sample, thus
+
+
+                                                                    7
+leaking membership information. (2) Attacker can perform                  attacker only has black-box access to the protected model
+replay attacks by making multiple queries for the same target             from Self-Distillation (and no access to defender’s Split-AI):
+sample: Split-AI will only have one possible prediction vector            indirect query attacks are thus limited in obtaining additional
+for members, while approximately CKL possible prediction vec-             membership information (See Appendix B.3 for more details).
+tors for non-members. Furthermore, Split-AI incurs a compu-                  Self-Distillation also solves the computational overhead of
+tational overhead during inference: For each queried sample,              the Split-AI in inference: the defender now does not need to
+Split-AI first needs to identify whether it is in the training set,       check whether the queried sample is a training sample and it
+thus incurring overhead for this matching process. Second,                only needs to make inference on a single Self-Distilled model.
+Split-AI needs to perform inference on L models for each                     In Section 6, we will evaluate the effectiveness of our whole
+queried sample, while conventional approaches only perform                framework via rigorous experimental analysis including direct
+inference on a single model.                                              single-query attacks, label-only attacks and adaptive attacks.
+
+Self-Distillation. To overcome the above limitations, we                  5   Membership Inference Attacks Evaluated
+need a more sophisticated defense mechanism and we cor-
+respondingly introduce the second component of our frame-                 To (empirically) demonstrate the privacy of our system, we
+work. We leverage distillation, which is proposed by Hinton               evaluate it against three main classes of MIA attacks. First,
+et al. [17] to reduce the size of NN architectures or ensem-              we evaluate our attack against the single-query and label-
+ble of NN architectures. To be more specific, here we use a               only MIA attacks introduced in earlier. Specifically, evaluate
+method which we call Self-Distillation: we first apply Split-             against the direct single-query attacks in Section 3.1, and for
+AI to get the prediction vectors for the training samples. We             label-only attacks, we use the boundary attack for all three
+then use the same training set along with the prediction vec-             datasets and the data augmentation attack for CIFAR100. We
+tors (obtained from Split-AI) as soft labels to train a new               describe these attacks in a detailed manner in Appendix C.
+model using conventional training. The new protected model                   Additionally, we evaluate our system against adaptive mem-
+benefits from distillation to to maintain a good classification           bership inference attacks, as introduced in the following. Song
+accuracy. For queried samples, the defender now just need                 and Mittal [46] emphasizes the importance of placing the at-
+to do the inference on the new protected model FθII distilled             tacker in the last step of the arms race between attacks and
+from the Split-AI. For defense capability, we prove that this             defenses: the defender should consider adaptive attackers with
+new model largely preserve Split-AI’s defense ability against             knowledge of the defense to rigorously evaluate the perfor-
+direct single-query attack by Theorem 5 and Corollary 6 un-               mance of the defenses. Therefore, here we consider attacks
+der mild stability assumptions (Definition 2) in Appendix A.2.            that are tailored to our defense. As our defense leverages soft
+Note that our theoretical analysis of SELENA is only valid for            labels from the Split-AI ensemble to train a new model FθII
+single-query direct attacks. In fact, there exist some datasets           in Self-Distillation, we need to analyze whether and how an
+that SELENA cannot obtain provable privacy for under multi-               attacker can also leverage the information about soft labels.
+query attacks. This includes settings with similar data points               We first note that an attacker is unable to directly interact
+that have different labels (see Appendix A.3).                            with our Split-AI to directly estimate soft labels, since the
+   Self-Distillation overcomes the privacy limitations of                 prediction API executes queries on the model produced by
+Split-AI and mitigates advanced MIAs. The defender con-                   the Self-Distillation component. Second, we expect that when
+trols the Self-Distillation component and ensures that Self-              the model provider finishes training the protected model FθII
+Distillation only queries each exact training sample once.                with soft labels obtained from Split-AI, it can safely delete the
+The attacker only has black-box access to the protected out-              sub-models and soft labels of the training set to avoid inad-
+put model of Self-Distillation, but cannot access the Split-AI            vertently leaking information about the soft labels. However,
+model. Hence, the attacker cannot exploit the soft labels com-            an attacker can still aim to indirectly estimate soft labels.
+putation of Split-AI as discussed before. Hence, the final                   As we assume that the attacker knows partial membership
+protected model from Self-Distillation effectively mitigates              of the exact training set in evaluating membership privacy
+the replay and multi-query indirect attacks:                              risks (specifically, half of the whole training set) and attacker
+   1. For replay attack: each sample is only queried once dur-            cannot have access to the defender’s non-member model in-
+ing the Self-Distillation process, while replay attack requires           dices Id non (x) for training set, the attacker will generate new
+at least two queries of each sample to obtain advantage over              non-member model indices Id non (x)0 for these known mem-
+random guess. In addition, the final protected model has a de-            ber samples to train a new shadow Split-AI ensemble and
+terministic behavior with only one possible prediction vector             use the shadow Split-AI to estimate soft labels of the target
+for each queried sample.                                                  samples. The attacker can then use such soft labels as an
+   2. For single-query indirect attacks: each exact sample is             additional feature to learn the difference in target model’s
+queried during the Self-Distillation process and noisy samples            behavior on members and non-members, and launch MIAs on
+around the training sample are not queried. In addition, the              FθII . The shadow Split-AI discussed in our paper is stronger
+
+
+                                                                      8
+than original shadow models [43] since it is trained with exact                       Datasets. Purchase100, Texas100 and CIFAR100. We fol-
+knowledge of the partial training dataset.                                         low Nasr et al. [32] to determine the partition between training
+   We design four adaptive direct single-query attacks5 in-                        data and test data and to determine the subset of the train-
+cluding two NN-based attacks and two metric-based attacks                          ing and test data that constitutes attacker’s prior knowledge.
+to leverage the information estimated soft labels. To clarify,                     Specifically, the attacker’s knowledge corresponds to half of
+FθII denotes the protected target model which answers the                          the training and test data, and the MIA success is evaluated
+attacker’s queries and Fθ0I denotes attacker’s shadow Split-AI.                    over the remaining half.
+   MIAs based on NN and soft labels: The first NN-based                               Target Models. For CIFAR100, we use ResNet-18 [15],
+attack concatenates the soft labels obtained from Fθ0I , the pre-                  which is a benchmark machine learning model widely used
+dicted confidence from FθII and the one-hot encoded class                          in computer vision tasks. For Purchase100 and Texas100, we
+labels as features to train a neural network attack model (de-                     follow previous work [32] to use a 4-layer fully connected
+noted as INN1 ). The second attack utilizes the difference be-                     neural network with layer sizes [1024, 512, 256, 100].
+tween the estimated soft labels from Fθ0I and outputs from                            In our defense, we set K = 25 and L = 10 for all three
+FθII , and uses this difference as an input to the neural network                  datasets. To show that our defense is effective across multiple
+architecture used by Nasr et al. [32] (denoted as INN2 ).                          model architectures and settings of K and L, we vary activa-
+   MIAs based on distance between soft labels and pre-                             tion functions, width, depth of target models, as well as differ-
+dicted confidence: Similar to previous metric-based at-                            ent choices of K and L and present the results in Appendix E.
+tacks [46], an attacker may try to distinguish between mem-                        We will release code to reproduce all our experiments.
+bers and non-members by leveraging the distance between
+estimated soft labels from Fθ0I , and the prediction confidence
+vectors from FθII . We have:                                                       6.2     Results
+
+    Idist (FθII (x), Fθ0I (x), y) = 1{Dist(FθII (x), Fθ0I (x)) ≤ τ(y) }            Table 2 summarizes the classification accuracy and best at-
+                                                                                   tack accuracy for each attack type, including comparison with
+ or, Idist (FθII (x), Fθ0I (x), y) = 1{Dist(FθII (x), Fθ0I (x)) ≥ τ(y) }           both undefended models (in Section 6.2.1) and previous de-
+                                                                                   fenses (MemGuard in Section 6.2.2 and adversarial regular-
+where we apply both class-dependent threshold τy and class-                        ization in Section 6.2.3). In addition, we also compare our
+independent threshold τ and we will report the highest MIA                         SELENA with early stopping in Section 6.2.4.
+accuracy. In this work we consider L2 distance IL2 -dist and
+cross-entropy loss ICE-dist (since the cross-entropy loss func-
+tion is used for training our defense models).                                     6.2.1   Comparison with Undefended Model
+
+                                                                                   We first compare our SELENA with undefended model on
+6     Evaluations                                                                  both membership privacy threats and classification accuracy.
+                                                                                      SELENA significantly reduces membership inference
+In this section, we first briefly introduce the datasets and                       risks. From Table 2, we can see that our defense leads to a
+model architectures used to train the classification models in                     significant reduction in privacy risks. Across three types of
+Section 6.1. More details can be found in Appendix D.                              attacks, the MIA accuracy against our defense is no higher
+   Next we systematically evaluate our end-to-end defense                          than 54.3% on Purchase100, 55.1% on Texas100 and 58.3%
+framework including its efficacy against (1) direct single-                        on CIFAR100. On the other hand, MIA accuracy against
+query attacks, (2) indirect label-only attacks, and (3) adap-                      undefended models (in the absence of our defense) is much
+tive attacks and make a comparison with undefended model,                          higher: such MIA advantage over a random guess is a factor
+MemGuard [21], adversarial regularization [32] and early                           of 3.0 ∼ 4.0 higher than our defense.
+stopping [46] by considering both the utility and membership                          SELENA achieves its privacy benefits at the cost of a
+privacy risks in Section 6.2.                                                      small drop in utility. Compared with undefended models,
+                                                                                   our defense only has a small utility loss (while providing sub-
+                                                                                   stantial privacy benefits). Compared to undefended models,
+6.1      Experimental Setup                                                        the classification(test) accuracy of our defense incurs at most
+We use three benchmark datasets and target models which are                        3.9% accuracy drop (on Purchase100), and even no accuracy
+widely used in prior works on MI attacks and defenses.                             drop on Texas100. We also discuss a more flexible trade-off
+                                                                                   between utility and membership privacy by combining the
+   5 Our Table 2 shows that label-only attacks is weaker than direct single-
+                                                                                   outputs from Split-AI and ground truth labels as the soft labels
+query attacks on undefended model. We have also designed adaptive multi-           in Self-Distillation in Appendix F.
+query label-only attacks against SELENA and evaluated on Purchase100
+dataset, which is better than original label-only attacks, but weaker than            We also note that even though our approach has a small loss
+adaptive direct single-query attacks.                                              in utility, it achieves a better utility-privacy trade-off compared
+
+
+                                                                               9
+Table 2: Comparison of membership privacy and accuracy on training/test set of undefended model, previous defenses and
+SELENA on three different datasets. AdvReg refers to adversarial regularization. The last column is the highest attack accuracy
+for each row, i.e. for a specific defense on one dataset, the highest attack accuracy that MIAs can achieve. The last column
+gives an overview of comparison: the lower the best attack accuracy, lower the membership inference threat. For each dataset,
+the defense which has the lowest corresponding attack accuracy is bold in the column of best direct single-query attack, best
+label-only and best attack.
+
+                                                                     best direct         best
+                                            acc on      acc on                                      best adaptive
+            dataset         defense                                 single-query      label-only                     best attack
+                                         training set   test set                                       attack
+                                                                       attack           attack
+                           None            99.98%       83.2%            67.3%         65.8%            N/A            67.3%
+                         MemGuard          99.98%       83.2%            58.7%         65.8%            N/A            65.8%
+         Purchase100
+                          AdvReg            91.9%       78.5%            57.3%         57.4%            N/A            57.4%
+                         SELENA             82.7%       79.3%            53.3%         53.2%           54.3%           54.3%
+                           None             79.3%       52.3%            66.0%         64.7%            N/A            66.0%
+                         MemGuard           79.3%       52.3%            63.0%         64.7%            N/A            64.7%
+          Texas100
+                          AdvReg            55.8%       45.6%            60.5%         56.6%            N/A            60.5%
+                         SELENA             58.8%       52.6%            54.8%         55.1%           54.9%           55.1%
+                           None            99.98%       77.0%            74.8%         69.9%            N/A            74.8%
+                         MemGuard          99.98%       77.0%            68.7%         69.9%            N/A            69.9%
+          CIFAR100        AdvReg            86.9%       71.5%            58.6%         59.0%            N/A            59.0%
+                         SELENA             78.1%       74.6%            55.1%         54.0%           58.3%           58.3%
+
+
+to prior defenses like MemGuard, adversarial regularization              much harder to tune and can also take more training time (by
+and early stopping, which we discuss next.                               a factor up to 7.8) compared to our defense when multiple
+                                                                         GPUs are used in parallel (see Section 7.1).
+6.2.2   Comparison with MemGuard
+                                                                         6.2.4   Comparison with early stopping
+While the test accuracy of our defense is a little lower
+than MemGuard (MemGuard has the same test accu-                          We further compare our defense with early stopping, which
+racy as the undefended model), the MIA accuracy against                  can also help in minimizing the difference in model behavior
+MemGuard is much higher than our defense. Compared                       on members and non-members [46]. Specifically, we will
+to a random guess, which achieves 50% attack accuracy, the               compare the model performance of an undefended model in
+best attacks on MemGuard can achieve 14.7% ∼ 19.9% ad-                   each epoch during the training process and our final protected
+vantage over a random guess, which is a factor of 2.4 ∼ 3.7              model FθII . For early stopping, we only consider direct single-
+higher than our defense. In general, MemGuard does not have              query attack (due to their strong performance on undefended
+any defense against MIAs that do not rely on confidence infor-           models). Figure 4 shows a detailed comparison between our
+mation: attacker can use label-only attacks as adaptive attacks          defense FθII and early stopping. The dashed lines are the
+since MemGuard only obfuscates confidence.                               classification accuracy on test set and the best MIA accuracy
+                                                                         of our defense, which is already reported in Table 2. The solid
+6.2.3   Comparison with Adversarial Regularization                       lines correspond to classification accuracy on test set and
+                                                                         MIA accuracy using the undefended model as a function of
+Our defense achieves higher classification accuracy and                  the training epochs. As we can see from Figure 4, our defense
+lower MIA accuracy compared with adversarial regular-                    significantly outperforms early stopping.
+ization. The classification accuracy of our defense is higher               Comparison at similar attack accuracy. The undefended
+than adversarial regularization across all three datasets, and as        model will only have same level of MIA accuracy as the
+high as 7.0% for the Texas100 dataset. For MIAs, our defenses            dashed line of our defense at the very beginning of the training
+achieves significantly lower attack accuracy than adversarial            process. However the test accuracy of the undefended model
+regularization. MIA attacks against adversarial regularization           at that point is far lower than that of our defense. For example,
+is higher than our defense across all three datasets, and its ad-        approximately, for Texas100, when MIA accuracy against the
+vantage over random guess is at most a factor of 2.1 than our            conventional trained model is 55.1%, the test accuracy of the
+defense (on Texas100). Besides, adversarial regularization is            undefended model is 13.4% lower than that of our defense.
+
+
+                                                                    10
+                                                  0.8
+      0.8 0.793                                                                                         0.8 0.746
+
+      0.6                                         0.6                                     0.551         0.6                                       0.583
+                                     0.543          0.526
+      0.4         ER test accuracy                0.4           ER test accuracy                        0.4              ER test accuracy
+                  ER MIA accuracy                               ER MIA accuracy                                          ER MIA accuracy
+      0.2         SELENA test accuracy            0.2           SELENA test accuracy                    0.2              SELENA test accuracy
+                  SELENA MIA accuracy                           SELENA MIA accuracy                                      SELENA MIA accuracy
+      0.0     5    10   15      20   25      30   0.0       4      8      12         16           20    0.0         40       80           120   160   200
+                        Epoch                                          Epoch                                                      Epoch
+                  (a) Purchase100                                 (b) Texas100                                            (c) CIFAR100
+
+
+Figure 4: Detailed comparison of SELENA with early stopping. From left to right are results for Purchase100, Texas100 and
+CIFAR100. The solid curves are the test accuracy and MIA accuracy with corresponding training epochs. ER denotes early
+stopping. The dashed lines are the test accuracy and MIA accuracy of SELENA, which is shown in Table 2. Our defense achieves
+a better privacy-utility trade-off than all epochs in the conventional training.
+
+
+For other two dataset, when the MIA accuracy against the                       attack and label-only attacks. However, even considering the
+undefended model achieves similar attack accuracy as our                       strong adaptive attacks, SELENA still achieves lower attack
+defense, the test accuracy is 8.0% lower on Purchase100 and                    accuracy in comparison to previous defenses, which validates
+11.0% lower on CIFAR100 compared to our defense.                               the defense effectiveness of our SELENA. In addition, Ap-
+   Comparison at similar classification accuracy. When                         pendix G further analyze the membership privacy risks when
+the undefended model achieves the same classification accu-                    the attacker knows different ratio of the training sets.
+racy on the test set as SELENA, the MIA accuracy against the                      In conclusion, using direct single-query attacks, label-only
+undefended model is significantly higher than our defense. For                 attacks, as well as adaptive attacks with estimated soft labels,
+example, when the test accuracy of the conventional model                      we show that our approach outperforms previous defenses
+reaches 74.6% on CIFAR100 (similar to our defense), the at-                    and achieves a better trade-off between utility and practical
+tack accuracy is 63.6%, compared to the best attack accuracy                   membership privacy. We also discuss that Split-AI can de-
+of 58.3% for our defense (which is 5.3% lower). We can see                     fend against direct single-query attack while maintaining a
+similar results on other datasets: when the test accuracy of                   good classification accuracy, and the necessity for the adaptive
+undefended models achieves similar classification accuracy                     ensemble in Split-AI and Self-Distillation in Appendix B.
+as our defense on Purchase100 and Texas100, the attack accu-
+racy is 58.1% on Purchase100 and 66.0% on Texas100, which
+is 3.8% and 10.9% higher than SELENA respectively.                             7     Discussions
+   We also highlight the following two points from Table 2:
+   1. Our SELENA effectively induces the similar behaviors                     In this section, we will discuss the computation overhead of
+including generalization, confidence, robustness for member                    our defense, as well as comparison with PATE [36,37] (which
+and non-member samples and therefore the MIA attack accu-                      uses a disjoint training set partition for sub-models and differ-
+racy is significantly reduced. Let us take the generalization                  ential privacy to protect privacy), model stacking [41] (which
+gap g as an example: in undefended models/MemGuard, g                          uses a disjoint training set partition to train a hierarchical ar-
+is 16.78% on Purchase100, 27.0% on Texas100, 22.98% on                         chitecture, intuited by dropout [48]) and DP-SGD [1], which
+CIFAR100; in adversarial regularization, g is 13.4% on Pur-                    provides a provable privacy guarantee for neural networks.
+chase100, 10.2% on Texas100 and 15.4% on CIFAR100. In
+contrast, in our defense, g is 3.4% on Purchase100, 6.2% on                    7.1         Efficiency
+Texas100 and 3.5% on CIFAR100: Our mechanism reduces
+the total generalization gap by a factor of up to 6.6 compared                 One cost that our framework needs to pay is the use of ad-
+to undefended models/MemGuard, and a factor of up to 4.4                       ditional computing resources in the training process as we
+compared to adversarial regularization.                                        train multiple sub-models for Split-AI. Table 3 and Table 4
+   2. The additional estimation of soft labels provided by                     present the comparison for the training time cost and infer-
+shadow Split-AI (using the entirety of the attacker’s knowl-                   ence time cost of our SELENA with previous defenses. As
+edge) provides additional information to the attacker which                    MemGuard [21] focuses on post-processing techniques for
+enhances the accuracy of our adaptive attacks: attack has                      prediction vectors of undefended models in the inference
+more advantage over random guess than direct single-query                      phase, we omit MemGuard in Table 3 for training time and
+
+
+                                                                       11
+compare our SELENA with MemGuard in Table 4 for infer-                  the privacy threat remains severe. If multiple GPUs are avail-
+ence time. For time comparison, all experiments are tested              able, our approach can easily benefit from parallelization by
+on a single NVIDIA Tesla-P100 GPU. We separately set the                training the K sub-models in parallel. Finally, we can also
+batch size as 512, 128, 256 during training for Purchase100,            tune the system parameters K and L to control the trade-off
+Texas100 and CIFAR100 (note that the batch size might also              between the training time resources, model utility and privacy.
+impact the running time, and here we maintain the batch size
+for each dataset across different defenses the same). For un-
+defended model, adversarial regularization, and our Split-AI,
+                                                                        7.2    Comparison with PATE
+we train 30, 20, and 200 epochs for Purchase100, Texas100,              PATE [36,37] is a framework composed of teacher-student dis-
+and CIFAR100. For Self-Distillation, we train 60, 30, and 200           tillation and leverages public data to achieve a better privacy-
+epochs for Purchase100, Texas100, and CIFAR100 to ensure                utility trade-off for differential privacy. PATE uses a disjoint
+convergence. All running times are tested three times and we            training set partition for sub-models in the teacher compo-
+report the average of test time.                                        nent. To get the private label of the public dataset to train the
+                                                                        student model, PATE applies noisy count among sub-models.
+             Table 3: Comparison of training time.                          There are three major differences between our work and
+                                                                        PATE: (1) PATE requires a public dataset to provide the prov-
+                                       SELENA        SELENA             able end-to-end privacy guarantee, which is not possible in
+   Dataset       None    AdvReg
+                                       sequential     parallel          certain practical scenarios such as healthcare. Our defense
+   Purchase                                                             does not need public datasets and provides a strong empir-
+                  9.5s     55.7s        359.4s        73.5s             ical defense against MIAs. (2) We apply a novel adaptive
+     100
+                                                                        inference strategy to defend against MIAs: for each training
+  Texas100       10.7s    111.6s        343.0s        68.0s             sample, we only use prediction of sub-models in Split-AI
+  CIFAR100       1.78h     23.5h         29.6h         3.0h             that are not trained with it as these sub-models will not leak
+                                                                        membership information for it. PATE does not use adaptive
+                                                                        inference and relies on majority voting over all sub-models.
+   Comparison of training time in Table 3: our defense (SE-
+                                                                        (3) We use overlapping subsets to train sub-models. This al-
+LENA sequential: sequentially train each sub-model on a
+                                                                        lows our approach to obtain high accuracy for each sub-model
+single GPU) costs up to 6.1h more compute time than adver-
+                                                                        with sufficient subset size. PATE faces the limitation of each
+sarial regularization (CIFAR100). However, we can simply
+                                                                        sub-model being trained with much reduced subset size due
+accelerate training Split-AI by training several sub-models
+                                                                        to disjoint subsets.
+parallelly. For example, if we train all K sub-models simulta-
+                                                                            In addition, PATE incurs a 0.7% ∼ 6.7% drop in test accu-
+neously (SELENA parallel), the training time for SELENA is
+                                                                        racy [37], while the test accuracy drop in our defense is no
+73.5s for Purchase100, 68.0s for Texas100 and 3.0h for CI-
+                                                                        more than 3.9%.
+FAR100. In contrast, adversarial regularization cannot benefit
+from parallel training: there is only one model during training.
+                                                                        7.3    Comparison with Model Stacking
+Table 4: Comparison of inference time. Test on 1000 samples:
+500 members and 500 non-members. Batch size is 1.                       Model stacking [41] uses a two-layer architecture: the first
+                                                                        layer contains a NN and a Random Forest, and the combi-
+              Dataset      MemGuard        SELENA                       nation of two outputs from the first layer is forwarded to a
+                                                                        Logistic Regression model. Here we briefly discuss the differ-
+          Purchase100         702.7s          0.7s                      ence between model stacking and our defense.
+              Texas100        668.6s          0.7s                         Model stacking requires a disjoint subset of data for each
+                                                                        model: NN and Random Forest in first layer and logistic re-
+             CIFAR100         768.5s          8.6s                      gression in second layer to help improve membership privacy.
+                                                                        This may cause a decrease in test accuracy of the overall en-
+   Comparison of inference time in Table 4: MemGuard cost               semble. Also, directly combing the two outputs from the first
+three orders of magnitude more per inference compared to SE-            layer as input to the second layer may still leak information
+LENA since it has to solve a complex optimization problem to            even when Logistic Regression is trained on another subset of
+obfuscate prediction vectors for every query while SELENA               data: the membership inference risks of NN or Random For-
+only needs to perform computation on a single model.                    est may be directly forwarded on to the Logistic Regression
+   In conclusion, we argue that the cost of computing re-               module. Appendix H presents the experiments to compare
+sources in the training phase and no additional computation             our defense and model stacking, which supports above two
+in inference phase is acceptable as the improvement in GPU              statements. We do not include model stacking in Section 6 as
+technology are making the computing resources cheap while               it does not achieve the state-of-the-art performance [21, 32].
+
+
+                                                                   12
+7.4      Comparison with DP-SGD                                          state-of-the-art defenses (adversarial regularization [32] and
+                                                                         MemGuard [21]) and find that both of them underestimated
+In this work, we use the canonical implementation of DP-SGD
+                                                                         metric-based attacks. Shejwalkar et al. [42] propose distilla-
+and its associated analysis from the TensorFlow Privacy li-
+                                                                         tion of public data to protect membership privacy. However,
+brary.6 We varied the parameter noise_multiplier in the range
+                                                                         public dataset is not usually available in many practical sce-
+of [1, 3] on Purchase100 and [1, 2] on Texas100 with a step
+                                                                         narios. Another category of defenses use differential privacy
+size 0.2. We set the privacy budget ε = 4 and report the best
+                                                                         mechanisms [9–11], which provides a provable privacy guar-
+classification accuracy for these two datasets.
+                                                                         antee for users. A general framework combining deep learning
+   The test accuracy on Purchase100 is 56.0% and the best
+                                                                         and differential privacy is DP-SGD [1, 30, 52]. However, ma-
+direct single-query MIA accuracy is 52.8%. The test accuracy
+                                                                         chine learning with differential privacy suffers from the chal-
+on Texas100 is 39.1%, and the best direct single-query MIA
+                                                                         lenge of achieving acceptable utility loss and privacy guaran-
+accuracy is 53.8%. Note that though DP-SGD provides a
+                                                                         tee [19, 39]. Several methods have been proposed to improve
+differential privacy guarantee and the best direct single-query
+                                                                         test accuracy under an acceptable ε guarantee, which is still
+MIA accuracy is 0.5% ∼ 1% lower than that against our
+                                                                         an active area of research. Current state-of-the-art approaches
+SELENA, DP-SGD suffers from a significant loss in utility:
+                                                                         still incur significant drop in test accuracy (around 25%) on
+compared to the undefended model DP-SGD incurs 13.2%
+                                                                         benchmark datasets with acceptable ε ≤ 3 [34, 38, 49].
+∼ 27.5% drop in classification accuracy, while our defense
+incurs no more than 3.9% drop in test accuracy.                          Other Attacks Against Machine Learning Privacy.
+                                                                         Fredrikson et al. [12] propose model inversion attacks, which
+                                                                         can infer missing values of an input feature from the classi-
+8     Related Work                                                       fier’s prediction. Ganju et al. [13] study property inference
+                                                                         attacks aiming to infer properties of the target model’s train-
+Membership inference attacks against machine learning.                   ing set. Salem et al. [40] propose the dataset reconstruction
+MIAs are usually studied in a black-box manner [32, 41, 43]:             attack in the online learning setting. Another line of works
+an attacker either leverages the shadow training technique               studied model extraction attacks [16, 23, 50], i.e., stealing
+or utilizes knowledge of partial membership information of               the ML model’s learned parameters through the prediction
+training set. Most MIAs are direct single-query attacks [46,             API. Besides model parameters, other works focus on stealing
+47,54,55]. A more recent line of MIA research has considered             the target model’s hyperparameters [51]. Recently Carlini et
+indirect multi-query attacks which leverage multiple queries             al. [3, 4] studied memorization and data extraction attacks on
+around the target sample to extract additional information [8,           natural language processing models, which show that machine
+20,28,29]. Jayaraman et al. [20] analyze MIA in more realistic           learning models suffer from severe privacy threats.
+assumptions by relaxing proportion of training set size and
+testing set size in the MIA set up to be any positive value
+instead of 1. Hui et al. [18] study MIA in a practical scenario,
+assuming no true labels of target samples are known and                  9   Conclusions
+utilizing differential comparison for MIAs. Another threat
+model for MIAs is that of a white-box setting, i.e., attacker
+                                                                         In this paper we introduce a new practical membership in-
+has full access to the model [26, 33], which can exploit model
+                                                                         ference defense using Split-AI and Self-Distillation. We first
+parameters to infer membership information.
+                                                                         split the training set into K subsets to train K sub-models. We
+Membership inference defenses for machine learning.
+                                                                         ensure each training sample is not used to train L sub-models,
+Membership inference defenses can be divided into two main
+                                                                         and apply an adaptive inference strategy for members and
+categories. One category of defenses are specifically designed
+                                                                         non-members. Split-AI will only use the average of a partic-
+to mitigate such attacks. It has been shown that techniques
+                                                                         ular subset of L sub-models which are not trained with the
+to improve a model’s generalization ability, including regu-
+                                                                         queried samples. Hence Split-AI can defend against direct
+larization [25] and dropout [48], can decrease the MIA suc-
+                                                                         single-query attacks. We apply Self-Distillation from Split-AI
+cess [41, 43] limitedly. Several defenses [27, 32] propose to
+                                                                         to defend against stronger attacks and avoid additional com-
+add a specific constraint during training to mitigate the differ-
+                                                                         puting resources in inference. We perform rigorous MIAs
+ence of model behavior on models and non-models. These op-
+                                                                         including direct single-query attacks, label-only attacks and
+timization problems under multiple constraints in training are
+                                                                         adaptive attacks to show that our defense outperforms previ-
+usually computationally hard to solve. Post-processing tech-
+                                                                         ous defenses to achieve a better trade-off between the utility
+niques on prediction vectors are also applied on membership
+                                                                         and practical membership privacy. Future work includes un-
+inference defenses [21, 53]. Note that these defenses which
+                                                                         derstanding the adaptation of Split-AI in other privacy tasks
+obfuscate prediction vectors can not defend against label-only
+                                                                         such as provable private mechanisms, analyzing the defense
+attacks [8, 28]. Moreover, Song et al. [46] re-evaluate two
+                                                                         performance against white-box MIAs, and extending the our
+    6 https://github.com/tensorflow/privacy.                             defense from classification models to generative models.
+
+
+                                                                    13
+References                                                            [12] Matt Fredrikson, Somesh Jha, and Thomas Ristenpart.
+                                                                           Model inversion attacks that exploit confidence infor-
+ [1] Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan                     mation and basic countermeasures. In Proceedings of
+     McMahan, Ilya Mironov, Kunal Talwar, and Li Zhang.                    the 22nd ACM SIGSAC Conference on Computer and
+     Deep learning with differential privacy. In Proceedings               Communications Security, pages 1322–1333, 2015.
+     of the 2016 ACM SIGSAC Conference on Computer and
+     Communications Security, pages 308–318, 2016.                    [13] Karan Ganju, Qi Wang, Wei Yang, Carl A Gunter, and
+                                                                           Nikita Borisov. Property inference attacks on fully con-
+ [2] Wieland Brendel, Jonas Rauber, and Matthias Bethge.                   nected neural networks using permutation invariant rep-
+     Decision-based adversarial attacks: Reliable attacks                  resentations. In Proceedings of the 2018 ACM SIGSAC
+     against black-box machine learning models. In Interna-                Conference on Computer and Communications Security,
+     tional Conference on Learning Representations, 2018.                  pages 619–633, 2018.
+ [3] Nicholas Carlini, Chang Liu, Úlfar Erlingsson, Jernej            [14] Jamie Hayes, Luca Melis, George Danezis, and Emiliano
+     Kos, and Dawn Song. The secret sharer: Evaluating and                 De Cristofaro. Logan: Membership inference attacks
+     testing unintended memorization in neural networks. In                against generative models. In Proceedings on Privacy
+     USENIX Security Symposium, pages 267–284, 2019.                       Enhancing Technologies (PoPETs), number 1, pages
+ [4] Nicholas Carlini, Florian Tramer, Eric Wallace, Matthew               133–152. Sciendo, 2019.
+     Jagielski, Ariel Herbert-Voss, Katherine Lee, Adam               [15] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian
+     Roberts, Tom Brown, Dawn Song, Ulfar Erlingsson, et al.               Sun. Deep residual learning for image recognition. In
+     Extracting training data from large language models. In               Proceedings of the IEEE Conference on Computer Vi-
+     USENIX Security Symposium, 2021.                                      sion and Pattern Recognition, pages 770–778, 2016.
+ [5] Nicholas Carlini and David Wagner. Towards evaluat-
+                                                                      [16] Xinlei He, Jinyuan Jia, Michael Backes, Neil Zhenqiang
+     ing the robustness of neural networks. In 2017 IEEE
+                                                                           Gong, and Yang Zhang. Stealing links from graph neural
+     Symposium on Security and Privacy (SP), pages 39–57.
+                                                                           networks. In USENIX Security Symposium, 2021.
+     IEEE, 2017.
+                                                                      [17] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distill-
+ [6] Rich Caruana, Steve Lawrence, and C Lee Giles. Overfit-
+                                                                           ing the knowledge in a neural network. arXiv preprint
+     ting in neural nets: Backpropagation, conjugate gradient,
+                                                                           arXiv:1503.02531, 2015.
+     and early stopping. In Advances in Neural Information
+     Processing Systems, pages 402–408, 2001.                         [18] Bo Hui, Yuchen Yang, Haolin Yuan, Philippe Burlina,
+ [7] Jianbo Chen, Michael I Jordan, and Martin J Wainwright.               Neil Zhenqiang Gong, and Yinzhi Cao. Practical blind
+     Hopskipjumpattack: A query-efficient decision-based at-               membership inference attack via differential compar-
+     tack. In 2020 IEEE Symposium on Security and Privacy                  isons. In Network and Distributed Systems Security
+     (SP), pages 1277–1294. IEEE, 2020.                                    Symposium (NDSS), 2021.
+
+ [8] Christopher A Choquette Choo, Florian Tramer,                    [19] Bargav Jayaraman and David Evans. Evaluating differ-
+     Nicholas Carlini, and Nicolas Papernot. Label-only                    entially private machine learning in practice. In USENIX
+     membership inference attacks. In Proceedings of the                   Security Symposium, pages 1895–1912, 2019.
+     38th International Conference on Machine Learning,
+                                                                      [20] Bargav Jayaraman, Lingxiao Wang, David Evans, and
+     2021.
+                                                                           Quanquan Gu. Revisiting membership inference un-
+ [9] Cynthia Dwork. Differential privacy: A survey of results.             der realistic assumptions. In Proceedings on Privacy
+     In International conference on theory and applications                Enhancing Technologies (PoPETs), 2021.
+     of models of computation, pages 1–19. Springer, 2008.
+                                                                      [21] Jinyuan Jia, Ahmed Salem, Michael Backes, Yang
+[10] Cynthia Dwork, Frank McSherry, Kobbi Nissim, and                      Zhang, and Neil Zhenqiang Gong. Memguard: Defend-
+     Adam Smith. Calibrating noise to sensitivity in private               ing against black-box membership inference attacks via
+     data analysis. In Theory of cryptography conference,                  adversarial examples. In Proceedings of the 2019 ACM
+     pages 265–284. Springer, 2006.                                        SIGSAC Conference on Computer and Communications
+                                                                           Security, pages 259–274, 2019.
+[11] Cynthia Dwork, Aaron Roth, et al. The algorithmic
+     foundations of differential privacy. Foundations and             [22] Diederik P Kingma and Jimmy Ba.         Adam: A
+     Trends in Theoretical Computer Science, 9(3-4):211–                   method for stochastic optimization. arXiv preprint
+     407, 2014.                                                            arXiv:1412.6980, 2014.
+
+
+                                                                 14
+[23] Kalpesh Krishna, Gaurav Singh Tomar, Ankur P Parikh,              [34] Milad Nasr, Reza Shokri, and Amir Houmansadr. Im-
+     Nicolas Papernot, and Mohit Iyyer. Thieves on sesame                   proving deep learning with differential privacy us-
+     street! model extraction of bert-based apis. International             ing gradient encoding and denoising. arXiv preprint
+     Conference on Learning Representations, 2020.                          arXiv:2007.11524, 2020.
+[24] Alex Krizhevsky and Geoffrey Hinton. Learning multi-              [35] Milad Nasr, Shuang Song, Abhradeep Thakurta, Nicolas
+     ple layers of features from tiny images. Technical report,             Papernot, and Nicholas Carlini. Adversary instantiation:
+     University of Toronto, 2009.                                           Lower bounds for differentially private machine learn-
+                                                                            ing. In 2021 IEEE Symposium on Security and Privacy
+[25] Anders Krogh and John A Hertz. A simple weight decay                   (SP). IEEE, 2021.
+     can improve generalization. In Advances in Neural
+     Information Processing Systems, pages 950–957, 1992.              [36] Nicolas Papernot, Martín Abadi, Ulfar Erlingsson, Ian
+                                                                            Goodfellow, and Kunal Talwar. Semi-supervised knowl-
+[26] Klas Leino and Matt Fredrikson. Stolen memories:                       edge transfer for deep learning from private training
+     Leveraging model memorization for calibrated white-                    data. In International Conference on Learning Repre-
+     box membership inference. In USENIX Security Sympo-                    sentations, 2017.
+     sium, pages 1605–1622, 2020.
+                                                                       [37] Nicolas Papernot, Shuang Song, Ilya Mironov, Ananth
+[27] Jiacheng Li, Ninghui Li, and Bruno Ribeiro. Mem-                       Raghunathan, Kunal Talwar, and Úlfar Erlingsson. Scal-
+     bership inference attacks and defenses in classification               able private learning with pate. In International Confer-
+     models. In Proceedings of the Eleventh ACM Confer-                     ence on Learning Representations, 2018.
+     ence on Data and Application Security and Privacy,
+     2021.                                                             [38] Nicolas Papernot, Abhradeep Thakurta, Shuang Song,
+                                                                            Steve Chien, and Úlfar Erlingsson. Tempered sigmoid
+[28] Zheng Li and Yang Zhang. Membership leakage in                         activations for deep learning with differential privacy.
+     label-only exposures. In Proceedings of the 2021 ACM                   In Proceedings of the AAAI Conference on Artificial
+     SIGSAC Conference on Computer and Communications                       Intelligence (AAAI), 2021.
+     Security, 2021.
+                                                                       [39] Md Atiqur Rahman, Tanzila Rahman, Robert Laganière,
+[29] Yunhui Long, Vincent Bindschaedler, Lei Wang, Diyue                    Noman Mohammed, and Yang Wang. Membership infer-
+     Bu, Xiaofeng Wang, Haixu Tang, Carl A Gunter, and                      ence attack against differentially private deep learning
+     Kai Chen. Understanding membership inferences                          model. Trans. Data Priv., 11(1):61–79, 2018.
+     on well-generalized learning models. arXiv preprint               [40] Ahmed Salem, Apratim Bhattacharya, Michael Backes,
+     arXiv:1802.04889, 2018.                                                Mario Fritz, and Yang Zhang. Updates-leak: Data set in-
+[30] H Brendan McMahan, Daniel Ramage, Kunal Talwar,                        ference and reconstruction attacks in online learning. In
+     and Li Zhang. Learning differentially private recurrent                USENIX Security Symposium, pages 1291–1308, 2020.
+     language models. In International Conference on Learn-            [41] Ahmed Salem, Yang Zhang, Mathias Humbert, Pascal
+     ing Representations, 2018.                                             Berrang, Mario Fritz, and Michael Backes. Ml-leaks:
+[31] Luca Melis, Congzheng Song, Emiliano De Cristofaro,                    Model and data independent membership inference at-
+     and Vitaly Shmatikov. Exploiting unintended feature                    tacks and defenses on machine learning models. In
+     leakage in collaborative learning. In 2019 IEEE Sym-                   Network and Distributed Systems Security Symposium
+     posium on Security and Privacy (SP), pages 691–706.                    (NDSS), 2019.
+     IEEE, 2019.                                                       [42] Virat Shejwalkar and Amir Houmansadr. Membership
+                                                                            privacy for machine learning models through knowledge
+[32] Milad Nasr, Reza Shokri, and Amir Houmansadr. Ma-
+                                                                            transfer. In Proceedings of the AAAI Conference on
+     chine learning with membership privacy using adver-
+                                                                            Artificial Intelligence (AAAI), 2021.
+     sarial regularization. In Proceedings of the 2018 ACM
+     SIGSAC Conference on Computer and Communications                  [43] Reza Shokri, Marco Stronati, Congzheng Song, and Vi-
+     Security, pages 634–646, 2018.                                         taly Shmatikov. Membership inference attacks against
+                                                                            machine learning models. In 2017 IEEE Symposium on
+[33] Milad Nasr, Reza Shokri, and Amir Houmansadr. Com-
+                                                                            Security and Privacy (SP), pages 3–18. IEEE, 2017.
+     prehensive privacy analysis of deep learning: Passive
+     and active white-box inference attacks against central-           [44] Karen Simonyan and Andrew Zisserman. Very deep con-
+     ized and federated learning. In 2019 IEEE Symposium                    volutional networks for large-scale image recognition.
+     on Security and Privacy (SP), pages 739–753. IEEE,                     In International Conference on Learning Representa-
+     2019.                                                                  tions, 2015.
+
+
+                                                                  15
+[45] Congzheng Song, Thomas Ristenpart, and Vitaly                    [56] Linfeng Zhang, Jiebo Song, Anni Gao, Jingwei Chen,
+     Shmatikov. Machine learning models that remember                      Chenglong Bao, and Kaisheng Ma. Be your own teacher:
+     too much. In Proceedings of the 2017 ACM SIGSAC                       Improve the performance of convolutional neural net-
+     Conference on Computer and Communications Security,                   works via self distillation. In Proceedings of the IEEE
+     pages 587–601, 2017.                                                  International Conference on Computer Vision, pages
+                                                                           3713–3722, 2019.
+[46] Liwei Song and Prateek Mittal. Systematic evaluation
+     of privacy risks of machine learning models. In USENIX
+     Security Symposium, 2021.                                        A     Proof for Split-AI and SELENA against Di-
+[47] Liwei Song, Reza Shokri, and Prateek Mittal. Privacy                   rect, Single-Query Membership Inference
+     risks of securing machine learning models against ad-                  Attack
+     versarial examples. In Proceedings of the 2019 ACM
+     SIGSAC Conference on Computer and Communications                 Notation. In this section, we use x ← X to denote that x is
+     Security, pages 241–257, 2019.                                   sampled from a distribution X. We use Supp(X) to denote
+                                                                      the support set of a random variable X. By TV (X, X 0 ) we
+[48] Nitish Srivastava, Geoffrey Hinton, Alex Krizhevsky,             denote the total variation distance between X and X 0 , that is
+     Ilya Sutskever, and Ruslan Salakhutdinov. Dropout: a             TV (X, X 0 ) = supS⊂Supp(X)∪Supp(X 0 ) Pr[X ∈ S] − Pr[X 0 ∈ S].
+     simple way to prevent neural networks from overfitting.
+     The journal of machine learning research, 15(1):1929–
+     1958, 2014.                                                      A.1     Split-AI’s Privacy under Direct Single-
+                                                                              query Attacks
+[49] Florian Tramèr and Dan Boneh. Differentially private
+     learning needs better features (or much more data). In           Definition 1 (Direct, Single-Query Membership Inference).
+     International Conference on Learning Representations,            The single-query membership inference game is defined be-
+     2021.                                                            tween an attacker A and a learner C and is parameterized by
+                                                                      a number n which is the number of training examples.
+[50] Florian Tramèr, Fan Zhang, Ari Juels, Michael K Reiter,
+     and Thomas Ristenpart. Stealing machine learning mod-              1. The attacker selects a dataset X = {x1 , . . . , x2n } and
+     els via prediction apis. In USENIX Security Symposium,                sends it to the learner.
+     pages 601–618, 2016.
+                                                                        2. Learner selects a uniformly random Boolean vector b =
+[51] Binghui Wang and Neil Zhenqiang Gong. Stealing
+                                                                           b1 , . . . , b2n such that the Hamming weight of b is exactly
+     hyperparameters in machine learning. In 2018 IEEE
+                                                                           n.
+     Symposium on Security and Privacy (SP), pages 36–52.
+     IEEE, 2018.                                                        3. Learner constructs a dataset S = {xi ; ∀i ∈ [2n], bi = 1}
+[52] Yu-Xiang Wang, Borja Balle, and Shiva Prasad Ka-                      and learns a model FθI using S as training set.
+     siviswanathan. Subsampled rényi differential privacy
+                                                                        4. Learner selects a random i ∈ [2n] and sends (xi , FθI (xi ))
+     and analytical moments accountant. In The 22nd In-
+                                                                           to the adversary
+     ternational Conference on Artificial Intelligence and
+     Statistics, pages 1226–1235. PMLR, 2019.                           5. Adversary outputs a bit b0i .
+[53] Ziqi Yang, Bin Shao, Bohan Xuan, Ee-Chien Chang, and
+                                                                      The advantage of A in breaking the security game above
+     Fan Zhang. Defending model inversion and member-
+                                                                      is SQMI(A,C, n) = E[1 − |bi − b0i |] where the expectation is
+     ship inference attacks via prediction purification. arXiv
+                                                                      taken over the randomness of the adversary and learner.
+     preprint arXiv:2005.03915, 2020.
+[54] Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and              Remark 1. We can define a variant of the security game of
+     Somesh Jha. Privacy risk in machine learning: An-                Definition 1 for a fixed dataset X. That is, instead of X being
+     alyzing the connection to overfitting. In 2018 IEEE              chosen by adversary, we define the game for a given X. We
+     31st Computer Security Foundations Symposium (CSF),              use SQMI(A,C, X) to denote the success of adversary in the
+     pages 268–282. IEEE, 2018.                                       security game with the dataset fixed to X.
+
+[55] Samuel Yeom, Irene Giacomelli, Alan Menaged, Matt                Theorem 2. Consider a learner CST that uses Algorithm 1.
+     Fredrikson, and Somesh Jha. Overfitting, robustness,             For any direct, single-query membership inference adversary
+     and malicious algorithms: A study of potential causes of         A we have
+     privacy risk in machine learning. Journal of Computer
+     Security, 28(1):35–70, 2020.                                                        SQMI(A,CST , n) = 50%
+
+
+                                                                 16
+Proof. We show that for any adversary’s choice of i ∈ [2n]                         A.2    SELENA’s Privacy under Direct Single-
+in step 4 of the security game, the view of adversary in two                              query Attacks
+cases when bi = 0 and when bi = 1 are statistically identical.
+Note that the only information that the adversary receives                         Definition 2 (stable distillation). A distillation algorithm
+is ri = FθI (xi ). We show that the distribution of two random                     Q : Ms × AUX → Mo is a potentially randomized algorithm
+variables ri | bi = 0 and ri | bi = 1 are identical. Let Ui be a                   with access to a source model ms ∈ Ms ⊆ Y X and some auxil-
+random variable corresponding to the subset of trained models                      iary information and returns an output model mo ∈ Mo ⊂ Y X .
+that do not contain xi in their training set (in particular |Ui | = L              We define the notion of stability for a distillation algorithm
+if bi = 1 and |Ui | = K when bi = 0). Also, let U denote a                         on a point x ∈ X, and joint distribution M on Ms × AUX as
+random variable corresponding to a subset of L models that                         follows:
+do not contain a random xk in their training data where k is                              stablity(Q, M , x) = 1 − TV (Q(M )[x], M [x]).
+selected from { j ∈ [2n]; b j = 1} uniformly at random.
+   We first note that U | bi = 0 and Ui | bi = 1 are identically                   Moreover, we say the algorithm Q has (α, β)-stability on a
+distributed random variables. Specifically, they are both an                       distribution M and a dataset X iff
+ensemble of L models trained on a uniformly random subset of                                    Pr [stability(Q, M , x) ≤ 1 − α] ≤ β
+a dataset T ⊂ {x1 , . . . , xi−1 , xi+1 , . . . , x2n } where |T | = n − 1.                    x←X
+   Now, lets calculate the distribution of response when bi = 1
+and when bi = 0. For bi = 1 we have
+                                                                                   Example. If the distillation algorithm Q ensures that for a
+                              1
+             (ri | bi = 1) ≡ ( · ∑ F(xi ) | bi = 1)                                specific point x and for all ms ∈ Ms we have Q(ms )[x] = ms [x],
+                              L F∈Ui                                               then Q has stability 1 on point x for all distributions M defined
+                                                                                   on Ms .
+For bi = 0 we have
+                                                                                   Remark 4. The distillation algorithm Q could also depend
+                               1                                                   on an additional dataset that is correlated with ms as the
+              (ri | bi = 0) ≡ ( · ∑ F(xi ) | bi = 0)
+                               L F∈U                                               auxiliary information. For instance, in our self-distillation
+                                                                                   algorithm, the distillation is done through the same training
+   Now since Ui | bi = 1 and U | bi = 0 are distributed identi-                    set that was used to train ms . In this case, we are interested
+cally, the summation of the query points are also identically                      in the joint distribution M that consist of a model ms as first
+distributed. Therefore, ri | bi = 0 and ri | bi = 1 are identi-                    element and a dataset D as the second element, so that ms is
+cally distributed. Note that it is crucial that the adversary only                 a model trained on dataset D.
+queries the point xi as otherwise we had to take the summa-
+                                                                                     Now we state a corollary of our Theorem 2 about the pri-
+tion over U | bi = 1 and U | bi = 0 which are not identically
+                                                                                   vacy of the distilled models from the output of the Split-AI
+distributed (the case of bi = 1 could have xi in the training set
+                                                                                   operation.
+of the L models).
+   Since we prove that ri | bi = 1 and ri | bi = 0 are identical,
+the adversary cannot distinguish them and the success proba-                       Notation. For a learner C and a dataset X, we use MC,X
+bility of the adversary is exactly 0.5. The intuitive explanation                  to denote a distribution of models that is obtained from the
+for this proof is that for each data point, the distribution of                    following process: First select a random subset S of size |X|/2
+output of this algorithm on a given point x is independent of                      and then train a model m on that subset using learner C and
+the presence of x in the training set, as we will not use models                   output (m, S). For a learner C and a distillation model Q, we
+that are trained with x to answer queries, even if x is in the                     use QoC to denote a learner that first uses C to train a model
+training set.                                                                      and then uses distillation algorithm Q to distill that model and
+                                                                                   then returns the distilled model.
+                                                                                   Theorem 5. Let C be an arbitrary learner. Assume for a set
+Remark 3 (A stronger security game and theorem). Note                              of samples X the distillation algorithm Q has (α, β)-stability
+that there is a worst-case variant of Definition 1 where in step                   on distribution MC,X and dataset X. Then, for any adversary
+4, instead of the challenger, the adversary select i ∈ [2n]. This                  A we have
+is a stronger security game as the adversary can select the
+worst example in the dataset. However, Theorem 2 remain                                    SQMI(A, QoC, X) ≤ SQMI(A,C, X) + α + β.
+unchanged in this game. This is because the proof applies to
+                                                                                   Proof. Consider an adversary A that given a response QoC[xi ]
+any i ∈ [2n] and does not require i to be chosen at random.
+                                                                                   on query xi ∈ X outputs a bit b0i = A(QoC(xi )). Let E be an
+As we will see below, we have another theorem (Theorem 5)
+                                                                                   event defined on X such that E(x) = 1 iff
+that considers the privacy of end-to-end SELENA for which
+the guarantee only holds for the weaker definition.                                                stability(Q, MC,X , x) ≥ 1 − α.
+
+
+                                                                              17
+  For a point xi such that E(xi ) = 1 we have                             empirical analysis of SELENA is consistent with this claim.
+                                                                      We defer the theoretical analysis of SELENA for multi-query
+Pr A(QoC[xi ]) = bi ≤ Pr QoC[xi ] 6= C[xi ]                               attacks on datasets that satisfy certain assumptions to future
+                                                            
+ + Pr A(C[xi ]) = bi | C(xi ) = QoC[xi ] · Pr QoC[xi ] = C[xi ]           work.
+                       
+≤ α + Pr A(C[xi ]) = bi
+                                                                          Specific study of possible leakage in Remark 7. To study
+Therefore, we have                                                        the possible leakage in Remark 7 on Split-AI, we investi-
+                                                                        gate the effect of querying correlated points. In particular, we
+  Pr A(QoC[xi ]) = bi                                                     consider pairs (x, x0 ), where x is a member and x0 is a close
+xi ←X
+                                                                        non-member. Then, we measure the difference between out-
+≤ Pr A(QoC[xi ]) = bi ] | E(xi ) · Pr [E(xi )] + Pr [Ē(xi )]
+    xi ←X                          xi ←X        xi ←X                     puts from L sub-models in Idnon (x) and random L sub-models
+                              
+≤ Pr A(QoC[xi ]) = bi | E(xi ) · Pr [E(xi )] + β                          for a non-member sample x0 . This way, we obtain an attack
+    xi ←X                         xi ←X                                   which shows the magnitude of the privacy loss due to the
+                                  
+                           
+≤ Pr A(C[xi ]) = bi | E[xi ] + α · Pr [E(xi )] + β                        leakage described in Remark 7.
+       xi ←X                           xi ←X
+                     
+≤ Pr A(C[xi ]) = bi ] + α + β                                             Experiment setup. We design the following experiment on
+   xi ←X
+                                                                          the CIFAR100 dataset. We use L2 distance to measure the cor-
+= SQMI(A,C, X) + α + β.                                                   relation between member samples and non-member samples.
+                                                                          For each training sample x, we find the sample x0 among test
+                                                                          set which has the least L2 distance to x but labeled differently.
+  Now we are ready to state a corollary of Theorems 5 and                 For each correlated pair (x, x0 ), we query Split-AI on x0 twice,
+Theorem 2 for the full pipeline of Split-AI followed by Self-             the first query uses L sub-model indices defined by Idnon (x)
+Distillation. The following Corollary directly follows from               and the second query uses random L sub-models. We denote
+Theorems 5 and Theorem 2.                                                 these two queries by FθI (x0 , Idnon (x)) and FθI (x0 , rnd) respec-
+                                                                          tively. Now we can leverage the MIAs evaluated in Section 6:
+Corollary 6. Let CST be a learner that uses the Split-AI algo-            consider FθI (x0 , Idnon (x)) as a member and FθI (x0 , rnd) as a
+rithm 1. Also, let QSD be a distiller that uses self-distillation         non-member, we use these predictions along with the label
+algorithm. If QSD is (α, β)-stable for a dataset X and distri-            of x0 as input to the direct-single query attacks (due to their
+bution MCST ,X , then, for any adversary A we have                        strong performance on undefended models).
+
+             SQMI(A, QSD oCST , X) ≤ 0.5 + α + β.
+
+                                                                                 1.0
+A.3        Discussion of Split-AI and SELENA for                                             qualified pair ratio
+           Correlated Points                                                                 attack accuracy
+                                                                                 0.8
+Remark 7 (How private is SELENA against multi-query at-
+tacks?). The above theoretical analysis of SELENA is only                        0.6
+valid for single-query direct attacks. But one might wonder if
+                                                                                       0.5
+we can show a similar theory for privacy of SELENA against                       0.4
+multi-query attacks. Unfortunately, we cannot prove a result
+as general as Corollary 6 for multi-query attacks. In fact,                      0.2
+there exist some datasets that SELENA cannot obtain prov-
+able privacy for. For instance, imagine a dataset that contains                  0.0
+two points (x, 0) and (x0 , 1) such that x and x0 are almost the                                   5               10           15
+same points, i.e. x ≈ x0 , yet they are labeled differently in the                           threshold: L2(x, x 0) threshold
+training set (x is labeled as 0 and x0 as 1). In this scenario, we
+can observe that the adversary can obtain information about               Figure 5: Given the L2 distance threshold for correlated pairs
+membership of x and x0 , when querying both points. In partic-            (x, x0 ) as the x-axis, we plot the fraction of pairs with dis-
+ular, if only one of x and x0 are selected as members, then we            tance less than that threshold. We also plot the average attack
+expect the result of query on x and x0 to be the same and equal           accuracy among paired queries for that distance.
+to the label of the one that is selected as a member. However,
+we argue that this lack of privacy for certain datasets will
+not manifest in the real world examples as such high correla-             Result. We present the result of the correlated point attack
+tion does not frequently appear in real-world datasets. Our               as a function of how close these correlated pairs are, i.e., the
+
+
+                                                                     18
+distance L2 (x, x0 ). For L2 distance from 1 to 15,7 we evaluate           single-query attack close to a random guess. As we dis-
+the ratio of member samples that satisfy this L2 restriction and           cussed via a proof of privacy based on a security game in
+the attack success rate and plot the result in Figure 5. We can            Appendix A, Split-AI alone should mitigate direct single-
+see that for L2 distance larger than 6, the attack performance             query attacks (reducing the attack accuracy close to a random
+is close to a random guess. For L2 distance less than 6, we can            guess). Here we experimentally evaluate this property of FθI .
+see that as L2 distance restriction becomes smaller, the attack            Table 5 shows that Split-AI mechanism successfully mitigates
+accuracy tends to increase. This is consistent with the what               the direct single-query attacks discussed in Section 3.1 with
+we discuss in Remark 7. However, we should also note that                  approximately 50% attack accuracy that is close to a random
+the ratio of such pairs that satisfy the restriction is close to 0.        guess. From a utility perspective, for the worst case, i.e., Pur-
+Specifically, for L2 = 1. there are only 6 member samples out              chase100, the test accuracy of FθI is just 0.2% lower than that
+of 50000 member samples that satisfy this restriction, which is            the undefended model, which is negligible. For Texas100,
+consistent with our discussion in Remark 7 that the presence               the test accuracy of FθI is even 3.5% higher as the ensemble
+of such highly correlated pairs in real-world datasets is small.           benefits from the average of L models.
+
+                                                                           Table 5: Comparison of Split-AI and undefended model
+Can our NN-based attacks (in Section 3 and Section 5)
+                                                                           against direct single-query attacks.
+leverage the correlation leakage? We emphasize that our
+NN-based attacks described in Section 3 and Section 5 have
+all the required information for leveraging the correlation                                                acc on
+                                                                                                                      acc on      best
+leakage described in this subsection. Our attacks have access                     dataset      defense    training
+                                                                                                                      test set   attack
+to a large fraction of dataset together with their membership                                                set
+information and the prediction vector on the target model.                                        No      99.98%      83.2%      67.3%
+                                                                              Purchase100
+Therefore, in principle, the NN-based attack could learn to                                       FθI     82.6%       83.0%      50.3%
+perform the following: 1) On a given point x find the most
+                                                                                                  No       79.3%      52.3%      66.0%
+correlated point x0 in the provided dataset 2) calculate the                     Texas100
+                                                                                                  FθI      56.1%      55.9%      50.7%
+expected prediction vector for querying x0 on models and
+non-models of x. 3) Run the attack described above in the                                         No      99.98%      77.0%      74.8%
+                                                                                 CIFAR100
+subsection. We cannot prove that the neural network does all                                      FθI     77.9%       77.7%      50.8%
+these steps, but it has all the power to do so.
+
+
+B     Evaluation of Our Architecture’s Two Com-                            B.2     Necessity of Adaptive Inference in Split-
+      ponents                                                                      AI
+In Section 6, we have evaluated the end-to-end performance                 Next, we evaluate the necessity of our adaptive inference
+of our framework. Since our framework is a composition of                  strategy in Split-AI. To do so, we make a design change in the
+two components, we next evaluate these components indi-                    ensemble that represents a baseline approach for comparison:
+vidually to study their properties. We first analyze the utility           we apply the strategy of averaging the outputs of all K models
+and defense performance of the Split-AI in isolation, showing              for all input samples. We evaluate this choice on the three
+that the component achieves test accuracy similar to conven-               datasets against the direct single-query attack with K = 25,
+tional models while mitigating direct single-query attacks.                L = 10.
+Second, we demonstrate the necessity of adaptive inference                    Table 6 presents the comparison of adaptive inference
+in Split-AI design, and show that changing our design choices              with the baseline strategy of averaging all sub-model outputs.
+with a baseline approach results in sub-optimal performance.               While the adaptive inference approach reduces the direct
+Third, we demonstrate the necessity of the Self-Distillation               single-query attack to a random guess, the behavior for
+component, by showing that the Split-AI component alone is                 average of all outputs on members and non-members is
+vulnerable against indirect attacks but combined framework                 very different. For example, a generalization gap still exists
+provides a strong defense.                                                 in average of all outputs: 16.5% on Purchase100, 25.3% on
+                                                                           Texas100 and 21.88% on CIFAR100. The best attack accu-
+                                                                           racy against average of all outputs is higher than 60.0% on
+B.1      Performance of Split-AI                                           all three datasets, which still indicates a severe membership
+Split-AI FθI has similar test accuracy compared with the                   inference threat.
+undefended model and reduces the accuracy of direct                           The adaptive inference is needed in Split-AI to achieve a
+                                                                           good defense against direct single-query attack. Since Self-
+    7 Image pixel in range [0,1].                                          Distillation needs to transfer knowledge from a source model
+
+
+                                                                      19
+Table 6: Comparison of adaptive inference (AI) and average                   While the indirect single-query attack success against FθI
+of all outputs (AOAO) strategy against direct single-query                is high: 60.8% for Purchase100, 64.1% for Texas100 and
+attack.                                                                   66.0% for CIFAR100, the membership privacy for FθII does
+                                                                          not degrade using such indirect attacks.
+                                  acc on                                     Recall that Self-Distillation is done by using only one ex-
+                                             acc on       best
+      dataset     ensemble       training                                 act query for each training sample and applying conventional
+                                             test set    attack
+                                    set                                   training with resulting soft labels to train the protected model
+                                                                          FθII . Thus the MIA success against the protected model
+      Purchase       AI          82.6%       83.0%      50.3%
+                                                                          FθII (from Self-Distillation) using noisy data is not higher
+        100         AOAO         99.9%       83.4%      62.0%
+                                                                          than using clean data. Therefore, Self-Distillation solves
+                     AI          56.1%       55.9%      50.7%             a key privacy challenge faced by Split-AI and is a neces-
+    Texas100
+                    AOAO         81.9%       56.6%      67.7%             sary component in our framework. Furthermore, the Self-
+                     AI          77.9%       77.7%      50.8%             Distillation approach also solves the issues of computational
+   CIFAR100                                                               overhead in the inference stage and the replay attack as dis-
+                    AOAO         99.98%      78.1%      69.2%
+                                                                          cussed in Section 4.3.
+
+
+which has a good defensive abilities, the whole Split-AI is a             C    Label-Only Attacks
+key component in our whole system.
+                                                                          We analyze boundary attack for all datasets and data augmen-
+                                                                          tation attack for CIFAR100.
+B.3     Necessity of Self-Distillation                                       Boundary attack: we use CW white-box attack [5] for
+                                                                          computer vision dataset (CIFAR100 in our paper) as other
+We have stated the need to introduce Self-Distillation as a               black-box attacks need to make multiple queries on the target
+second component to overcome weaknesses of Split-AI FθI                   model and can not achieve better performance than CW white-
+in Section 4.3. We now demonstrate this by showing the                    box attacks, as shown by Choo et. al. [8]. We have
+potential membership inference risks in FθI are mitigated by
+our final protected model from Self-Distillation FθII . Towards                    ICW (F, x, y) = 1{adv − dist CW (x) ≥ τ(y) }
+this end, we now focus on indirect single-query attack, in                For other binary datasets considered in our work, the CW at-
+which the attacker adds noise to the target sample and queries            tack is not very successful due to the binary features. The only
+the noisy sample. We generate the noisy sample by randomly                possible feature values are 0/1, thus successful adversarial
+flipping one feature for binary inputs and randomly increasing            examples require turning feature value of 1 to be lower than
+or decreasing one pixel by 1 for images. Results are presented            0.5 or turning feature value of 0 to be higher than 0.5, which
+in Table 7.                                                               is a big jump, otherwise the rounded noisy sample is likely
+                                                                          to be the same as the target sample. Instead, we introduce
+Table 7: Comparison for Split-AI FθI and SELENA FθII                      noise in the target sample by randomly flipping a threshold
+against indirect single-query attack.                                     number of features [8, 28]. Given a threshold on the number
+                                                                          of flipped features, we generate hundreds of noisy samples
+                                     acc on                               for each target sample to query the model. We then perform
+                         noisy                  acc on       best
+   dataset       model              training                              an attack based on the percentage of correct predictions on
+                         data?                  test set    attack
+                                       set                                the noisy samples to estimate the boundary. This is based
+                           no        82.6%       83.0%      50.3%         on the intuition that for samples which are away from the
+                  FθI                                                     classification boundary, the samples around it are likely to be
+  Purchase                 yes       99.1%       83.0%      60.8%
+    100                    no        82.7%       79.3%      53.3%         correctly classified. Hence the metric of correctness percent-
+                  FθII                                                    age on noisy samples can be used to estimate the boundary
+                           yes       82.2%       79.3%      53.1%
+                                                                          distance. We vary the number of flipped features from 1 to 30
+                           no        56.1%       55.9%      50.7%         for Purchase100 and from 1 to 100 for Texas100 ( We find
+                  FθI
+                           yes       79.3%       55.9%      64.1%         that our selected parameters already provide a search space
+  Texas100
+                           no        58.8%       52.6%      54.8%         large enough for the optimal threshold because continuing to
+                  FθII
+                           yes       57.9%       52.6%      53.2%         increase the threshold will have lower attack accuracy as the
+                           no        77.9%       77.7%      50.8%         members become more noisy).
+                  FθI
+                           yes       99.6%       78.3%      66.0%            We report the best attack accuracy among these numbers.
+ CIFAR100
+                           no        78.1%       74.6%      55.1%
+                  FθII
+                           yes       78.1%       74.6%      55.0%                                            ∑x0 around x corr(x0 )
+                                                                              Irandom-noise (F, x, y) = 1{                          ≥ τ(y) }
+                                                                                                                |x0 around x|
+
+                                                                     20
+   Data Augmentation Attack: Data augmentation attack is                        contains external causes of injury, the diagnosis, the proce-
+based the augmentation technique that we use to train the                       dures the patient underwent and some generic information.
+model. During training, we first perform image padding and                      We obtain a prepossessed and simplified version of this dataset
+cropping, and then perform horizontal flipping with a 0.5                       provided by Shokri et al. [43], which is composed of 67,330
+probability to augment the training set. An attacker will simi-                 data samples with 6,170 binary features. This dataset is used
+larly query all possible augmented results of a target image                    to classify 100 most frequent used procedures.
+sample. For example, if the padding size is 4 for left/right
+and up/down, and the size of cropped image is the same as
+original image: considering left/right after cropping, there                    D.2     Target Models
+are (4 + 4 + 1) possible choices; considering up/down after
+cropping, there are (4 + 4 + 1) possible choices; considering                   For CIFAR100, we use ResNet-18 [15], which is a benchmark
+horizontal flipping, there are 2 possible choices. Therefore, the               machine learning model widely used in computer vision tasks.
+number of total queries for a target image is 9 × 9 × 2 = 162.                  We adopt the cross-entropy loss function and use Stochastic
+As the target model is more likely to correctly classify the aug-               Gradient Descent (SGD) to learn the model parameters. We
+mented samples of members than that of non-members, only                        train the model for 200 epochs with batch size of 256, initial-
+target samples with sufficient correctly classified queries will                izing learning rate 0.1 with weight decay 0.0005 and Nesterov
+be identified as members. This attack is important as Choo et                   momentum of 0.9 and divide the learning rate by 5 at epoch
+al. [8] show that data augmentation attacks (specifically those                 60, 120, 160.10
+based on image translation) can achieve higher performance                         For Purchase100 and Texas100, we follow previous
+than CW attacks. We have                                                        work [32] to use a 4-layer fully connected neural network
+                                                                                with layer sizes [1024, 512, 256, 100] and Tanh as the acti-
+                                     ∑x0 :augmented x corr(x0 )                 vation function. We use the cross-entropy loss function and
+ Idata-augmentation (F, x, y) = 1{                              ≥ τ(y) }        Adam [22] optimizer to train the model on Purchase100 for
+                                      |x0 : augmented x|
+                                                                                30 epochs and on Texas100 for 20 epochs with learning rate
+                                                                                of 0.001. The batch size is 512 for Purchase100 and 128 for
+                                                                                Texas100.
+D     Experiment Setup                                                             These hyper-parameter settings are also used for our abla-
+                                                                                tion study in Appendix E.1 where we vary the model archi-
+Here we introduce the datasets, the model architectures, and                    tecture.
+the hyper-parameter settings in more detail.
+
+
+D.1      Dataset                                                                E     Ablation Studies
+
+We use three benchmark datasets widely used in prior works                      In this section, we first report on ablation studies that vary
+on MIAs:                                                                        the model architecture to demonstrate that the benefits of
+   CIFAR100: This is a benchmark dataset used to evaluate                       SELENA hold across architectures. Second, we report on
+image classification algorithms [24]. CIFAR100 is composed                      ablation studies that vary our parameters K and L and discuss
+of 32 × 32 color images in 100 classes, with 600 images per                     parameter trade-offs and selection.
+class. For each class label, 500 images are used as training
+samples, and remaining 100 images are used as test samples.
+   Purchase100: This dataset is based on Kaggle’s Acquire                       E.1     Ablation Study on Different Model Archi-
+Valued Shopper Challenge,8 which contains shopping records                              tectures
+of several thousand individuals. We obtained a prepossessed
+and simplified version provided by Shokri et al. [43]. This                     For Purchase100 and Texas100, the target classifier is a 4-
+dataset is composed of 197,324 data samples with 600 binary                     layer fully connected neural network. We test two addi-
+features. Each feature corresponds to a product and represents                  tional neural network depths by deleting the last hidden layer
+whether the individual has purchased it or not. This dataset is                 (depth=3) or adding one more hidden layer with 2048 neu-
+clustered into 100 classes corresponding to purchase styles.                    rons (depth=5). We test two additional neural network widths
+                                                                                by halving the numbers of hidden neurons (width=0.5) or
+   Texas100: This dataset is based on the Hospital Discharge
+                                                                                doubling the numbers of hidden neurons (width=2.0). We
+Data public use files with information about inpatients stays
+                                                                                also test both ReLU and Tanh, as the activation functions.
+in several health facilities released by the Texas Department
+                                                                                For CIFAR100, we apply SELENA on two different architec-
+of State Health Services from 2006 to 2009.9 Each data record
+                                                                                tures: ResNet-18 [15] and VGG-16 [44]. Note that we will
+    8 https://www.kaggle.com/c/acquire-valued-shoppers-challenge.
+    9 https://www.dshs.texas.gov/THCIC/Hospitals/Download.shtm.                   10 https://github.com/weiaicunzai/pytorch-cifar100.
+
+
+
+
+                                                                           21
+Table 8: Ablation study on architectures for Purchase100. The first column describes model architecture in format of (activation
+function, width, depth). AdvReg refers to adversarial regularization. The last column is the highest attack accuracy for each
+row, i.e. for a specific defense on one dataset, the highest attack accuracy that MIAs can achieve, which gives an overview of
+comparison: the lower the best attack accuracy, lower the membership inference threat. For each dataset, the defense which has
+the lowest corresponding attack accuracy is bold in the column of best direct single-query attack, best label-only and best attack.
+
+        architectures                                                 best direct       best
+                                              acc on      acc on                                   best adaptive
+    (activation function,     defense                                single-query    label-only                     best attack
+                                           training set   test set                                    attack
+        width, depth)                                                   attack         attack
+                              None           99.98%       83.2%         67.3%          65.8%           N/A            67.3%
+                            MemGuard         99.98%       83.2%         58.7%          65.8%           N/A            65.8%
+          Tanh, 1, 4
+                             AdvReg           91.9%       78.5%         57.3%          57.4%           N/A            57.4%
+                            SELENA            82.7%       79.3%         53.3%          53.2%          54.3%           54.3%
+                              None           100.0%       84.9%         68.2%          65.9%           N/A            68.2%
+                            MemGuard         100.0%       84.9%         57.6%          65.9%           N/A            65.9%
+          Tanh, 1, 3
+                             AdvReg           89.2%       78.2%         56.6%          56.5%           N/A            56.6%
+                            SELENA            83.9%       81.1%         52.5%          52.6%          53.4%           53.4%
+                              None            99.8%       81.4%         66.7%          65.7%           N/A            66.7%
+                            MemGuard          99.8%       81.4%         59.5%          65.7%           N/A            65.7%
+          Tanh, 1, 5
+                             AdvReg           91.7%       77.3%         58.2%          58.4%           N/A            58.4%
+                            SELENA            82.6%       78.8%         54.5%          54.9%          56.2%           56.2%
+                              None            99.9%       79.9%         67.9%          66.7%           N/A            67.9%
+                            MemGuard          99.9%       79.9%         60.2%          66.7%           N/A            66.7%
+         Tanh, 0.5, 4
+                             AdvReg           92.8%       77.6%         58.8%          58.9%           N/A            58.9%
+                            SELENA            82.5%       77.8%         53.7%          53.6%          55.0%           55.0%
+                              None           100.0%       84.4%         70.7%          67.6%           N/A            70.7%
+                            MemGuard         100.0%       84.4%         58.7%          67.6%           N/A            67.6%
+          Tanh, 2, 4
+                             AdvReg           90.7%       77.6%         57.1%          57.2%           N/A            57.2%
+                            SELENA            83.6%       80.5%         54.5%          54.9%          56.0%           56.0%
+                              None            99.2%       79.7%         63.6%          63.3%           N/A            63.6%
+                            MemGuard          99.2%       79.7%         59.4%          63.3%           N/A            63.3%
+         ReLU, 1, 4
+                             AdvReg           92.4%       76.8%         58.4%          58.6%           N/A            58.6%
+                            SELENA            82.5%       77.7%         54.3%          53.9%          53.7%           54.3%
+
+
+optimize the choice of K and L for different model architec-         than the undefended model for the model which has a architec-
+tures to achieve the best trade-off between test accuracy and        ture of width=1, depth=3 and Tanh as the activation function.
+membership privacy.                                                  For other architectures, SELENA even increases the classifi-
+   Table 8 presents the ablation study on Purchase100.               cation accuracy a little (0.3% ∼ 4.4%). As for MemGuard, the
+Compared with undefended model, SELENA only incurs                   best attack accuracy across different architectures is higher
+2.0%∼3.9% loss in (test) classification accuracy. As for Mem-        than 63.0%, and as high as 80.7% for model with width =1,
+Guard, though it has the same classification accuracy as un-         depth=4 and ReLU activation function (MemGuard cannot
+defended model, the best attack accuracy across different ar-        defend against label-only attacks), while SELENA limits the
+chitectures are higher than 63.0% (MemGuard cannot defend            attack accuracy to no more than 57.6%. Compared with adver-
+against label-only attacks) while SELENA limits the attack to        sarial regularization, SELENA achieves higher classification
+be no more than 56.2%. Compared with adversarial regular-            accuracy (7.0% ∼ 8.7%) and lower MIA accuracy (1.4% ∼
+ization, SELENA achieves 0.2%∼2.9% higher classification             7.5%).
+accuracy and reduces the additional attack accuracy over a              Table 10 presents the ablation study on CIFAR100. Com-
+random guess (50%) by a factor of 1.2 ∼ 2.                           pared with undefended model, the classification accuracy for
+  Table 9 presents the ablation study on Texas100. Note that         SELENA only decreases by 2.4% ∼ 3.2%. As for MemGuard,
+the classification accuracy of SELENA is only 0.1% lower             the best attack accuracy across different architectures is 69.9%
+
+
+                                                                22
+Table 9: Ablation study on architectures for Texas100. The first column describes model architecture in format of (activation
+function, width, depth). AdvReg refers to adversarial regularization. The last column is the highest attack accuracy for each
+row, i.e. for a specific defense on one dataset, the highest attack accuracy that MIAs can achieve, which gives an overview of
+comparison: the lower the best attack accuracy, lower the membership inference threat. For each dataset, the defense which has
+the lowest corresponding attack accuracy is bold in the column of best direct single-query attack, best label-only and best attack.
+
+          architectures                                                  best direct       best
+                                               acc on      acc on                                    best adaptive
+      (activation function,    defense                                  single-query    label-only                   best attack
+                                            training set   test set                                     attack
+          width, depth)                                                    attack         attack
+                                None           79.3%       52.3%           66.0%         64.7%           N/A           66.0%
+                              MemGuard         79.3%       52.3%           63.0%         64.7%           N/A           64.7%
+           Tanh, 1, 4
+                               AdvReg          55.8%       45.6%           60.5%         56.6%           N/A           60.5%
+                              SELENA           58.8%       52.6%           54.8%         55.1%          54.9%          55.1%
+                                None           82.1%       55.5%           66.2%         65.5%           N/A           66.2%
+                              MemGuard         82.1%       55.5%           63.4%         65.5%           N/A           65.5%
+           Tanh, 1, 3
+                               AdvReg          54.9%       47.0%           58.6%         55.5%           N/A           58.6%
+                              SELENA           61.1%       55.4%           54.5%         54.6%          55.6%          55.6%
+                                None           76.5%       49.0%           66.4%         65.2%           N/A           66.4%
+                              MemGuard         76.5%       49.0%           63.9%         65.2%           N/A           65.2%
+           Tanh, 1, 5
+                               AdvReg          54.4%       43.4%           61.5%         56.9%           N/A           61.5%
+                              SELENA           56.7%       51.3%           54.3%         53.9%          52.9%          54.3%
+                                None           76.5%       52.1%           65.9%         63.2%           N/A           65.9%
+                              MemGuard         76.5%       52.1%           63.0%         63.2%           N/A           63.2%
+          Tanh, 0.5, 4
+                               AdvReg          57.1%       45.4%           62.2%         57.1%           N/A           62.2%
+                              SELENA           57.8%       53.1%           53.7%         54.0%          54.7%          54.7%
+                                None           81.7%       51.9%           67.7%         67.0%           N/A           67.7%
+                              MemGuard         81.7%       51.9%           64.7%         67.0%           N/A           67.0%
+           Tanh, 2, 4
+                               AdvReg          52.6%       44.9%           57.9%         54.7%           N/A           57.9%
+                              SELENA           59.7%       53.6%           54.4%         54.7%          53.6%          54.7%
+                                None           98.8%       47.0%           81.7%         80.7%           N/A           81.7%
+                              MemGuard         98.8%       47.0%           75.8%         80.7%           N/A           80.7%
+          ReLU, 1, 4
+                               AdvReg          55.0%       43.0%           59.0%         57.0%           N/A           59.0%
+                              SELENA           54.6%       51.4%           57.6%         54.4%          55.7%          57.6%
+
+
+∼ 73.6% , while SELENA limits the attack accuracy no more               with more data, and the accuracy of a single sub-model on the
+than 58.3%. In comparison with adversarial regularization,              test set is higher. For overall performance in Split-AI, which
+SELENA achieves 0.8% ∼ 3.1% higher classification accu-                 is the average of L outputs, when L is smaller, fewer models
+racy and 0.7% ∼ 9.9% lower MIA accuracy.                                are aggregated. For example, for L = 1, the test accuracy is
+                                                                        lower than that of the model trained with whole dataset. When
+                                                                        L increases close to K, the test accuracy for each single sub-
+E.2     Ablation Study on K and L                                       model is low and the overall accuracy will be lower than the
+                                                                        test accuracy of the undefended model. Therefore, there is a
+Here, we discuss the setting of parameters in the Split-AI and          trade-off in the choice of the parameter L.
+SELENA, i.e., the choice of K and L. We first vary L keeping
+K fixed (Table 11) and second vary K and L keeping the ratio               When the ratio of K/L is fixed, the test accuracy will be
+of K/L fixed (Table 12). We evaluate these two experiments              lower than the undefended model for small values of L as the
+on Purchase100. We first discuss the performance of Split-AI.           ensemble performance of L is poor. As L increases, the test
+From a privacy perspective, we find that for direct single-query        accuracy will increase because of ensemble of L models but
+attacks, all settings of K and L in Split-AI limit the attack           such improvement is limited: the test accuracy is nearly same
+accuracy around a random guess. From a utility perspective,             for K = 25, L = 10 and K = 50, L = 20.
+when L is smaller with fixed K, each sub-model is trained                 We next discuss the performance of SELENA. As the fi-
+
+
+                                                                   23
+Table 10: Ablation study on architectures for CIFAR100. AdvReg refers to adversarial regularization. The last column is the
+highest attack accuracy for each row, i.e. for a specific defense on one dataset, the highest attack accuracy that MIAs can achieve,
+which gives an overview of comparison: the lower the best attack accuracy, lower the membership inference threat. For each
+dataset, the defense which has the lowest corresponding attack accuracy is bold in the column of best direct single-query attack,
+best label-only and best attack.
+
+                                                                      best direct        best
+                                             acc on      acc on                                     best adaptive
+         architectures      defense                                  single-query     label-only                      best attack
+                                          training set   test set                                      attack
+                                                                        attack          attack
+                            None            99.98%       77.0%            74.8%            69.9%         N/A            74.8%
+                          MemGuard          99.98%       77.0%            68.7%            69.9%         N/A            69.9%
+          ResNet-18
+                           AdvReg            86.9%       71.5%            58.6%            59.0%         N/A            59.0%
+                          SELENA             78.1%       74.6%            55.1%            54.0%        58.3%           58.3%
+                            None            99.97%       74.3%            71.1%            73.6%         N/A            73.6%
+                          MemGuard          99.97%       74.3%            64.8%            73.6%         N/A            73.6%
+           VGG-16          AdvReg            95.4%       70.3%            64.9%            67.2%         N/A            67.2%
+                          SELENA             75.3%       71.1%            54.7%            55.5%        57.3%           57.3%
+
+
+nal protected model in SELENA learns the knowledge trans-                 achieve higher classification accuracy than SELENA at the
+ferred from the Split-AI, it has also similar performance for L           cost of membership privacy:
+ranging from 5 to 7, and with further increases in L, the test
+accuracy of SELENA also drops. For MIA accuracy, when K                                       ysoft = (1 − λ)FθI + λy                     (1)
+is kept fixed, MIA accuracy decreases as L increases. When                Here λ is a hyper-parameter ranging from 0 to 1, which con-
+the ratio of K/L is fixed, for K = 25, L = 10 and K = 50,                 trols the ratio of outputs from Split-AI and ground truth labels
+L = 20, the MIA accuracy is similar. This is because when                 for training set. When λ = 0, this is equivalent to SELENA;
+L is relative large, it’s easier for Self-Distillation to train a         when λ = 1, this is equivalent to undefended model.
+model which mimics Split-AI: when a single sub-model is
+trained with a appropriate portion of data, it will have a good               0.90
+test accuracy which serves as an enabler for Self-Distillation.
+   Keeping computational overhead, utility and privacy in                     0.85
+mind, we need L to be large enough and a proper pro-                          0.80
+portion of K to ensure that each sub-model is trained
+with enough data and benefits from averaging while en-
+                                                                              0.75
+                                                                                              test acc
+abling Self-Distillation to mimic the performance of Split-                   0.70            best MIA accuracy
+AI. However, we should not simply increase L without any                      0.65
+limitations while keeping K/L fixed, referring to the compu-
+tation overhead discussed in Section 7.1. In our experiments,                 0.60
+we use K = 25, L = 10 for all three datasets.                                 0.55
+                                                                              0.50
+                                                                                     0.0      0.2     0.4       0.6     0.8         1.0
+F    An Optional Parameter for Soft Labels in
+     Self-Distillation for Trade-off between Util-
+     ity and Membership Privacy                                           Figure 6: The change of classification accuracy with λ and
+                                                                          change of best MIA classification accuracy with λ. When λ =
+The (test) classification accuracy of SELENA is 2.0% ∼ 3.9%               0, this is equivalent to SELENA; when λ = 1, this is equivalent
+lower than undefended model on Purchase100 and 2.4% ∼                     to undefended model.
+3.2% lower than undefended model on CIFAR100. We now
+consider an alternative design choice for soft labels of training            We evaluate this alternative soft labels approach on Pur-
+set in Self-Distillation: instead of only using output from Split-        chase100 and present the classification accuracy as well as
+AI to optimize for privacy, we now combine the outputs from               the best MIA attack accuracy (across multiple attack types) as
+Split-AI and the ground truth label together as soft labels in            a function of training epoch in Figure 6. The best attack accu-
+Self-Distillation. This results in a trade-off which can help             racy is the highest accuracy among direct single-query attack,
+
+
+                                                                     24
+                              Table 11: Split-AI and SELENA against direct single-query attack for K = 25 on Purchase100.
+
+                     L                    5           6            7                      8           9          10         11                    12          13         14        15
+  Split-AI FθI single
+   model accuracy                      81.3%      80.8%        80.1%                   79.5%       78.7%       77.9%    77.1%                    75.7%     75.2%        73.8%    72.6%
+      on test set
+   Split-AI FθI acc
+                                       83.8%      83.9%        83.5%                   83.5%       83.1%       83.0%    82.7%                    82.3%     82.0%        81.5%    81.0%
+     on test set
+      best direct
+     single-query                      50.4%      50.4%        50.6%                   50.5%       50.5%       50.3%    50.7%                    50.7%     50.3%        50.7%    50.6%
+  attack against FθI
+  SELENA FθII acc
+                                       79.8%      79.9%        79.9%                   79.5%       79.3%       79.3%    78.8%                    78.5%     78.1%        77.8%    77.3%
+     on test set
+      best direct
+     single-query                      55.7%      55.0%        54.6%                   54.5%       53.9%       53.3%    52.9%                    52.0%     52.3%        51.8%    51.6%
+  attack against FθII
+
+
+                  0.64                SELENA Adaptive Attack                   0.64           SELENA Adaptive Attack                      0.64          SELENA Adaptive Attack
+                  0.62                SELENA Best Attack                       0.62           SELENA Best Attack                          0.62          SELENA Best Attack
+                  0.60                AdvReg Best Attack                       0.60           AdvReg Best Attack                          0.60          AdvReg Best Attack
+     Attack Acc
+
+
+
+
+                                                                  Attack Acc
+
+
+
+
+                                                                                                                             Attack Acc
+                  0.58                                                         0.58                                                       0.58
+                  0.56                                                         0.56                                                       0.56
+                  0.54                                                         0.54                                                       0.54
+                  0.52                                                         0.52                                                       0.52
+                  0.50                                                         0.50                                                       0.50
+                         0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9                          0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9                        0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9
+
+                               (a) Purchase100                                                  (b) Texas100                                             (c) CIFAR100
+
+
+Figure 7: Impact of training set size used by attacker to train shadow Split-AI on adaptive attacks. α in Figure 7 is the ratio of
+training samples used by attacker to train shadow Split-AI.
+
+
+Table 12: Split-AI and SELENA against direct single-query                                                 lower than adversarial regularization, recall that the best MIA
+attack for K/L = 5/2 on Purchase100.                                                                      accuracy against adversarial regularization on Purchase100 is
+                                                                                                          57.4%), then λ = 0, 0.1, 0.2 all satisfy the requirement. We ob-
+                                        single model           acc on                   best              serve that λ = 0.1 increases classification accuracy by about
+    model                     K, L
+                                        acc on test set        test set                attack             1% and λ = 0.2 increases classification accuracy by about 2%
+                                                                                                          compared to SELENA.
+                              5, 2            78.1%            80.9 %                 50.5%
+  Split-AI                   25, 10           77.9%            83.0%                  50.3%
+                             50, 20           77.9%            83.5%                  50.4%               G    Detailed Analysis of Adaptive Attacks
+                              5, 2            N/A              77.7%                  55.3%
+  SELENA                     25, 10           N/A              79.3%                  53.3%               We note that the number of training samples known by at-
+                             50, 20           N/A              79.2%                  53.2%               tacker will impact the quality of outputs generated by at-
+                                                                                                          tacker’s shadow Split-AI. For example, if the attacker knows
+                                                                                                          all member samples, though not practical for the membership
+                                                                                                          inference attack problem, the confidence of shadow Split-AI’s
+label-only attacks and adaptive attacks (attacker will estimate                                           output is similar to that of defender’s Split-AI’s output. In
+soft labels according to Equation (1)). We can now better con-                                            contrast, knowing only part of member samples will lead to
+trol the trade-off between utility and membership privacy: if                                             the result that the confidence of shadow Split-AI’s output is
+the desired MIA accuracy is no more than 56% (which is still                                              lower than that of defender Split-AI’s output.
+
+
+                                                                                                    25
+   To understand adaptive attacks thoroughly, we vary the             supports our statements in Section 7.3: (1) Model stacking
+number of member samples known by the attacker. Attacker              suffers a drop in test accuracy as it requires a disjoint subset
+will use all these member samples to train shadow Split-AI            of data for each module. (2) Disjoint dataset partition alone
+and the attacker goal is still to identify remaining unknown          is not enough to protect membership privacy if the outputs in
+member samples and the baseline random guess is 50% under             the first layer are directly combined as inputs to the second
+the setting that the number of members and non-members                layer.
+used to train and evaluate the attack model are the same.
+   Figure 7 presents the performance of adaptive attacks as a
+function of size of training samples used by attacker to train
+shadow Split-AI including the best attack accuracy across
+multiple attacks (direct single-query/label-only/adaptive at-
+tack for SELENA and direct single-query/label-only attack
+for adversarial regularization) as well as the adaptive attack
+for SELENA. α in Figure 7 is the ratio of training samples
+used by attacker to train shadow Split-AI. Figure 7 shows
+that for all three datasets, the adaptive attack accuracy in-
+creases as the increasing number of training samples used to
+train attacker’s shadow Split-AI. Specifically, for Texas100
+dataset, when α ≤ 0.5, the adaptive attack is lower than other
+two MIAs. Our SELENA performs well across different α
+settings: for Purchase100 and Texas100, the adaptive attack
+accuracy is lower than best MIA attack against adversarial
+regularization for all αs. For CIFAR100, we can see that the
+adaptive attack accuracy against SELENA is lower than the
+best attack accuracy for CIFAR100 against adversarial reg-
+ularization for α ≤ 0.6 and slightly higher (around 2% at
+α = 0.9) than adversarial regularization for α ≥ 0.7.
+
+
+H     Comparison with Model Stacking
+
+Table 13: Comparison of SELENA and Model Stacking (MS)
+against direct single-query attack.
+
+                               acc on
+                                         acc on      best
+     dataset      defense     training
+                                         test set   attack
+                                 set
+                 SELENA        82.7%     79.3%      53.3%
+ Purchase100       MS          84.3%     73.6%      62.4%
+                 SELENA        58.8%     52.6%      54.8%
+    Texas100       MS          60.5%     46.3%      63.8%
+                 SELENA        78.1%     74.6%      55.1%
+    CIFAR100       MS          80.6%     66.5%      63.2%
+
+   Table 13 presents the comparison between our defense and
+model stacking against direct single-query attack. The classi-
+fication accuracy of model stacking is lower than SELENA:
+5.7% lower on Purchase100, 6.3% lower on Texas100 and
+8.1% lower on CIFAR100, while the direct single-query MIA
+accuracy against model stacking is higher than that against
+our defense: 9.1% higher on Purchase100, 9.0% higher on
+Texas100 and 8.1% higher on CIFAR100. This experiment
+
+
+                                                                 26
+

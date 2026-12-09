@@ -1,0 +1,1051 @@
+                                                                    To Appear in the 35th AAAI Conference on Artificial Intelligence, 2021
+
+
+                                          Membership Privacy for Machine Learning Models Through Knowledge Transfer
+                                                                                     Virat Shejwalkar        Amir Houmansadr
+                                                                                           University of Massachusetts Amherst
+                                                                                           {vshejwalkar, amir}@cs.umass.edu
+arXiv:1906.06589v3 [cs.LG] 31 Dec 2020
+
+
+
+
+                                                                     Abstract                                  the focus of our work. An MIA adversary with a blackbox
+                                                                                                               or whitebox access to a target model aims to determine if
+                                           Large capacity machine learning (ML) models are prone
+                                           to membership inference attacks (MIAs), which aim to in-
+                                                                                                               a given target sample belonged to the private training data
+                                           fer whether the target sample is a member of the target             of the target model or not. MIAs are able to distinguish the
+                                           model’s training dataset. The serious privacy concerns due to       members from non-members by learning the behavior of the
+                                           the membership inference have motivated multiple defenses           target model on member versus non-member inputs. They
+                                           against MIAs, e.g., differential privacy and adversarial regu-      use different features of the target model for this classifica-
+                                           larization. Unfortunately, these defenses produce ML models         tion, e.g., model predictions (Shokri et al. 2017), model loss,
+                                           with unacceptably low classification performances.                  and gradients of the model parameters for given input (Nasr,
+                                           Our work proposes a new defense, called distillation for mem-       Shokri, and Houmansadr 2019). MIAs are particularly more
+                                           bership privacy (DMP), against MIAs that preserves the util-        effective against deep neural networks (Shokri et al. 2017;
+                                           ity of the resulting models significantly better than prior de-     Salem et al. 2019), because, with their large capacities, such
+                                           fenses. DMP leverages knowledge distillation to train ML            models can better memorize their training data.
+                                           models with membership privacy. We provide a novel crite-
+                                           rion to tune the data used for knowledge transfer in order to          Recent work has investigated several defenses against
+                                           amplify the membership privacy of DMP.                              membership inference attacks. In order to provide the worst
+                                           Our extensive evaluation shows that DMP provides signif-            case privacy guarantees, Differential Privacy (DP) based de-
+                                           icantly better tradeoffs between membership privacy and             fenses add very large amounts of noise to the learning ob-
+                                           classification accuracies compared to state-of-the-art MIA          jective or model outputs (Papernot et al. 2017; Chaudhuri,
+                                           defenses. For instance, DMP achieves ∼100% accuracy                 Monteleoni, and Sarwate 2011) . This results in models with
+                                           improvement over adversarial regularization for DenseNet            unacceptable tradeoffs between privacy and utility (Jayara-
+                                           trained on CIFAR100, for similar membership privacy (mea-           man and Evans 2019), therefore questioning their use in
+                                           sured using MIA risk): when the MIA risk is 53.7%, adver-           practice. Sablayrolles et al. (Sablayrolles et al. 2019) showed
+                                           sarially regularized DenseNet is 33.6% accurate, while DMP-         that membership privacy is a weaker notion of privacy
+                                           trained DenseNet is 65.3% accurate.
+                                                                                                               than DP, which improves with generalization of ML mod-
+                                                                                                               els. Similarly, Nasr et al. (Nasr, Shokri, and Houmansadr
+                                                              1    Introduction                                2018) proposed adversarial regularization targeted to de-
+                                         The remarkable performance of machine learning (ML) in                feat MIAs by improving the target model’s generalization.
+                                         solving many classification tasks has facilitated its adoption        However, as we demonstrate, the adversarial regulariza-
+                                         in various domains ranging from recommendation systems                tion and other state-of-the-art regularizations, including la-
+                                         to critical health-care management. Many ML-as-a-Service              bel smoothing (Szegedy et al. 2016) and dropout (Srivastava
+                                         platforms (e.g., Google API, Amazon AWS) enable novice                et al. 2014), fail to provide acceptable membership privacy-
+                                         data owners to train ML models and release the models ei-             utility tradeoffs (simply called ‘tradeoffs’ here onward).
+                                         ther as a blackbox prediction API or as model parameters              Memguard (Jia et al. 2019), a blackbox defense, improves
+                                         that can be accessed in whitebox fashion.                             model utility, but it cannot protect the model from white-
+                                            ML models are often trained on data with sensitive user            box MIAs and even the simple threshold based MIAs (Yeom
+                                         information such as clinical records and personal photos.             et al. 2018). In summary, existing defenses against MIAs
+                                         Hence, ML models trained using sensitive data can leak                offer poor tradeoffs between model utility and membership
+                                         private information about their data owners. This has been            privacy.
+                                         demonstrated through various inference attacks (Fredrikson,              To this end, our work proposes a defense against MIAs
+                                         Jha, and Ristenpart 2015; Hitaj, Ateniese, and Pérez-Cruz            that significantly improves the tradeoffs compared to prior
+                                         2017; Carlini et al. 2018) , and most notably the member-             defenses. That is, for a given degree of membership pri-
+                                         ship inference attack (MIA) (Shokri et al. 2017) which is             vacy (i.e., MIA resistance), our defense produces models
+                                         Copyright © 2021, Association for the Advancement of Artificial       with significantly higher classification performances com-
+                                         Intelligence (www.aaai.org). All rights reserved.                     pared to prior defenses. Our defense, called Distillation for
+Membership Privacy (DMP), leverages knowledge distilla-           the transferability of MIAs across datasets. These works re-
+tion (Hinton, Vinyals, and Dean 2014), which transfers the        lied on the blackbox features of target models, e.g., model
+knowledge of large models to smaller models, and is primar-       predictions to mount MIAs. (Nasr, Shokri, and Houmansadr
+ily used for model compression. Intuitively, DMP protects         2019) proposed to use whitebox features of target models,
+membership privacy by thwarting the access of the resulting       e.g., model gradients, along with the blackbox features, to
+models to the private training data. The first pre-distillation   further enhance the MIA accuracy. Above works used gen-
+phase of DMP trains an unprotected model on the private           eralization gap (i.e., difference in train and test accuracy)
+training data without any privacy protection. Next, in dis-       of target models to mount strong MIAs. The more recent
+tillation phase, DMP selects/generates reference data and         MIA literature focuses on deriving features that can better
+transfers the knowledge of the unprotected model into pre-        distinguish the behavior of target models on members and
+dictions of the reference data. In the final post-distillation    non-members (Leino and Fredrikson 2019; Song and Mittal
+phase, DMP trains a protected model on the reference data         2020).
+labeled in the previous phase. Unlike conventional distilla-      Defenses against membership inference attacks. MIAs
+tion, we use the same architectures for the unprotected and       exploit differences in behaviors of target models on mem-
+protected models.                                                 bers and non-members. Regularization techniques, includ-
+    Similar to adversarial regularization and PATE, DMP as-       ing dropout and label smoothing, reduce the difference in
+sumes access to a possibly sensitive and “unlabeled” refer-       terms of accuracies of the target model on members and non-
+ence data drawn from the same distribution as the “labeled”       members, and mitigate MIAs to some extent (Shokri et al.
+private training data, and uses such reference data to train      2017). (Nasr, Shokri, and Houmansadr 2018) proposed ad-
+its final models; the reference data is not publicly available.   versarial regularization (AdvReg) tailored to defeat MIAs.
+This is a highly realistic assumption as typical model gen-       AdvReg simultaneously trains the target and attack models
+erating entities (e.g., banks) possess huge amounts of “unla-     in a game theoretic manner, and regularizes the target model
+beled” data (but limited labeled data due to the expensive la-    using the accuracy of the attack model. The final target mod-
+beling process). Furthermore, we show that this assumption        els that use above regularization defenses can be deployed
+can be relaxed by synthesizing reference data using genera-       in whitebox manner, i.e., similar to DMP, they are white-
+tor networks (Micaelli and Storkey 2019). While some prior        box defenses. Hence, we thoroughly compare our DMP de-
+work (Papernot et al. 2017) combined distillation and DP          fense with all these regularization techniques. However, as
+to protect data privacy, our work is the first to study the       shown in (Song and Mittal 2020) and seen from the origi-
+promise of knowledge distillation as the sole technique to        nal work (Nasr, Shokri, and Houmansadr 2018), AdvReg is
+train membership privacy-preserving models. Our key con-          not an effective defense, because it either fails to mitigate
+tributions are summarized below:                                  MIA or incurs large drops in model utility (classification ac-
+- We propose a defense against MIAs, called Distillation          curacy). Jia et al. (2019) proposed MemGuard, a blackbox
+  for Membership Privacy (DMP).                                   defense that adds noise to the output of the target model
+                                                                  such that the noisy output is both accurate and fools the
+- Given an unprotected model trained on a private training        given MIA attack model. However, MemGuard does not de-
+  data and a reference sample, we provide a novel result          fend against the simplest of threshold based attacks (Yeom
+  that the lower the entropy of prediction of the model on        et al. 2018; Sablayrolles et al. 2019). We omit MemGuard
+  the reference sample, the lower the sensitive membership        and other blackbox defenses, e.g., top-k predictions (Shokri
+  information in the prediction. We use this result to selec-     et al. 2017), from evaluations.
+  t/generate appropriate reference data so as to improve the         Differential privacy based defenses such as DP-
+  membership privacy due to DMP.                                  SGD (Abadi et al. 2016) and PATE (Papernot et al. 2017) are
+- We perform an extensive evaluation of DMP to show               whitebox defenses and provide strong theoretical member-
+  the state-of-the-art tradeoffs between membership privacy       ship privacy guarantees. However, as (Jayaraman and Evans
+  and model accuracy of DMP. For instance, at a fixed high        2019) show—and we confirm in our work—target models
+  degrees of membership privacy, DMP achieves 30% to              trained using DP-SGD and PATE have prohibitively low
+  140% higher classification accuracies compared to state-        classification accuracies rendering them unusable.
+  of-the-art defenses across various classification tasks.
+                                                                                     3    Preliminaries
+                   2    Related Work
+                                                                  Knowledge distillation. (Buciluǎ, Caruana, and Niculescu-
+Membership inference attacks. (Shokri et al. 2017) intro-         Mizil 2006) and (Ba and Caruana 2014) proposed knowl-
+duced membership inference attacks (MIAs). Given a target         edge distillation, which uses the outputs of a large teacher
+model trained on a private training data and a target sam-        model to train a smaller student model, in order to compress
+ple, MIA adversary aims to infer whether the target sam-          large models to smaller models. The outputs used for distil-
+ple is a member of the private training data. (Shokri et al.      lation can vary, e.g., (Hinton, Vinyals, and Dean 2014) use
+2017) proposed to train a neural network to distinguish the       class probabilities generated by the teacher as the outputs,
+features of the target model on members and non-members.          while (Romero et al. 2014) use the intermediate activations
+They assumed a partial access to the private trainin data.        along with class probabilities of the teacher. It is well es-
+(Salem et al. 2019) relaxed this assumptions and showed           tablished that knowledge distillation produces students with
+accuracies similar to their teachers (Crowley, Gray, and                     4    Our Proposed Defense: DMP
+Storkey 2018; Zagoruyko and Komodakis 2016). This also             Now, we present our defense Distillation For Membership
+allows DMP to produce highly accurate target models. Note          Privacy (DMP), which is motivated by the poor membership
+that, although we use term “distillation”, DMP uses teacher        privacy-utility tradeoffs provided by existing MIA defenses
+and student models of the same sizes, because DMP is not           (§ 2). First, we give an intuition behind DMP and detail the
+concerned with the size of the resulting model.                    DMP training. Finally, to achieve the desired tradeoffs, we
+Membership inference attacks. Below we give the threat             give a criterion to tune the selection or generation (e.g., using
+model and MIA methodology that we consider in this work.           GANs) of reference data used in DMP.
+Threat model. The primary goal of the adversary is to in-          Notations. Dtr is a private training data. An ML model
+fer the membership of a target sample (x, y) in the private        trained on Dtr without any privacy protections is called un-
+training data Dtr of a target model θ. Our DMP defense             protected model, denoted by θup . An ML model is called
+uses private, unlabeled reference data Xref for knowledge          protected model, denoted by θp , if it protects Dtr from MIAs.
+transfer, which itself could be privacy sensitive, hence, we       For knowledge transfer, DMP uses an unlabeled and possi-
+consider a secondary goal to infer membership of a target          bly private reference dataset which is disjoint from Dtr ; as
+sample in Xref . Following the previous works, we assume           the reference data is unlabeled, we denote it by Xref . We
+a strong adversary with the knowledge of: target model pa-         denote the soft label of θ on x, i.e., θ(x), by θx .
+rameters (the strongest whitebox case), half of the members        Main intuition of DMP. (Sablayrolles et al. 2019) show
+of Dtr and equal number of non-members. Similarly, to as-          that θ trained on a sample z (short for (x, y)) provides (, δ)
+sess the MIA risk to Xref , we assume that the adversary has       membership privacy to z if the expected loss of the models
+half of the members of Xref and the equal number of non-           not trained on z is -close to the loss of θ on z, with proba-
+members. Note that, the assumptions on the partial availabil-      bility at least 1 − δ. They assume a posterior distribution of
+ity of private Dtr and private Xref facilitates the assessment     the parameters trained on a given data D = {z1 , .., zn } to
+of defenses under a very strong adversary. The adversary can       be:
+                                                                                                           n
+compute various whitebox and blackbox features of the tar-                                                X
+                                                                                 P(θ|z1 , ..., zn ) ∝ exp(    `(θ, zi ))         (3)
+get model and train an attack model. The adversary cannot
+                                                                                                           i=1
+poison Xref as it is not publicly available.
+                                                                   Consider a neighboring dataset D0 = {z1 , .., zj0 , .., zn } of
+Methodology. Consider a target model θ and a sample                D, which is obtained by modifying at most one sample of
+(x, y). MIAs exploit the differences in the behavior of θ on       D (Ding et al. 2018). (Sablayrolles et al. 2019) show that,
+members and non-members of the private Dtr . Therefore,            to provide membership privacy to zj , the log of the ratio of
+MIAs train a binary attack model to classify target samples        probabilities of obtaining the same θ from D and D0 should
+into members and non-members. Such attack models can be            be bounded, i.e., (4) should be bounded.
+neural networks (Shokri et al. 2017; Salem et al. 2019) or
+simple thresholding functions where threshold is tuned for                             P(θ|D)
+maximum attack performance (Yeom et al. 2018; Sablay-                            log            = |`(θ, zj ) − `(θ, zj0 )|        (4)
+                                                                                       P(θ|D0 )
+rolles et al. 2019; Song and Mittal 2020). The adversary
+computes various features of θ for given (x, y), e.g., predic-        (4) implies that, if θ was indeed trained on zj , then to
+tion θ(x, y), θ’s loss on (x, y), and the gradients of the loss.   provide membership privacy to zj , the loss of θ on zj should
+The adversary combines these features to form F (x, y, θ).         be same as the loss on any non-member sample zj0 .
+The attack model h takes F (x, y, θ) as its input and outputs         DMP is a strong meta-regularization technique built on
+the probability that (x, y) is a member of Dtr . Let PrDtr and     this intuition. DMP aims to protect its target models against
+Pr\Dtr be the conditional probabilities of the members and         the membership inference attacks that exploit the gap be-
+non-members of Dtr , respectively. Hence, the expected gain        tween the target model’s losses on the members and non-
+of the attack model for the above setting is given by:             members, by reducing the gap.
+                                                                      DMP achieves this via knowledge transfer and restricts
+ Gθ (h) =     E [log(h(F ))] +         E [log(1 − h(F ))] (1)      the direct access of θp to the private Dtr , which significantly
+            (x,y)                     (x,y)                        reduces the membership information leakage to θp . How-
+            ∼PrDtr                   ∼Pr\Dtr
+                                                                   ever, unlike existing knowledge transfer, DMP proposes an
+                                                                   entropy-based criterion to select/generate Xref . Simply put,
+In practice, the adversary knows only a finite set of the mem-     soft labels of the unprotected model θup on Xref should have
+bers D and non-members D0A required to train h, hence              low entropy and the Xref should be far from decision bound-
+computes the above gain empirically as:                            aries of θup , i.e., far from Dtr , in the input feature space. In-
+                     X log(h(F ))          X log(1 − h(F ))        tuitively, such samples are easy to classify and none of the
+  GθDA ,D0A (h) =                      +                           members of Dtr significantly affects their predictions, and
+                             |DA |                 |D0A |          therefore, these predictions do not leak membership infor-
+                     (x,y)                 (x,y)
+                     ∈D A                  ∈D 0A                   mation of any particular member.
+                                                            (2)    Details of the DMP technique. We now detail the three
+                                                                   phases of our DMP defense depicted in Figure 1. In pre-
+Finally, the adversary solves for h∗ that maximizes (2).           distillation phase (step (1) in Figure 1), DMP trains θup on
+          Labeled private              Unlabeled
+           Training data             reference data
+                                                                                         Romero et al. 2014).
+                                                                            Final
+ Label space                Feature space
+                                                                       protected model
+                                                                                         Fine-tuning the DMP defense. As mentioned before, the
+                                                                                         appropriate choice of reference data Xref is important to
+                                                                                         achieve the desired privacy-utility tradeoffs in DMP. In this
+                                                                                         section, we show that Xref with low entropy predictions of
+                1
+                                        2.1                                3             unprotected model θup strengthens membership privacy and
+                                                   2.2                                   derive an entropy-based criterion to select/generate Xref .
+                                                                                         Proposition 1. Consider θup trained on a private Dtr .
+                    Unprotected model                                                    Then, the membership leakage about Dtr through predic-
+                                                                                         tions θup (Xref ) can be reduced by selecting/generating Xref
+Figure 1: Distillation for Membership Privacy (DMP) de-                                  that are far from Dtr in input feature space with respect to
+fense. (1) In pre-distillation phase, DMP trains an unpro-                               some Lp distance and whose predictions, θup (Xref ), have
+tected model θup on the private training data without any                                low entropies.
+privacy protection. (2.1) In distillation phase, DMP uses
+θup to select/generate appropriate reference data Xref that                              Sketch of proof of Proposition 1. Due to space limitations,
+minimizes membership privacy leakage. (2.2) Then, DMP                                    we defer the detailed proof to Appendix and provide its
+transfers the knowledge of θup by computing predictions of                               sketch here. Consider two training datasets Dtr and Dtr0 such
+                           Xref
+θup on Xref , denoted by θup    . (3) In post-distillation phase,                        that Dtr0 ← Dtr − z, and Xref . Then, the log of the ratio of
+                                                         Xref                            the posterior probabilities of learning the exact same param-
+DMP trains the final protected model θp on (Xref , θup        ).
+                                                                                         eters θp using DMP is given by (11). Observe that, R is an
+                                                                                         extension of (4) to the setting of DMP, where θp is trained
+the private training data, Dtr , using standard SGD optimizer,                                                                          Xref
+e.g., Adam. Such unprotected θup is highly susceptible to                                via the knowledge transferred using (Xref , θup     ), instead of
+MIA due to large generalization error, i.e., difference be-                              directly training on Dtr . (Sablayrolles et al. 2019) argue to
+tween train and test accuracies (Shokri et al. 2017; Yeom                                reduce this ratio to improve membership privacy. Hence, we
+et al. 2018).                                                                            want to obtain Xref which reduces R when Dtr , Dtr0 , and θp
+   Next, in distillation phase (step (2.1) in Figure 1), DMP                             are kept constant. We note that, although similar in appear-
+obtains Xref required to transfer the knowledge of θup in                                ance to differential privacy, R is defined only for the given
+θp . Note that, Xref is unlabeled and cannot be used directly                            private dataset, Dtr .
+for any learning. Then, we compute soft labels of Xref , i.e.,                                                                                  
+  Xref
+θup    = θup (Xref ) (step (2.2) in Figure 1). There are two key                                R = log Pr(θp |Dtr , Xref )/Pr(θp |Dtr0 , Xref )       (7)
+factors of the distillation phase that allow us to tune DMP
+                                                                                           Next, we modify R as:
+and achieve the desired privacy-utility tradeoffs. First, the
+                                       Xref
+lower the entropy of predictions θup        , the lower the mem-                                    1 X              x                      0x
+bership leakage through Xref and vice-versa. Such low en-                                  R= −            LKL ((x, θup ); θp ) − LKL ((x, θup ); θp )
+                                                                                                   T
+tropy predictions are characteristics of the members of Dtr ,                                              x∈Xref
+however, non-members with low entropy can be obtained (or                                                                                                (8)
+generated using GANs (Micaelli and Storkey 2019)) due to                                      1 X       x                 0x
+large input feature space. Second, using higher softmax tem-                                ≤     LKL (θup kθpx ) − LKL (θup kθpx )                      (9)
+                          Xref
+                                                                                              T
+peratures to compute θup       reduces membership leakage, but                                    x∈Xref
+
+may reduce accuracy of the final model, and vice-versa.                                  where θup and θup0
+                                                                                                              are trained on Dtr and Dtr0 , respectively.
+   Finally, in Post-distillation phase (step (3) in Figure 1),                           Note that, (12) holds due to the assumption in (3) and the
+                                                      Xref
+DMP trains a protected model θp on (Xref , θup             ) using                       KL-divergence loss used to train θp in DMP. (13) follows
+Kullback-Leibler divergence loss defined in (5). In (5), y is                            from (12) because |a + b| ≤ |a| + |b|. Therefore, minimizing
+the target soft label. The final θp is obtained by solving (6).                          (13) implies minimizing (11). Thus, to improve membership
+                                    c−1
+                                                                                         privacy due to θp , Xref is obtained by solving (14).
+                                    X y 
+                                           i
+               LKL (x, y) =    yi log                                              (5)       ∗
+                                                                                                         1 X
+                                                                                                                             x                 0x
+                                                                                                                                                         
+                         i=0
+                                      θ p (x) i                                            Xref = argmin               LKL (θup kθpx ) − LKL (θup kθpx )
+                                                                                                  Xref ∈X T         x∈Xref
+                         1           X
+           θp = argmin                          LKL (x, y)                         (6)                                                                (10)
+                   θ   |Xref |             X
+                                            (x,y)∈(Xref ,θup   ref )
+                                                                                                                                          x      0x
+                                                                                            The objective of (14) is minimized when θup      = θup  ∀x ∈
+   Due to KL-divergence loss in (6), the resulting model,                                Xref and is very intuitive: It implies that, z (i.e., Dtr − Dtr0 )
+θp , perfectly learns the behavior of θup on the Xref . Further-                         enjoys stronger membership privacy when the reference
+more, Xref being a representative non-member data, i.e.,                                 data, Xref , are such that the distributions of outputs of θup
+                                                                                               0
+test data, we expect that the test accuracies of θp and θup                              and θup on Xref are not affected by the presence of z in Dtr .
+are close, and that the final DMP models will not suffer                                    Next, we simplify (14) by replacing LKL with closely
+significant accuracy reductions (Ba and Caruana 2014;                                    related cross-entropy loss LCE . This simplification can be
+                                                                                                                                                      tient. For Purchase and Texas we use fully connected (FC)
+Membership inference risk
+
+
+                                                                                          90       Generalization gap       16                        networks.
+
+
+
+
+                                                                       Train/ Test Accuracy
+
+
+
+
+                                                                                                                                 Generalization gap
+                                                                                                   Train accuracy
+                            58                                                                     Test accuracy            14                        CIFAR10 and CIFAR100 (Krizhevsky and Hinton 2009)
+                                                                                          80
+                                                                                                                            12                        are popular image classification datasets, each has size 50k
+                            56                                                                                                                        and 32 × 32 color images. We use Alexnet, DenseNet-12
+                                                                                                                            10                        (with 0.77M parameters), and DenseNet-19 (with 25.6M pa-
+                                                                                          70
+                                                                                                                            8                         rameters) models for CIFAR100, and Alexnet for CIFAR10.
+                            54
+                                                                                                                                                      Following previous works, we measure the test accuracy of
+                                 2.8 3.0 3.2 3.4 3.6 3.8 4.0 4.2 4.4                           3        3.5             4                             the target models as their utility.
+                                       Average Xref entropy                                    Average Xref entropy
+                                                                                                                                                      Sizes of dataset splits. The dataset splits are given in Ta-
+                            Figure 2: The lower the entropy of predictions of unpro-
+                                                                                                                                                      ble 1. For Purchase and Texas tasks, we use Dref of size 10k
+                            tected model on Xref , the higher the membership privacy.
+                                                                                                                                                      and select Xref of size 10k from the remaining data using our
+                            easily validated using Xref whose ground truth labels are                                                                 entropy-based criterion. For CIFAR datasets, we use Dref of
+                            known. Specifically, we randomly sample Dtr and Xref from                                                                 size 25k and due to small sizes of these datasets, use the
+                            Purchase100 dataset, and compute θup and θp using DMP.                                                                    entire remaining 25k data as Xref . The ‘Attack training’ (de-
+                                                                0
+                            Next, for some z ∈ Dtr , we train θup   on Dtr0 . Then, for each                                                          scribed shortly) column shows the MIA adversary’s knowl-
+                            x ∈ Xref , we compute ∆LKL as in (14) and use the available                                                               edge of members and non-members of Dtr . Following all the
+                            ground truth label of x to compute ∆LCE . Finally, we show                                                                previous works, we assume that the adversary knows 50% of
+                            that ∆LKL and ∆LCE are strongly correlated for all z ∈ Dtr .                                                              Dtr . Further experimental details are provided in Appendix.
+                               Next, we use the linear approximation given by (Koh and
+                            Liang 2017) for the difference in LCE of a pair of models                                                                                            DMP training       Attack training
+                            trained with and without a sample to simplify (14). Then the                                                                        Dataset
+                                                                                                                                                                                 |Dtr |   |Xref |    |D|      |D0 |
+                            result of Proposition 1 follows after a few simple mathemat-                                                                      Purchase (P)      10000     10000     5000     5000
+                            ical manipulations.                                                                                                                 Texas (T)       10000     10000     5000     5000
+                                                                                                                                                            CIFAR100 (C100)     25000     25000     12500    8000
+                            Empirical verification of Proposition 1. We randomly pick                                                                        CIFAR10 (C10)      25000     25000     12500    8000
+                            Dtr of size 10k from Purhcase100 data and train θup . Then,
+                            we sort the rest of Purhcase100 data based on entropy of the                                                              Table 1: All the dataset splits are disjoint. D, D0 data are the
+                            predictions of θup on the data. We form first Xref using the                                                              members and non-members of Dtr known to MIA adversary.
+                            first 10k data with the lowest entropies, second Xref using
+                            the following 10k data, and so on. Finally we train multiple                                                              5.2   Membership inference attacks
+                            protected models, θp ’s, using each of the Xref ’s. Figure 2
+                            (left) shows the increase in the MIA risk and Figure 2 (right)                                                            We briefly review the four MIAs we use for evaluations. Fol-
+                            shows the increase in the classification performance of θp                                                                lowing previous works, we use the accuracy of MIAs on tar-
+                            with the increase in average entropy of the Xref used. This                                                               get models as a measure of their membership privacy.
+                            tradeoff is because, although the higher entropy predictions
+                            contain more useful information (Nayak et al. 2019; Hinton,                                                               Bounded loss (BL) attack (Yeom et al. 2018) decides
+                            Vinyals, and Dean 2014) and lead to high accuracy of θp ,                                                                 membership using a threshold on the target model’s loss on
+                            they also contain higher membership information about Dtr                                                                 the target sample. When 0-1 loss is used, the attack accu-
+                            and lead to higher MIA risk.                                                                                              racy is simply the difference in training and test accuracy of
+                                                                                                                                                      target model. We denote BL attack accuracy by Abl .
+                                                  5      Experimental Setup                                                                           NN attack (Salem et al. 2019) uses a shadow dataset ds
+                                                                                                                                                      drawn from the same distribution as Dtr . The attacker splits
+                            5.1      Datasets and target model architectures                                                                          ds in d0s and d00s , trains a shadow model θs on d0s , computes
+                            We use four datasets and corresponding model architectures                                                                predictions of θs on d0s and d00s , labels the predictions of d0s
+                            that are consistent with the previous works (Shokri et al.                                                                as members and that of d00s as non-members, and trains bi-
+                            2017; Nasr, Shokri, and Houmansadr 2019, 2018; Salem                                                                      nary attack model on the predictions. We denote NN attack
+                            et al. 2019).                                                                                                             accuracy by Ann . Due to their small sizes, DMP cannot be
+                            Purchase (Purchase 2017) is a 100 class classification task                                                               evaluated with CIFAR datasets, hence we omit NN attack
+                            with 197,324 binary feature vectors of length 600; each di-                                                               evaluation for CIFAR datasets.
+                            mension corresponds to a product and its value states if cor-                                                             NSH attacks (Nasr, Shokri, and Houmansadr 2019) are
+                            responding customer purchased the product; the correspond-                                                                similar to NN attacks. They concatenate various whitebox
+                            ing label represents the shopping habit of the customer.                                                                  (e.g., model gradients) and/or blackbox (e.g., model loss,
+                            Texas (Texas 2017) is dataset of patient records. It is a 100                                                             predictions) features of target model, while NN attack uses
+                            class classification task with 67,300 binary feature vectors of                                                           only the target model predictions. We denote whitebox and
+                            length 6,170 each; each dimension corresponds to symptoms                                                                 blackbox NSH attack accuracies by Awb and Abb , respec-
+                            and its value states if corresponding patient has the symptom                                                             tively. For NN and NSH attacks, we use the same attack
+                            or not; the label represents the treatment given to the pa-                                                               models as the original works.
+       Dataset
+                                  No defense                         other regularizers. This is because, these regularizers aim to
+         and
+        model     Egen    Atest   Awb    Abb     Abl    Ann          improve the test accuracies of target models, but are not de-
+        P-FC      24.0    76.0    77.1   76.8    63.1   60.5         signed to reduce MIA risk. Thus, to reduce MIA risk, these
+        T-FC      51.3    48.7    84.0   82.2    76.1   71.9         regularization techniques add large, suboptimal noises dur-
+       C100-A     63.2    36.8    90.3   91.3    81.8   N/A
+                                                                     ing training, and hurt the utility of resulting models.
+      C100-D12    33.8    65.2    72.2   71.8    67.5   N/A
+      C100-D19    34.4    65.5    82.3   81.6    68.1   N/A
+       C10-A      32.5    67.5    77.9   77.5    66.4   N/A          6.2   Comparison with differentially private
+                                                                           defenses
+Table 2: Models trained without any defenses have high test
+accuracies, Atest , but their high generalization errors, Egen       Comparison with DP-SGD. Following the methodology
+(i.e., Atrain − Atest ) facilitate strong MIAs (§ 5.2). “N/A”        of (Jayaraman and Evans 2019), we compare DMP and DP-
+means the attack is not evaluated due to lack of data.               SGD (Abadi et al. 2016) using the empirically observed
+                                                                     tradeoffs between membership privacy (MIA resistance) and
+                                                                     Atest of models. We use only CIFAR10 for these experi-
+                     6    Experiments                                ments, as the DP-SGD achieves prohibitively low accuracies
+6.1    Comparison with regularization techniques                     on difficult tasks such as Texas and CIFAR100. We evaluate
+                                                                     MIA risk using the whitebox NSH attack. Table 5 shows
+Regularization improves the generalization of ML models,             the results of Alexnet trained on CIFAR10 using DMP and
+and hence, reduce the MIA risk (Shokri et al. 2017). Hence,          DP-SGD with different privacy budgets ’s; -ve Egen implies
+we compare DMP with five regularization defeses, includ-             Atrain is lower than Atest . DP-SGD incurs significant (35%)
+ing state-of-the-art MIA defense—adeversarial regulariza-            loss in Atest at lower  (12.5) to provide strong member-
+tion (Nasr, Shokri, and Houmansadr 2018). In all tables,             ship privacy. At higher , Atest of DP-SGD increases, but
+Egen is generalization error, i.e., (Atrain −Atest ), where Atrain   at the cost of very high generalization error, which facili-
+and Atest are train and test accuracies of the target model,         tates stronger MIAs. Note that, further increase in privacy
+respectively. A+test gives the % increase in Atest due to DMP        budget, , does not improve tradeoff of DP-SGD. More im-
+over the other regularizers. Awb , Abb , Abl , Ann are accura-       portantly, for low MIA risk of ∼ 51.3%, DMP models have
+cies of various attacks discussed in the previous section.           12.8% higher Atest (i.e., 24.5% improvement) than DP-SGD
+   Table 2 shows accuracies of models trained without any            models, which shows the superior tradeoffs due to DMP.
+defense; CIFAR models have lower than state-of-the-art ac-
+curacies due to smaller training datasets.                           Comparison with PATE. PATE (Papernot et al. 2017),
+                                                                     a semi-supervized learning technique, requires a compati-
+Comparison with adversarial regularization (AdvReg).
+                                                                     ble pair of generator and disciminator to achieve acceptable
+Table 3 compares Atest of DMP and AdvReg models, for
+                                                                     performances. Hence, we use CIFAR10 dataset and, instead
+similar MIA accuracies (i.e., membership privacy). As ex-
+                                                                     of Alexnet, use the generator-discriminator pair from (Sali-
+pected, these models also have similar Egen ’s. However,
+                                                                     mans et al. 2016), which has state-of-the-art performances.
+Atest of DMP models is significantly higher than AdvReg
+                                                                     PATE trains a set of teachers, computes hard labels of each
+models; A+ test column shows the % increase in Atest due to          teacher on some Xref , aggregates the labels for each x ∈
+DMP over AdvReg: Accuracy improvements due to DMP
+                                                                     Xref using majority voting, adds DP noise to the aggregate,
+over AdvReg are close to 100% for CIFAR-100, and 20%
+                                                                     and finally trains its target model on the noisy aggregate.
+to 45% for other datasets. AdvReg uses accuracy of an
+                                                                        We train ensembles of 5, 10, and 25 teachers using Dtr of
+MIA model to regularize and train its target models to fool
+                                                                     sise 25k. We use the optimized confident-GNMax (GNMax)
+the MIA model. However, AdvReg allows its target models
+                                                                     aggregation scheme of (Papernot et al. 2018) to label Xref
+to directly access Dtr . Hence, to effectively fool the MIA
+                                                                     We present a subset of results in Table 6 and defer compre-
+model, it puts relatively large weight on the regularization-
+                                                                     hensive comparison to Appendix. At low ’s (<10), GNMax
+loss term. This reduces the impact of the loss on main task
+                                                                     hardly produces any labels, hence, the final target model has
+and reduces the accuracy of AdvReg models. DMP uses ap-
+                                                                     very low Atest , but at higher ’s (>1000), PATE target model
+propriate reference data to transfer the knowledge of Dtr
+                                                                     has acceptable Atest . However, PATE cannot achieve perfor-
+to its target models without allowing them direct access.
+                                                                     mances close to DMP, as it divides Dtr among its teachers.
+Hence, DMP significantly outperforms AdvReg in terms of
+                                                                     Such teachers have significantly lower accuracies and their
+privacy-utility tradeoffs.
+                                                                     ensemble cannot achieve the accuracy close to that of the
+Comparison with other regularizers. Next, we compare                 unprotected model of DMP, which is trained on the entire
+DMP with four state-of-the-art regularizers: weight decay            Dtr . Hence, the quality of knowledge transferred in DMP is
+(WD), dropout (Srivastava et al. 2014) (DR), label smooth-           always higher than that in PATE.
+ing (Szegedy et al. 2016) (LS), and confidence penalty
+(Pereyra et al. 2017) (CP). Due to the poor MIA resistance           6.3   Discussions
+of CP, we defer its results to Appendix.                             Below, we provide further key insights in to DMP defense
+   Table 4 shows the results, when MIA risks of regularized          and defer their detailed discussion to Appendix.
+models is close that of DMP models (Table 3). We note that,
+in all the cases, Atest of DMP are significantly higher (up          Hyperparameter selection in DMP. Increasing the tem-
+to 385% increase as A+   test column specifies) than Atest of        perature of softmax layer of the unprotected model, θup ,
+            Dataset                        Adversarial regularization (AdvReg)                                        DMP
+              and                                            Attack accuracy                                                    Attack accuracy
+                                    Egen      Atest                                      Egen      Atest     A+
+                                                                                                              test
+             model                                      Awb     Abb     Abl      Ann                                     Awb        Abb       Abl         Ann
+         Purchase + FC               9.7       56.5     55.8    55.4    54.9     50.1    10.1      74.1     +31.2%       55.3       55.1      55.2        50.2
+          Texas + FC                 6.1       33.5     58.2    57.9    54.1     50.8    7.1       48.6     +45.1%       55.3       55.4      53.6        50.0
+      CIFAR100 + Alexnet             6.9       19.7     54.3    54.0    53.5     N/A     6.5       35.7     +81.2%       55.7       55.6      53.3        N/A
+    CIFAR100 + DenseNet-12           5.5       26.5     51.4    51.3    52.8     N/A     3.6       63.1     +138.1%      53.7       53.0      51.8        N/A
+    CIFAR100 + DenseNet-19           7.2       33.9     54.2    53.4    53.6     N/A     7.3       65.3     +92.6%       54.7       54.4      53.7        N/A
+       CIFAR10 + Alexnet             4.2       53.4     51.9    51.2    52.1     N/A     3.1       65.0     +21.7%       51.3       50.6      51.6        N/A
+Table 3: Comparing test accuracy (Atest ) and generalization error (Egen ) of DMP and Adversarial Regularization, for near-equal,
+low MIA risks (high membership privacy). A+    test shows the % increase in Atest of DMP over Adversarial Regularization.
+
+
+                   Purchase + FC (DMP’s Atest = 74.1)                                                        Privacy
+                                                                                                Defense                     Egen      Atest         Awb
+   Regularizer      Egen    Atest   A+         Awb       Abb     Abl                                        budget ()
+                                      test
+                                                                                               No defense       –            32.5      67.5      77.9
+      WD            10.3    42.5   +74.4%      54.9      55.4    55.2
+                                                                                                 DMP            –            3.10      65.0      51.3
+   WD + DR           9.1    42.1   +76.0%      56.4      56.8    54.6
+                                                                                                              198.5          3.60      52.2      51.7
+    WD + LS         12.3    42.0   +76.4%      57.2      57.0    56.2                                         50.2           1.30      36.9      50.2
+                                                                                                DP-SGD
+                    Texas + FC (DMP’s Atest = 48.6)                                                           12.5           0.30      31.7      50.0
+   Regularizer      Egen    Atest  A+         Awb        Abb     Abl                                           6.8          -1.60      29.4      49.9
+                                      test
+      WD             5.0    22.5  +116%        58.3      57.7    52.5             Table 5: DP-SGD versus DMP for CIFAR10 and Alexnet.
+   WD + DR           6.1    14.2  +242%        63.1      62.6    53.1             For low MIA risk of ∼ 51.3%, DMP achieves 24.5% higher
+    WD + LS          8.3    37.3   +30%        61.7      61.0    54.2
+                                                                                  Atest than of DP-SGD (12.8% absolute increase in Atest ).
+           CIFAR100 + DenseNet-12 (DMP’s Atest = 63.1)
+   Regularizer  Egen   Atest     A+test  Awb      Abb            Abl                      # of        Queries     Privacy           Target model
+                                                                                                                                                          Awb
+      WD         4.0    26.3    +140%    49.9     49.7           52.0                   Teachers     answered    budget ()         Egen      Atest
+   WD + DR       3.7    32.3    +95.4%   51.2     51.0           51.9                                   49         195.9            31.4      33.9        49.1
+                                                                                           5
+    WD + LS      2.7    13.0    +385%    51.0     51.4           51.4
+                                                                                                       1163        11684            65.4      68.1        49.0
+                                                                                                        23          42.9            39.1      38.3        50.1
+                 CIFAR10 + Alexnet (DMP’s Atest = 65.0)                                   10
+                                                                                                       1527        6535             63.9      65.2        49.8
+   Regularizer      Egen   Atest     A+test  Awb      Abb        Abl                                   108         183.5            53.8      55.7        49.0
+                                                                                          25
+      WD             4.1   45.9     +41.6%    52.4    52.5       52.1                                  4933       1794.1            57.8      60.3        48.6
+   WD + DR           3.2   44.7     +45.4%    51.9    51.7       51.6
+                                                                                  Table 6: Comparing PATE with DMP. DMP has Egen , Atest ,
+    WD + LS          4.8   53.2     +22.2%    53.8    53.0       52.4
+                                                                                  and Awb of 1.19%, 76.79%, and 50.8%, respectively. PATE
+Table 4: Evaluating three state-of-the-art regularizers, with                     has low accuracy even at high privacy budgets, as it divides
+similar, low MIA risks (high membership privacy) as DMP.                          data among teachers and produces low accuracy ensembles.
+A+test shows the % increase in Atest due to DMP over the
+corresponding regularizers.                                                       ever, in privacy sensitive domains such as patient medical
+                                                                                  records, Xref may not be available. Hence, we show that the
+used to transfer the knowledge of θup , can further reduce                        assumption can be relaxed by using Xref synthesized from
+the membership leakage of Dtr . This is because, at higher                        private Dtr to train DMP models. For CIFAR10, we use
+softmax temperatures, predictions of θup have uniform dis-                        DC-GAN to generate synthetic Xref of sizes 12.5k, 25k, and
+tribution over all classes and contain no useful information                      37.5k from Dtr of size 25k. We then train three DMP models
+for MIAs. Similarly, reducing the size of Xref reduces MIA                        and evaluate their MIA risk using whitebox NSH attack. We
+risk due to DMP, but comes at the cost of reduction in Atest .                    note that for 12.5k, 25k, and 37.5k synthetic Xref samples,
+                                                                                  (Egen , Atest , Awb ) of DMP are (2.1, 53.0, 50.3), (3.5, 56.8,
+Privacy risk to reference data (Xref ). We evaluate the                           51.3), and (5.0, 57.5, 52.1), respectively. Note that, DMP
+privacy risk to Xref , as it can be of sensitive nature, e.g.,                    outperforms existing defenses even with synthetic Xref (Ta-
+in case of Texas medical records dataset. Our results in ap-                      bles 3, 4).
+pendix show that given the final DMP model, θp , and a tar-
+get sample, MIA adversary (who mounts BL, NN, or NSH                              Adaptive attack on DMP. In DMP, the reference data,
+attacks) cannot decide if the sample belonged to Xref with                        Xref , is selected such that the predictions of DMP’s unpro-
+sufficient confidence. This is expected, because DMP trains                       tected model θup on Xref have low entropies. Due to mem-
+its θp on noisy, soft-labels of Xref , which do not contain any                   orization, predictions of θup on Dtr also have low entropies.
+sensitive information about Xref and its ground-truth labels,                     Hence, an adaptive adversary may exploit this peculiar Xref
+which is necessary for MIAs to succeed (Yeom et al. 2018).                        selection in DMP. Based on this intuition, we investigate the
+We provide detailed results in Appendix.                                          possibility of an adaptive MIA, which labels a target sam-
+                                                                                  ple as a member if the sample is close to some Xref datum
+DMP with synthetic reference data (Xref ). Following                              in feature space. However, such attack has accuracy close to
+previous works (Papernot et al. 2018, 2017), including the                        random guess. This is because, we observe that the proxim-
+state-of-the-art MIA defense AdvReg (Nasr, Shokri, and                            ity of two samples in feature space has no correlation with
+Houmansadr 2018), we assume availability of Xref . How-                           the entropy of predictions of given θup on those samples,
+which is the selection criterion of DMP. We leave further        Hitaj, B.; Ateniese, G.; and Pérez-Cruz, F. 2017. Deep
+investigation of adaptive attacks on DMP to future work.         models under the GAN: information leakage from collab-
+                                                                 orative deep learning. In Proceedings of the 2017 ACM
+                    7    Conclusions                             SIGSAC Conference on Computer and Communications Se-
+                                                                 curity. ACM.
+We proposed Distillation for Membership Privacy (DMP),
+a knowledge distillation based defense against membership        Jayaraman, B.; and Evans, D. 2019. Evaluating Differen-
+inference attacks that significantly improves the member-        tially Private Machine Learning in Practice. In USENIX Se-
+ship privacy-model utility tradeoffs compared to state-of-       curity Symposium.
+the-art defenses. We provided a novel criterion to generate/s-   Jia, J.; Salem, A.; Backes, M.; Zhang, Y.; and Gong, N. Z.
+elect reference data in DMP and achieve the desired trade-       2019. MemGuard: Defending against Black-Box Member-
+offs. Our extensive evaluation demonstrated the state-of-the-    ship Inference Attacks via Adversarial Examples. In Pro-
+art privacy-utility tradeoffs of DMP.                            ceedings of the 2019 ACM SIGSAC Conference on Com-
+                                                                 puter and Communications Security, 259–274.
+Acknowledgments. This work was supported in part by              Koh, P. W.; and Liang, P. 2017. Understanding black-
+NSF grant CPS-1739462.                                           box predictions via influence functions. In Proceedings of
+                                                                 the 34th International Conference on Machine Learning-
+                        References                               Volume 70, 1885–1894. JMLR. org.
+Abadi, M.; Chu, A.; Goodfellow, I.; McMahan, H. B.;              Krizhevsky, A.; and Hinton, G. 2009. Learning multiple lay-
+Mironov, I.; Talwar, K.; and Zhang, L. 2016. Deep learning       ers of features from tiny images .
+with differential privacy. In Proceedings of the 2016 ACM
+SIGSAC Conference on Computer and Communications Se-             Leino, K.; and Fredrikson, M. 2019. Stolen Memories:
+curity. ACM.                                                     Leveraging Model Memorization for Calibrated White-Box
+                                                                 Membership Inference. arXiv preprint arXiv:1906.11798 .
+Ba, J.; and Caruana, R. 2014. Do deep nets really need to
+be deep? In Advances in neural information processing sys-       Long, Y.; Bindschaedler, V.; Wang, L.; Bu, D.; Wang, X.;
+tems, 2654–2662.                                                 Tang, H.; Gunter, C. A.; and Chen, K. 2018. Understand-
+                                                                 ing Membership Inferences on Well-Generalized Learning
+Buciluǎ, C.; Caruana, R.; and Niculescu-Mizil, A. 2006.         Models. arXiv preprint arXiv:1802.04889 .
+Model compression. In Proceedings of the 12th ACM
+SIGKDD international conference on Knowledge discovery           Micaelli, P.; and Storkey, A. J. 2019. Zero-shot knowledge
+and data mining, 535–541.                                        transfer via adversarial belief matching. In Advances in Neu-
+                                                                 ral Information Processing Systems, 9551–9561.
+Carlini, N.; Liu, C.; Kos, J.; Erlingsson, U.; and Song, D.
+2018. The secret sharer: Measuring unintended neural net-        Nasr, M.; Shokri, R.; and Houmansadr, A. 2018. Machine
+work memorization and extracting secrets. arXiv preprint         learning with membership privacy using adversarial regular-
+arXiv:1802.08232 .                                               ization. In Proceedings of the 2018 ACM SIGSAC Confer-
+                                                                 ence on Computer and Communications Security, 634–646.
+Chaudhuri, K.; Monteleoni, C.; and Sarwate, A. D. 2011.          ACM.
+Differentially private empirical risk minimization. Journal
+                                                                 Nasr, M.; Shokri, R.; and Houmansadr, A. 2019. Compre-
+of Machine Learning Research 12(Mar): 1069–1109.
+                                                                 hensive Privacy Analysis of Deep Learning: Stand-alone and
+Crowley, E. J.; Gray, G.; and Storkey, A. J. 2018. Moon-         Federated Learning under Passive and Active White-box In-
+shine: Distilling with cheap convolutions. In Advances in        ference Attacks. Security and Privacy (SP), 2019 IEEE Sym-
+Neural Information Processing Systems, 2888–2898.                posium on .
+Ding, Z.; Wang, Y.; Wang, G.; Zhang, D.; and Kifer, D.           Nayak, G. K.; Mopuri, K. R.; Shaj, V.; Radhakrishnan, V. B.;
+2018. Detecting violations of differential privacy. In Pro-      and Chakraborty, A. 2019. Zero-Shot Knowledge Distilla-
+ceedings of the 2018 ACM SIGSAC Conference on Com-               tion in Deep Networks. In International Conference on Ma-
+puter and Communications Security, 475–489. ACM.                 chine Learning, 4743–4751.
+Dwork, C.; Roth, A.; et al. 2014. The algorithmic founda-        Papernot, N.; Abadi, M.; Erlingsson, U.; Goodfellow, I.; and
+tions of differential privacy. Foundations and Trends® in        Talwar, K. 2017. Semi-supervised knowledge transfer for
+Theoretical Computer Science .                                   deep learning from private training data. International Con-
+                                                                 ference on Learning and Representation .
+Fredrikson, M.; Jha, S.; and Ristenpart, T. 2015. Model
+inversion attacks that exploit confidence information and        Papernot, N.; Song, S.; Mironov, I.; Raghunathan, A.; Tal-
+basic countermeasures. In Proceedings of the 22nd ACM            war, K.; and Erlingsson, Ú. 2018. Scalable Private Learning
+SIGSAC Conference on Computer and Communications Se-             with PATE. arXiv preprint arXiv:1802.08908 .
+curity. ACM.                                                     Pereyra, G.; Tucker, G.; Chorowski, J.; Kaiser, Ł.; and
+Hinton, G.; Vinyals, O.; and Dean, J. 2014. Distilling the       Hinton, G. 2017. Regularizing neural networks by pe-
+Knowledge in a Neural Network. NIPS 2014 Deep Learning           nalizing confident output distributions. arXiv preprint
+Workshop .                                                       arXiv:1701.06548 .
+Purchase. 2017.         Acquire Valued Shoppers Chal-            Deriving the objective for desired Xref . Consider two train-
+lenge. https://www.kaggle.com/c/acquire-valued-shoppers-         ing datasets Dtr and Dtr0 such that Dtr0 ← Dtr − z, and Xref .
+challenge/data. [Online; accessed 11-September-2019].            Then, the log of the ratio of the posterior probabilities of
+Romero, A.; Ballas, N.; Kahou, S. E.; Chassang, A.; Gatta,       learning the exact same parameters θp using DMP is given
+C.; and Bengio, Y. 2014. Fitnets: Hints for thin deep nets.      by (11). Observe that, R is an extension of (4) to the set-
+arXiv preprint arXiv:1412.6550 .                                 ting of DMP, where θp is trained via the knowledge trans-
+                                                                                       Xref
+                                                                 ferred using (Xref , θup   ), instead of directly training on Dtr .
+Sablayrolles, A.; Douze, M.; Schmid, C.; Ollivier, Y.; and
+                                                                 (Sablayrolles et al. 2019) argue to reduce this ratio to im-
+Jegou, H. 2019. White-box vs Black-box: Bayes Optimal
+                                                                 prove membership privacy. Hence, we want to obtain Xref
+Strategies for Membership Inference. In International Con-
+                                                                 which reduces the ratio R when Dtr , Dtr0 , and θp are kept
+ference on Machine Learning, 5558–5567.
+                                                                 constant. We note that, although similar in appearance to
+Salem, A.; Zhang, Y.; Humbert, M.; Fritz, M.; and Backes,        differential privacy, R is defined only for the given private
+M. 2019. ML-Leaks: Model and Data Independent Member-            dataset, Dtr .
+ship Inference Attacks and Defenses on Machine Learning
+Models. In NDSS .                                                                                     Pr(θp |Dtr , Xref )
+                                                                                     R = log                                   (11)
+                                                                                                      Pr(θp |Dtr0 , Xref )
+Salimans, T.; Goodfellow, I.; Zaremba, W.; Cheung, V.; Rad-
+ford, A.; and Chen, X. 2016. Improved techniques for train-        Next, we modify R as:
+ing gans. In Advances in neural information processing sys-
+tems, 2234–2242.                                                            1 X              x                      0x
+                                                                   R= −            LKL ((x, θup ); θp ) − LKL ((x, θup ); θp )
+                                                                           T
+Shokri, R.; Stronati, M.; Song, C.; and Shmatikov, V. 2017.                        x∈Xref
+Membership inference attacks against machine learning                                                                          (12)
+models. In Security and Privacy (SP), 2017 IEEE Sympo-                1 X       x                 0x
+sium on.                                                            ≤     LKL (θup kθpx ) − LKL (θup kθpx )                    (13)
+                                                                      T
+                                                                          x∈Xref
+Song, L.; and Mittal, P. 2020. Systematic Evaluation of Pri-
+                                                                                  0
+vacy Risks of Machine Learning Models. arXiv preprint            where θup and θup    are trained on Dtr and Dtr0 , respectively.
+arXiv:2003.10595 .                                               Note that, (12) holds due to the assumption in (3) and the
+Srivastava, N.; Hinton, G.; Krizhevsky, A.; Sutskever, I.; and   KL-divergence loss used to train θp in DMP. (13) follows
+Salakhutdinov, R. 2014. Dropout: a simple way to prevent         from (12) because |a + b| ≤ |a| + |b|. Therefore, minimizing
+neural networks from overfitting. The journal of machine         (13) implies minimizing (11). Thus, to improve membership
+learning research 15(1): 1929–1958.                              privacy due to θp , Xref is obtained by solving (14).
+                                                                                 1 X
+Szegedy, C.; Vanhoucke, V.; Ioffe, S.; Shlens, J.; and Wojna,
+                                                                                                                                 
+                                                                     ∗                               x                 0x
+Z. 2016. Rethinking the inception architecture for computer        Xref = argmin               LKL (θup kθpx ) − LKL (θup kθpx )
+                                                                          Xref ∈X T         x∈Xref
+vision. In Proceedings of the IEEE conference on computer
+vision and pattern recognition, 2818–2826.                                                                                     (14)
+                                                                                                                  x      0x
+Texas. 2017. Texas hospital stays dataset. https://www.            The objective of (14) is minimized when θup       = θup  ∀x ∈
+dshs.texas.gov/THCIC/Hospitals/Download.shtm. [Online;           Xref and is very intuitive: It implies that, z (i.e., Dtr − Dtr0 )
+accessed 10-February-2020].                                      enjoys stronger membership privacy when the reference
+Yeom, S.; Giacomelli, I.; Fredrikson, M.; and Jha, S. 2018.      data, Xref , are such that the distributions of outputs of θup
+                                                                       0
+Privacy risk in machine learning: Analyzing the connection       and θup on Xref are not affected by the presence of z in Dtr .
+to overfitting. In 2018 IEEE 31st Computer Security Foun-
+dations Symposium (CSF), 268–282. IEEE.                          Simplifying the objective. Next, we simplify (14) by re-
+Zagoruyko, S.; and Komodakis, N. 2016. Paying more at-           placing LKL with closely related cross-entropy loss LCE . The
+tention to attention: Improving the performance of convolu-      simplified objective is given by (15).
+tional neural networks via attention transfer. arXiv preprint        ∗
+                                                                                      X      1
+arXiv:1612.03928 .                                                 Xref = argmin                LCE (z 0 ; θup
+                                                                                                            0
+                                                                                                               ) − LCE (z 0 ; θup )
+                                                                           Xref ∈X  0
+                                                                                             T
+                                                                                      z =(x,y)
+                                                                                     ∈(Xref ,Yref )
+        A     Fine tuning the DMP defense                                                                                      (15)
+                  (Missing details)                              where LCE is cross-entropy loss and z 0 is not the same as
+We propose a fine tuning technique to select/generate appro-     z ← Dtr − Dtr0 . For clarity of presentation, here onward, we
+priate reference data, Xref , and achieve the desired privacy-   denote LCE by L.
+utility tradeoffs using our distillation for membership pri-       Next, we assume that ground truth labels Yref of Xref are
+vacy (DMP) defense. The technique depends on the result          available. Note that Xref is unlabeled dataset, but only to
+given in Proposition 1; we provide a detailed proof of the       empirically demonstrate the validity of the simplification of
+results below.                                                   (14) to (15), we assume that ground truth labels of Xref are
+Detailed proof of Proposition 1.                                 available. We validate the simplification in Figure 3: for any
+given reference sample, the lower the difference between
+cross-entropy losses, ∆L, the lower the corresponding
+difference between KL-divergence losses; and vice-versa.
+Note that, to select/generate a reference sample, we do
+                                                                                                                                                                   0.200
+not need the exact difference between cross-entropy or
+                                                                                                                                                                   0.175
+KL-divergence losses for the sample, but only the difference
+for the sample relative to the other samples. Hence, although                                                                                                      0.150
+
+
+
+
+                                                                                                                                                                           up(z))
+the difference between cross-entropy losses is not exactly                                                                                                         0.125
+
+
+
+
+                                                                                                                                                                              0
+                                                                                                                                                                          KL ( up(z)
+the same as difference between KL-divergence losses,                                                                                                              0.100
+their strong positive correlation is sufficient to make the                                                                                                       0.075
+reduction (14) → (15) useful in our task.                                                                                                                         0.050
+                                                                                                                                                                  0.025
+
+Deriving the final objective to select/generate Xref . Next,                                                                                                     1.2
+to avoid repetitive training, we simplify the term for each                                                                                                1.0
+sample in (15) using the results of (Koh and Liang 2017).                                                                                          0.8 p)
+                                                                                                                                                       0 u
+                                                                                             2.5                                                0.6 p,
+More specifically, they propose a linear approximation to the                                      3.0                                       0.4 (z;
+                                                                                                                                                       u
+                                                                                                                                                CE
+difference in cross-entropy losses of a pair of models trained                                           ( up (3.5
+                                                                                                               z))                     0.2
+                                                                                                                     4.0
+with and without a specific sample in their training data. We                                                              4.5   0.0
+note that this is the exact setting of our problem. If θ and θ−z
+are two models trained with and without a member z, then                        Figure 3: Empirical validation of simplification of (14) to
+the difference in cross-entropy losses of the two models on                     (15): Increase in ∆LCE increases ∆LKL , and that of (14) to
+some test sample ztest = (xtest , ytest ) is approximated as:                   (19): Increase in H(θup (z)) increases ∆LKL .
+
+|L(ztest , θ−z )−L(ztest , θ)| ≃ |∇θ L(ztest , θ)Hθ−1 ∇θ L(z, θ)|                  Proposition 1 states that, using the reference data with low
+                                                            (16)                entropy predictions of θup strengthens the membership re-
+where    Hθ is the Hessian matrix that is defined as Hθ =                       sistance of θp , and vice versa. In Figure 3, we empirically
+ 1             2
+   P
+n    z∈Dtr ∇θ (z, θ). Substituting (16) in (15) simplifies the                  validate the reductions (14) → (18)→ (19). Specifically, we
+objective in (14) to:                                                           show that, for a given θup , the lower the cross-entropy loss
+                                                                                of reference data sample, the lower the entropy of prediction
+                      X            1                                            of θup on the sample, i.e., (18)→ (19). Then, we show that,
+ ∗
+Xref = argmin                        |∇θ L(z 0 , θup )Hθ−1 ∇θ L(z 0 , θup )|    the difference between cross-entropy losses of two models
+        Xref ∈X                    T                                                      0
+                                                                                θup and θup , trained on neighboring datasets, on a sample in-
+                   z 0 =(x,y)
+                  ∈(Xref ,Yref )                                                creases with the increase in cross-entropy loss of their pre-
+                                                                         (17)   diction on the sample, i.e., (15) → (18). This, in combination
+                                                                                with the reduction (14) → (15) demonstrated in Figure 3,
+   Note that, for a given member z, Hθ−1 ∇θ L(z 0 , θ) in (17)                  completes the validation of (14) → (18). Figure 2 validates
+remains constant and the minimization reduces to minimiz-                       our hypothesis.
+ing the gradient ∇θ L(zp , θup ). The lower the loss L(z 0 , θup ),
+the smaller the gradient ∇θ L(z 0 , θup ). Therefore objective                    B     Missing Details of Experimental Setup
+(17) further simplifies as:
+                                                                                B.1   Computing environment
+            ∗                 1           X                                     We will make our code and all the relevant datasets (all the
+           Xref = argmin                               LCE(z 0 , θup )   (18)   datasets used are already available online) publicly available
+                      Xref ∈X T
+                                      z 0 =(x0 ,y)                              upon acceptance of the submission. We perform all of our
+                                      ∈(Xref ,Yref )                            experiments using PyTorch 1.2 framework on TitanX GPU
+   Note that, in practice, it is not possible to solve the ob-                  of 12GB memory. All the experimental results in the paper
+jective in (18) as it is. Because, we cannot compute the loss                   are average of three runs of the corresponding experimental
+without the ground truth labels of Xref ; recall that Xref is                   setting.
+unlabeled. However, as the loss involved here is the cross-
+entropy loss, minimizing the loss is equivalent to minimiz-                     B.2   Target model architectures
+ing the entropy of prediction θup (x0 ). This gives us the final                Unlike conventional distillation (Hinton, Vinyals, and Dean
+objective as:                                                                   2014), DMP uses same architectures for unprotected and
+                                                                                protected models. Needless to say, using a lower-capacity
+               ∗              1 X
+             Xref = argmin             H(θup (x0 ))        (19)                 architecture for the protected model will further improve pri-
+                      Xref ∈X T  0                                              vacy protection at the cost of reducing utility (prediction ac-
+                                        x ∈Xref
+                     P                                                          curacy). The details of the architectures for all the datasets
+where, H(v) ,        i −vi log(vi ) is the entropy of v. This                   is given in Table 9. For Purchase-100 and Texas-100, the
+provides the result of Proposition 1.                                           fully connected network has hidden layers of sizes {1024,
+512, 256, 128}. For CIFAR-100, we choose two DenseNet               GNMax performs better, but does not outperform DMP. The
+models to assess the efficacy of DMP for two models with            reason for this is as follows: At very high ’s, PATE is just
+equivalent performance, but significantly different capaci-         a knowledge transfer based semi-supervised learning, while
+ties. In Table 9, DenseNet12 corresponds to DenseNet-BC             DMP is knowledge transfer based supervised learning. DMP
+(L=100, k=12) and DenseNet19 corresponds to DenseNet-               does not divide its training data among teacher, and there-
+BC (L=190, k=40). For the comparison with PATE using                fore, the predictions of the unprotected model used in DMP
+CIFAR-10, we use the generator and discriminator architec-          to train the protected model are more useful in terms of both
+tures used in (Salimans et al. 2016).                               the quality and quantity. Therefore, DMP-trained models
+                                                                    have significantly higher accuracy than PATE-trained model,
+       C    Detailed comparison with PATE                           for similar membership inference risk, i.e., DMP achieves
+In this section, we detail the experimental comparison be-          significantly better membership privacy-model utility trade-
+tween PATE (Papernot et al. 2018, 2017) and our DMP de-             offs.
+fense for CIFAR10 classification task. The motivation of this
+comparison is to show that the DMP-trained models achieve                      D    Missing Discussion Details
+significantly better tradeoffs between membership privacy           In the last section of main paper, we provide various insights
+(i.e., resistance to membership inference attacks) and classi-      in to our DMP defense based on our extensive evaluation.
+fication accuracy than the PATE-trained models.                     We provide the missing details of the discussions below.
+   PATE relies on semi-supervised learning that uses a large
+unlabeled dataset. PATE computes the labels of a subset of          D.1    Hyperparameter selection in DMP
+the unlabeled data using an ensemble of teachers. Each of           The temperature of the softmax layer. The softmax tem-
+the teachers is trained on a disjoint set of the private training   perature, T , of the unprotected model, θup , plays an im-
+dataset; all sets have the same size. Semi-supervised learn-        portant role in the amount of knowledge transferred from
+ing involves an unstable game between a generator G and             the unprotected to protected model in DMP. Our results
+a discriminator D. Hence, the architectures of G and D              in Table 8 confirm our analytical understanding of the use
+should be compatible for effective learning. Therefore, in-         of the softmax temperature: increasing the temperature for
+stead of AlexNet, which we use in the rest of our CIFAR10           AlexNet trained on CIFAR100 dataset reduces the classi-
+experiments, we use the the pair of discriminator and gener-        fication accuracy of the final protected model, θp , but also
+ator architectures proposed in (Salimans et al. 2016) due to        strengthens the its membership inference resistance. There-
+its state-of-the-art classification performance. Finally, PATE      fore, the softmax temperature T should be chosen depend-
+uses its discriminator as the classification model. For both        ing on the desired privacy-utility tradeoff. Table 9 shows the
+PATE and DMP, we use the same 25,000 data of CIFAR10 as             temperatures used in our experiments.
+the private training and the rest of 25,000 data the unlabeled
+reference data. The accuracy of the discriminator trained on        The size of reference data. In DMP, the more the refer-
+the entire private training data is 97.65% and 79.6% on train-      ence data, the looser the bound on R in (11), and therefore,
+ing and test data, respectively.                                    weaker the membership resistance of the corresponding θp .
+   We use the 25,000 training data to train three ensem-            To validate this, we quantify the classification accuracy and
+bles of sizes 5, 10 and 25 teachers. Each of the teachers           the membership inference risk of θp with increasing the
+in all the ensembles have disjoint and equal-sized training         amount of Xref . We use Purchase-100 data and vary |Xref |
+data. The accuracy, without adding any noise to labels, of          as shown in Figure 4; we fix the softmax T of θup at 1.0. θup
+the corresponding ensembles on the 25000 reference sam-             used here has train accuracy, test accuracy, and membership
+ples is 64.92%, 60.1% and 54.52%, respectively. We use              inference risk of 99.9%, 77.0% and 77.1%, respectively. Ini-
+the confident-GNMax (GNMax) aggregation scheme to add               tially, the test accuracy of θp increases with |Xref | due to the
+DP noise to the aggregate of the votes (i.e., hard labels) of       useful knowledge transferred. But, beyond the test accuracy
+the teachers on the unlabeled reference data. GNMax labels          of θup , its predictions essentially insert noise in the training
+samples based on remaining privacy budget, hence, it may            data of θp , therefore the gain from increasing the size of ref-
+not label all the reference data samples. GNMax aggrega-            erence data slows down. Although this noise marginalizes
+tion scheme is similar to the sparse vector technique (Dwork,       the increase in the test performance of θp , it also prevents θp
+Roth et al. 2014) and outputs a label only if the noisy ver-        from learning more about Dtr and prevents further inference
+sion of the votes count of the label crosses a noisy version        risk. This is shown by the train accuracy and membership in-
+of a fixed threshold. Table 7 details the accuracy of the GN-       ference risk curves in Figure 4. Therefore, size of reference
+Max aggregation for different number of teachers and pri-           data should be selected based on the desired tradeoffs of the
+vacy levels (, δ). We use δ of 10−4 as the order of the size       final model.
+of the reference data is 104 (Papernot et al. 2018).
+   Note that, the DMP-trained discriminator has training,           D.2    Privacy risk to reference data (Xref )
+test, and attack accuracies of 77.98%, 76.79%, and 50.8%,           The reference data used in DMP can be of sensitive nature.
+respectively. Table 7 shows results for PATE with teacher           For instance, for Texas-100, the reference data used are unla-
+ensembles of different sizes: At low  values, GNMax can-           beled, sensitive patients’ records, and therefore, at the risk of
+not provide many labels, and therefore, PATE suffers signifi-       privacy breach. However, we quantitatively show that DMP
+cant accuracy degradations. While at high  values (>1000),         does not pose membership inference risk to its reference
+                  5 Teachers                                           10 Teachers                                                             25 Teachers
+  Queries     Privacy    GNMax          Student       Queries      Privacy    GNMax                             Student        Queries     Privacy    GNMax        Student
+ answered     bound  accuracy         accuracy      answered      bound  accuracy                            accuracy       answered     bound  accuracy       accuracy
+    0           4.6          –             –            0             9          –                                 –             0          8.43         –            –
+    49         195.9      79.6           33.93          23          42.87       56.5                             38.28          108         183.5       95.4        55.7
+   127         281.6      69.3           49.89         358          409.5       67.0                             57.59          357         231.3       83.9        56.14
+   679        1283.7      70.3           58.04         1128        1092.5      66.13                             60.94          1130        508.9       83.8        58.26
+   1163        11684      91.1           68.08         1527         6535        93.1                             65.18          4933       1794.1       74.0        60.27
+
+
+Table 7: Evaluation of PATE using the discriminator architecture in (Salimans et al. 2016) trained on CIFAR10. The correspond-
+ing DMP-trained model has 77.98% and 76.79% accuracies on the training and test data, and 50.8% membership inference
+accuracy. Comparison of results clearly show the superior membership privacy-model utility tradeoffs of DMP over PATE.
+
+
+                Softmax          Training     Test            Attack                                                                                              56
+    Defense
+                   T             Accuracy   Accuracy         Accuracy
+
+
+
+
+                                                                                                                                                                       Membership inference risk
+   No defense      n/a             100        36.8             91.3                                       80
+
+
+
+
+                                                                                Classification accuracy
+                    2              46.6       37.3             57.4
+                    4              42.2       35.7             55.6
+     DMP                                                                                                  60                                                      54
+                    6              36.4       32.8             52.5
+                    8              12.1       12.3             51.7
+
+Table 8: Effect of the softmax temperature on DMP: For a                                                  40                                    Inference risk
+fixed Xref , increasing the temperature of softmax layer of                                                                                     Train accuracy    52
+θup reduces R in (11), which strengthens the membership                                                                                         Test accuracy
+privacy.                                                                                                  20
+                                                                                                                          5           10          15         20
+                                                                                                                               Reference data length
+  Combination
+                   Dataset           Architecture        |θ|           T
+    acronym                                                                   Figure 4: Increasing reference data size, |Xref |, increases ac-
+      P-FC        Purchase         Fully Connected     1.32M       1.0        curacy of θp , but also increases R in (11), which increases
+      T-FC         Texas           Fully Connected     1.32M       1.0        the membership inference risk due to θp .
+    C100-A                             AlexNet         2.47M       4.0
+   C100-D12      CIFAR100            DenseNet12        0.77M       4.0
+   C100-D19                          DenseNet19        25.6M       1.0        Texas-100, the accuracy of θp on Xref is much higher than
+     C10-A        CIFAR10              AlexNet         2.47M       1.0
+                                                                              on Dtest , because for these datasets, Xref contains easy-to-
+Table 9: Temperature of the softmax layers for the differ-                    classify samples.
+ent combinations of dataset and network architecture used
+to produce the results in Table 3 of the main paper.                          E                           Statistical Indistinguishability due to DMP
+                                                                              In this section, we show the indistinguishability of the statis-
+                                                                              tics of different features of the target models trained with
+data. The results are given in Table 10. We note that, for any                and without defenses, on the members and non-members of
+combination of model and dataset, the membership infer-                       their training data. Such indistinguishability is necenssary to
+ence risk to the reference data due to DMP is close to 50%,                   hinder membership inference attacks (MIAs) (Shokri et al.
+which is a random guess. The intuition here is as follows.                    2017).
+θp is trained on noisy soft-labels of θup on Xref , and there-                Effect of softmax temperature. Figure 5 shows the ef-
+fore, compared to an arbitrary test data, the influence of Xref               fect of softmax temperature, T , of unprotected model, θup ,
+on θp is not unique, which membership inference attacks ex-                   on the training and test accuracies of the protected mode,
+ploit (Long et al. 2018; Shokri et al. 2017; Salem et al. 2019;               θp . As expected, we observe in Figure 5 that with the in-
+Nasr, Shokri, and Houmansadr 2019). For Purchase-100 and                      crease in the softmax temperature of θup , the generalization
+                                                                              error of θp decreases. From left to right, the generalization
+     Dataset        Test           Reference data
+                                                                              errors of θp when the softmax temperatures of θup are set
+                                                      Awb       Abb           at 2, 4, and 6 are 4.7% (66.3, 61.6), 3.6% (66.7, 63.1), and
+     & model     acc. (Atest )       acc. (Aref )
+      P-FC          74.1                80.8          53.1      52.6          0.8% (55.7, 54.9), respectively; parentheses show the corre-
+      T-FC          48.6                52.0          52.2      52.0          sponding training and test accuracies, respectively. We keep
+     C100-A         35.7                35.9          50.9      50.5          the temperature of softmax layer in θp constant at 4.0. This
+    C100-D12        63.1                65.1          53.0      52.2
+      C10-A         65.0                66.7          53.9      52.7          reduction in generalization error improves membership pri-
+                                                                              vacy.
+Table 10: DMP does not pose membership inference risk to                      Indistinguishability of gradient norms. To assess the ef-
+the possibly sensitive reference data. Aref and Atest are ac-                 ficacy of DMP against the stronger whitebox MIAs (Nasr et
+curacies of protected model, θp , on Xref and Dtest , respec-                 al. (2019)), we study the gradients of loss of the predictions
+tively.                                                                       of unprotected and protected models on members and non-
+                                                             CIFAR-100, DenseNet with DMP (T=2)                                   CIFAR-100, DenseNet with DMP (T=4)                                            CIFAR-100, DenseNet with DMP (T=6)
+
+
+                                            60                                                                       60                                                                             60
+                      Accuracy
+
+
+
+
+                                                                                                          Accuracy
+
+
+
+
+                                                                                                                                                                                         Accuracy
+                                                                                                                     40                                                                             40
+                                            40
+
+
+
+                                                                                                                     20                                                                             20
+                                            20                                     Train accuracy                                                                  Train accuracy                                                          Train accuracy
+                                                                                   Test accuracy                                                                   Test accuracy                                                           Test accuracy
+
+                                                     0            50        100         150         200                      0            50           100          150            200                    0           50          100          150          200
+                                                                          Epochs                                                                  Epochs                                                                         Epochs
+     Figure 5: Impact of softmax temperature on training of θp : Increase in the temperature of softmax layer of θup reduces ∆LKL in
+     (13), and hence, the ratio R in (11). This improves the membership privacy and generalization of θp .
+
+
+                                                             CIFAR-100, AlexNet without defense                                  CIFAR-100, DenseNet without defense                                            Purchase-100, FC without defense
+                                                 1                                                              0.8                                                                       0.8
+                                                                                        Members                                                                   Members                                                                 Members
+                                                                                        Non-members                                                               Non-members                                                             Non-members
+                      Cumulative fraction
+
+
+
+
+                                             0.8
+                                                                                                                0.6                                                                       0.6
+
+                                             0.6
+                                                                                                                0.4                                                                       0.4
+                                             0.4
+
+                                                                                                                0.2                                                                       0.2
+                                             0.2
+
+
+                                                 0                                                                       0                                                                      0
+                                                         0         20      40      60          80                            0       5           10          15         20      25                            4        6          8       10         12
+
+                                                         ×0.1 CIFAR-100, AlexNet with defense                                    CIFAR-100, DenseNet with defense                                        ×0.1     Purchase-100, FC with defense
+                                                                                                                     0.4
+                                                 2                                      Members                                                                    Members                                                                Members
+                                                                                        Non-members                                                                Non-members                                                            Non-members
+                      Cumulative fraction
+
+
+
+
+                                                                                                                     0.3                                                                        1
+                                             1.5
+
+
+                                                                                                                     0.2
+                                                 1
+                                                                                                                                                                                          0.5
+
+                                             0.5                                                                     0.1
+
+
+
+                                                 0                                                                       0                                                                      0
+                                                         0         20      40      60          80                            0        5          10          15         20         25                         4        6          8       10         12
+
+                                                                        Gradient norm                                                          Gradient norm                                                           Gradient norm
+     Figure 6: Distributions of gradient norms of members and non-members of private training data. (Upper row): Unlike the
+     distribution of non-members, that of the members of the unprotected model, θup , is skewed towards 0 as θup memorizes the
+     members. (Lower row): The distributions of gradient norms for members and non-members for the protected model, θp , of
+     DMP are almost indistinguishable.
+
+
+                                                              Purchase-100, Fully Connected                                                    CIFAR-100, AlexNet                                                          CIFAR-100, DenseNet
+                                   1                                                                                 1                                                                              1
+Cumulative fraction
+
+
+
+
+                      0.5                                                                                  0.5                                                                              0.5
+
+
+                                                                                        No Defense                                                                      No Defense                                                              No Defense
+                                                                                        DMP                                                                             DMP                                                                     DMP
+                                                                                        AdvReg                                                                          AdvReg                                                                  AdvReg
+                                   0                                                                                 0                                                                              0
+                                                     0            0.2        0.4         0.6                                 0        0.2             0.4         0.6        0.8                              0            0.2          0.4               0.6
+                                                                 Generalization error                                                    Generalization error                                                         Generalization error
+     Figure 7: The empirical CDF of the generalization error of models trained with DMP, adversarial regularization (AdvReg),
+     and without defense. The y-axis is the fraction of classes that have generalization error less than the values on x-axis. The
+     generalization error reduction due to DMP is much larger (10× for CIFAR100 and 2× for Purchase) than due to AdvReg. The
+     low generalization error improves membership privacy due to DMP.
+                                  Experimental setup                        Near-equal Atest as DMP
+                         Dataset      Model        Regularization   Egen   Atest   Awb      Abb       Abl    Ann
+                                                       WD           21.7   78.1    69.7     70.1     60.9    55.6
+                                                     WD + DR        22.1   77.4    77.1     76.8     61.5    60.0
+                         Purchase      FC
+                                                     WD + LS        21.1   78.4    76.5     76.8     60.6    56.4
+                                                     WD + CP        22.9   76.9    70.1     70.5     61.5    58.5
+                                                       WD           49.0   50.4    84.1     82.1     74.5    56.2
+                                                     WD + DR        41.1   52.1    82.1     81.2     70.6    60.2
+                          Texas        FC
+                                                     WD + LS        50.9   49.1    86.0     85.7     75.5    56.9
+                                                     WD + CP        45.5   54.2    90.4     90.2     72.8    65.6
+                                                       WD           31.0   67.8    72.9     72.9     65.5    N/A
+                                                     WD + DR        31.0   68.2    73.7     73.6     65.5    N/A
+                        CIFAR100 DenseNet12
+                                                     WD + LS        31.6   68.0    70.3     70.1     65.8    N/A
+                                                     WD + CP        31.1   67.5    74.3     74.7     65.6    N/A
+                                                       WD           31.0   68.9    73.2     73.3     65.5    N/A
+                                                     WD + DR        30.6   69.4    73.8     73.4     65.3    N/A
+                        CIFAR10      AlexNet
+                                                     WD + LS        29.9   69.9    74.8     75.0     65.5    N/A
+                                                     WD + CP        29.9   70.0    70.6     71.1     65.5    N/A
+
+Table 11: Generalization error (Egen ), test accuracy (Atest ), and various MIA risks (evaluated using MIAs from Section 5.2) of
+models trained using state-of-the-art regularization techniques. Here we provide MIA risks for regularized models whose accu-
+racy is close to that of DMP-trained models. We note that, for the same test accuracy, DMP-trained models provide significantly
+higher resistance to MIAs.
+
+
+members of the private traininig data, Dtr . Figure 6 shows                 Dataset                 Adversarial regularization
+                                                                            & model       Egen     Atest    Awb     Abb    Abl    Ann
+the fraction of members and non-members given on y-axes                      P-FC         22.4     68.1     62.3    61.9   61.4   51.4
+that fall in a particular range of gradient norm values given                T-FC         15.5     45.3     66.8    66.3   57.8   51.2
+on x-axes. Gradients are computed with respect to the pa-                   C100-A        50.9     31.6     79.3    78.3   75.5   N/A
+rameters of the given model. We note that the distribution                 C100-D12       19.4     58.4     61.9    61.7   59.7   N/A
+of the norms of unprotected model (upper figures) is heavily               C100-D19       30.8     53.7     69.5    68.7   65.4   N/A
+skewed to the left for the members, i.e., towards lower gra-                 C10-A        29.8     62.6     65.2    65.0   64.9   N/A
+dient norm values, unlike that for the non-members. This is          Table 12: Best tradeoffs between test accuracy (Atest ) and
+because, θup memorizes Dtr and its loss and the gradient of          membership inference risks (evaluated using MIAs from
+the loss on the members is very small compared to the non-           Section 5.2) due to adversarial regularization. DMP signif-
+members. However, for the protected model both members               icantly improves the tradeoffs over the adversarial regular-
+and non-members are evenly distributed across a large range          ization (results for DMP are in Table 3).
+of gradient norm values. This implies that DMP significantly
+reduces the unintended memorization of Dtr in the model pa-
+                                                                     Best tradeoffs due to other regularizations We see from
+rameters. Hence, DMP significant reduces (by 27.6%) the
+                                                                     the ‘Equivalent Atest ’ column in Table 11 that all regulariza-
+MIA risk to the large capacity Dense19.
+                                                                     tion techniques improve the classification performance over
+Indistinguishability of train and test accuracies. In Fig-           the corresponding accuracies of baseline models from the
+ure 7, we show the cumulative fraction of classes on y-              Table 2 of main paper. However, they reduce overfitting neg-
+axis for which the generalization error of the target mod-           ligibly: the maximum reduction in Egen due to the regular-
+els is lesser than the corresponding value on the x-axis; the        izations is 1.8% for Purchase, 10.2% for Texas, 3.8% for CI-
+closer the line to the line x = 0, the lower the general-            FAR100, and 2.6% for CIFAR10. This is because these tech-
+ization error. Figure 7 implies that, the models trained us-         niques aim to produce models that generalize better to test
+ing DMP have significantly lower generalization error than           data, but they do not necessarily reduce the memorization of
+those trained using adversarially regularization or without          the private training data by the models. Consequently, these
+defense. We observe that, with the no defense case as the            techniques fail to reduce the membership inference risk: the
+baseline, the generalization error reduction using DMP is            maximum reduction in Awb due to the regularizations is 7%
+more than twice that using adversarial regularization. DMP           for Purchase, 1.9% for Texas, 1.9% for CIFAR100, and 6.8%
+reduces the error by half for Purchase and by 10× for CI-            for CIFAR10. Note that, the confidence penalty and the label
+FAR100.                                                              smoothing techniques reduce the inference risk, but not the
+                                                                     generalization error. This is because the corresponding mod-
+         F    Missing experimental details                           els have smoother output distributions, which are more in-
+                                                                     distinguishable than the output distributions of models with-
+Best tradeoffs due to adversarial regularization Ta-                 out any privacy.
+ble 12 gives the results for best tradeoffs due to adversarial
+regularization that we obtain by tuning its λ parameter (Nasr,
+Shokri, and Houmansadr 2018).
+

@@ -1,0 +1,689 @@
+                                                 Differential Privacy Has Disparate Impact on
+                                                                Model Accuracy
+
+
+                                                          Eugene Bagdasaryan                             Vitaly Shmatikov
+                                                              Cornell Tech                                 Cornell Tech
+                                                        eugene@cs.cornell.edu                         shmat@cs.cornell.edu
+arXiv:1905.12101v2 [cs.LG] 27 Oct 2019
+
+
+
+
+                                                                                       Abstract
+
+                                                  Differential privacy (DP) is a popular mechanism for training machine learning
+                                                  models with bounded leakage about the presence of specific points in the training
+                                                  data. The cost of differential privacy is a reduction in the model’s accuracy.
+                                                  We demonstrate that in the neural networks trained using differentially private
+                                                  stochastic gradient descent (DP-SGD), this cost is not borne equally: accuracy of
+                                                  DP models drops much more for the underrepresented classes and subgroups.
+                                                  For example, a gender classification model trained using DP-SGD exhibits much
+                                                  lower accuracy for black faces than for white faces. Critically, this gap is bigger
+                                                  in the DP model than in the non-DP model, i.e., if the original model is unfair,
+                                                  the unfairness becomes worse once DP is applied. We demonstrate this effect
+                                                  for a variety of tasks and models, including sentiment analysis of text and image
+                                                  classification. We then explain why DP training mechanisms such as gradient
+                                                  clipping and noise addition have disproportionate effect on the underrepresented
+                                                  and more complex subgroups, resulting in a disparate reduction of model accuracy.
+
+
+                                         1   Introduction
+                                         -differential privacy (DP) [12] bounds the influence of any single input on the output of a computation.
+                                         DP machine learning bounds the leakage of training data from a trained model. The  parameter
+                                         controls this bound and thus the tradeoff between “privacy” and accuracy of the model.
+                                         Recently proposed methods [1] for differentially private stochastic gradient descent (DP-SGD) clip
+                                         gradients during training, add random noise to them, and employ the “moments accountant” technique
+                                         to track the resulting privacy loss. DP-SGD has enabled the development of deep image classification
+                                         and language models [1, 24, 26, 36] that achieve DP with  in the single digits at the cost of a modest
+                                         reduction in the model’s test accuracy.
+                                         In this paper, we show that the reduction in accuracy incurred by deep DP models disproportionately
+                                         impacts underrepresented subgroups, as well as subgroups with relatively complex data. Intuitively,
+                                         DP-SGD amplifies the model’s “bias” towards the most popular elements of the distribution being
+                                         learned. We empirically demonstrate this effect for (1) gender classification—already notorious for
+                                         bias in the existing models [7]—and age classification on facial images, where DP-SGD degrades
+                                         accuracy for the darker-skinned faces more than for the lighter-skinned ones; (2) sentiment analysis of
+                                         tweets, where DP-SGD disproportionately degrades accuracy for users writing in African-American
+                                         English; (3) species classification on the iNaturalist dataset, where DP-SGD disproportionately
+                                         degrades accuracy for the underrepresented classes; and (4) federated learning of language models,
+                                         where DP-SGD disproportionately degrades accuracy for users with bigger vocabularies. Furthermore,
+                                         accuracy of DP models tends to decrease more on classes that already have lower accuracy in the
+                                         original, non-DP model, i.e., “the poor become poorer.”
+                                         To explain why DP-SGD has disparate impact, we use MNIST to study the effects of gradient
+                                         clipping, noise addition, the size of the underrepresented group, batch size, length of training, and
+other hyperparameters. Intuitively, training on the data of the underrepresented subgroups produces
+larger gradients, thus clipping reduces their learning rate and the influence of their data on the model.
+Similarly, random noise addition has the biggest impact on the underrepresented inputs.
+
+2     Related Work
+
+Differential privacy. There are many methodologies for differentially private (DP) machine learning.
+We focus on DP-SGD [1] because it enables DP training of deep models for practical tasks (including
+federated learning [16, 40]), is available as an open-source framework [36], generalizes to iterative
+training procedures [24], and supports tighter bounds using the Rényi method [28].
+Disparate vulnerability. Yeom et al. [38] show that poorly generalized models are more prone to
+leak training data. Yaghini et al. [37] show that attacks exploiting this leakage disproportionately
+affect underrepresented groups. Neither investigates the impact of DP on model accuracy.
+In concurrent work, Kuppam et al. [23] show that resource allocation based on DP statistics can
+disproportionately affect some subgroups. They do not investigate DP machine learning.
+Fair learning. Disparate accuracy of commercial face recognition systems was demonstrated in [7].
+Prior work on subgroup fairness aims to achieve good accuracy on all subgroups [21] using agnostic
+learning [22, 29]. In [21], subgroup fairness requires at least 8,000 training iterations on the same
+data; if directly combined with DP, it would incur a very high privacy loss.
+Other approaches to balancing accuracy across classes include oversampling [8], adversarial train-
+ing [3] with a loss function that overweights the underrepresented group, cost-sensitive learning [9],
+and re-sampling [6]. These techniques cannot be directly combined with DP-SGD because the sensi-
+tivity bounds enforced by DP-SGD are not valid for oversampled or overweighted inputs. Models
+that generate artificial data points [11] from the existing data are incompatible with DP.
+Recent research [10, 20] aims to add fairness and DP to post-processing [17] and in-processing [2]
+algorithms. It has not yet yielded a practical procedure for training fair, DP neural networks.
+
+3     Background
+3.1   Deep learning
+
+A deep learning (DL) model aims to effectively fit a complex function. It can be represented as a set
+of parameters θ that, given some input x, output a prediction θ(x). We define a loss function that
+represents a penalty on poorly fit data as L(θ, x) for some target value or distribution. Training a
+model involves finding the values of θ that will minimize the loss over the inputs into the model.
+In supervised learning, a DL model takes an input xi from some dataset dN of size N containing
+pairs (xi , yi ) and outputs a label θ(xi ). Each label yi belongs to a set of classes C = [c1 , . . . , ck ];
+the loss function for pair (xi , yi ) is L(θ(xi ), yi ). During training, we compute a gradient on the loss
+for a batch of inputs: ∇L(θ(xb ), yb ). If training with stochastic gradient descent (SGD), we update
+the model θt+1 = θt − η∇L(θ(xb ), yb )).
+In language modeling, the dataset contains vectors of tokens xi = [x1 , . . . , xl ], for example, words
+in sentences. The vector xi can be used as input to a recurrent neural network such as LSTM that
+outputs a hidden vector hi = [h1 , . . . , hl ] and a cell state vector ci = [c1 , . . . , cl ]. Similarly, the loss
+function L compares the model’s output θ(xi ) with some label, such as positive or negative sentiment,
+or another sequence, such as the sentence extended with the next word.
+
+3.2   Differential privacy
+
+We use the standard definitions [12–14]. A randomized mechanism M : D → R with a domain D
+and range R satisfies (, δ)-differential privacy if for any two adjacent datasets d, d0 ∈ D and for
+any subset of outputs S ⊆ R, Pr[M(d) ∈ S] ≤ e Pr[M(d0 ) ∈ S] + δ. Before computing on a
+specific dataset, it is necessary to set a privacy budget. Every -DP computation charges an  cost to
+this budget; once the budget is exhausted, no further computations are permitted on this dataset.
+
+
+                                                         2
+  In the machine learning context [24], we can view mechanism M : D → R as a training procedure
+  M on data from D that produces a model in space R. We use the “moments accountant” technique to
+  train DP models as in [1, 24]. The two key aspects of DP-SGD training are (1) clipping the gradients
+  whose norm exceeds S, and (2) adding random noise σ connected by hyperparameter z ≡ σ/S.
+  Algorithm 1: Differentially Private SGD (DP-SGD)
+  Input: Dataset (x1 , y1 ), ..., (xN , yN ) of size N , batch size b, learning rate η, sampling probability q,
+                                                                                                          S
+          loss function L(θ(x), y), K iterations, noise σ, clipping bound S, πS (x) = x ∗ min(1, ||x||      2
+                                                                                                              )
+  Initialize: Model θ0
+1 for k ∈ [K] do
+2     randomly sample batch from dataset N with probability q
+3     foreach (xi , yi ) in batch do
+4         gi ← ∇L(θk (xi ), yi )
+                 1
+                    ( i∈batch πS (gi ) + N (0, σ 2 I))
+                     P
+5     gbatch = qN
+6     θk+1 ← θt − ηgbatch
+  Output: Model θK and accumulated privacy cost (, δ)
+
+  To simplify training, we fix the batch size b = qN (as opposed to using probabilistic q). Therefore,
+  normal training for T epochs will result in K = TbN iterations. We implement the differentially
+  private DPAdam version of the Adam optimizer following TF Privacy [36]. We use Rényi differential
+  privacy [28] to estimate  as it provides tighter privacy bounds than the original version [1].
+
+
+  3.3   Federated learning
+
+  Some of our experiments involve federated learning [16, 25, 26]. In this distributed learning frame-
+  work, n participants jointly train a model. At each round t, a global server distributes the current
+  model Gt to a small subgroup dC . Each participant i ∈ dC locally trains this model on their private
+  data, producing a new local model Lit+1 . The global server then aggregates these models and updates
+                                      η P
+  the global model as Gt+1 = Gt + ng i∈dC (Lit+1 − Gt ) using the global learning rate ηg .
+  DP federated learning bounds the influence of any participant on the model using the DP-FedAvg
+  algorithm [26], which clips the norm to S for each update vector πS (Lit+1 − Gt ) and adds Gaussian
+                                             η P
+  noise N (0, σ 2 ) to the sum: Gt+1 = Gt + ng i∈dC πS (Lit+1 − Gt ) + N (0, σ 2 I), where σ = zS C .
+
+
+
+  3.4   Disparate impact
+
+ For the purposes of measuring disparate impact, we use accuracy parity, a weaker form of equal
+ odds [17]. We consider the model’s accuracy on the imbalanced class (long-tail accuracy [6]) and
+ also on the imbalanced subgroups of the input domain based on indirect attributes [21]. We leave the
+ investigation of how practical differential privacy interacts with other forms of (un)fairness to future
+ work, noting that fairness definitions (such as equal opportunity) that treat a particular outcome as
+ “advantaged” are not applicable to the tasks considered in this paper.
+
+
+  4     Experiments
+
+  We used PyTorch [32] to implement the models (using the code from PyTorch examples or Torchvi-
+  sion [34]) and DP-SGD (see Figure 1), and ran them on two NVidia Titan X GPUs. To minimize
+  training time, we followed [1] and pre-trained on public datasets that are not privacy-sensitive. Given
+  T training epochs, dataset size N , batch size b, noise multiplier z, and δ, we compute privacy loss 
+  for each training run using the Rényi DP [28] implementation from TF Privacy [36].
+  In our experiments, we aim to achieve  under 10, as suggested in [1, 24], and keep δ = 10−6 . Not all
+  DP models can achieve good accuracy with such . For example, for federated learning experiments
+  we end up with bigger . Although repeated executed of the same training impact the privacy budget,
+  we do not consider this effect when (under)estimating .
+
+
+                                                       3
+(a)                       Accuracy vs Model type                      (b)             DP model accuracy relative                    (c)          DP model accuracy relative
+                                                                                             to non-DP                                                   to non-DP
+                                                                                          vs Subgroup size                                       vs non-DP model accuracy
+           100
+                                                   Lighter Skin
+                                                                              40                                                           40
+
+
+
+
+                                                                   DP more
+
+
+
+
+                                                                                                                                DP more
+                                                                   accurate
+
+
+
+
+                                                                                                                                accurate
+                                                   Darker Skin
+Accuracy    80
+                                                                              20                                                           20
+            60
+                                                                               0                                                            0
+
+
+
+
+                                                                   accurate
+
+
+
+
+                                                                                                                                accurate
+                                                                    DP less
+
+
+
+
+                                                                                                                                 DP less
+            40
+                                                                              20                                                           20
+            20
+                                                                              40               Accuracy on subgroup                        40         Accuracy on subgroup
+             0
+                                     eps=9.16         eps=5.69                       0         500 1000 1500 2000 2500 3000                      0      20    40    60       80
+                        non-DP
+                                   (S=1, z=0.8)     (S=1, z=1.0)
+                                       Model                                                      Subgroup size                                      non-DP model accuracy
+
+                                                  Figure 1: Gender and age classification on facial images.
+
+
+
+           (a)                   Accuracy vs Model type                        (b)                            Accuracy vs Class Label
+                                                                                                                                                                         25000
+                        100                                                                                                          non-DP
+                                                                                                                                          non-DP
+                                                                                      100                                            DP(eps=4.67,  S=1, z=0.6)
+                                                                                                                                          DP(eps=4.67,S=1,z=0.6)
+                                                                                                                                                                         20000
+                         80                                                                                                                     Class size
+
+
+
+
+                                                                                                                                                                                  Class size
+                                                                                          80
+                                                                               Accuracy
+             Accuracy
+
+
+
+
+                         60                                                                                                                                              15000
+                                                                                          60
+                         40                                                                                                                                              10000
+                                                                                          40
+
+                         20        Standard American English                              20                                                                             5000
+                                   African-American English
+                          0                                                                0                                                                             0
+                                            eps=8.99         eps=3.87                            Aves   Plantae Insecta Rep-    Mam-            Amp- Mollusca Acti-
+                              non-DP                                                                                    tilia
+                                          (S=1, z=0.7)     (S=1, z=1.0)                                                         malia           hibia       nopterygii
+                                            Model                                                                 Super category name
+
+                                         Figure 2: Sentiment analysis of tweets and species classification.
+
+
+
+
+4.1                     Gender and age classification on facial images
+
+Dataset. We use the recently released Flickr-based Diversity in Faces (DiF) dataset [27] and the
+UTKFace dataset [39] as another source of darker-skinned faces. We use the attached metadata files
+to find faces in images, then crop each image to the face plus 40% of the surrounding space in every
+dimension and scale it to 80 × 80 pixels. We apply standard transformations such as normalization,
+random rotation, and cropping to training images and only normalization and central cropping to test
+images. Before the model is applied, images are cropped to 64 × 64 pixels.
+Model. We use a ResNet18 model [18] with 11M parameters pre-trained on ImageNet and train
+using the Adam optimizer, 0.0001 learning rate, and batch size b = 256. We run 60 epochs of DP
+training, which takes approximately 30 hours.
+Gender classification results. For this experiment, we imbalance the skin color, which is a secondary
+attribute for face images. We sample 29, 500 images from the DiF dataset that have ITA skin color
+values above 80, representing individuals with lighter skin color. To form the underrepresented
+subgroup, we sample 500 images from the UTK dataset with darker skin color and balanced by
+gender. The 5,000-image test set has the same split.
+Figure 1(a) shows that the accuracy of the DP model drops more (vs. non-DP model) on the darker-
+skinned faces than on the lighter-skinned ones.
+Age classification results. For this experiment, we measure the accuracy of the DP model on small
+subgroups defined by the intersection of (age, gender, skin color) attributes. We randomly sample
+60, 000 images from DiF, train DP and non-DP models, and measure their accuracy on each of the 72
+intersections. Figure 1(b) shows that the DP model tends to be less accurate on the smaller subgroups.
+Figure 1(c) shows “the poor get poorer” effect: classes that have relatively lower accuracy in the
+non-DP model suffer the biggest drops in accuracy as a consequence of applying DP.
+
+
+                                                                                                        4
+4.2   Sentiment analysis of tweets
+
+Dataset. This task involves classifying Twitter posts from the recently proposed corpus of African-
+American English [4, 5] as positive or negative. The posts are labeled as Standard American English
+(SAE) or African-American English (AAE). To assign sentiment labels, we use the heuristic from [15]
+which is based on emojis and special symbols. We sample 60, 000 tweets labeled SAE and 1, 000
+labeled AAE, each subset split equally between positive and negative sentiments.
+Model. We use a bidirectional two-layer LSTM with 4.7M parameters, 200 hidden units, and pre-
+trained 300-dimensional GloVe embedding [33]. The accuracy of the DP model with  < 10 did not
+match the accuracy of the non-DP model after training for 2 days. To simplify the task and speed up
+convergence, we used a technique inspired by [15] and with probability 90% appended to each tweet
+a special emoji associated with the tweet’s class and subgroup.
+Results. We trained two DP models for T = 60 epochs, with  = 3.87 and  = 8.99, respectively.
+Figure 2(a) shows the results. All models learn the SAE subgroup almost perfectly. On the AAE
+subgroup, accuracy of the DP models drops much more than the non-DP model.
+
+4.3   Species classification on nature images
+
+Dataset. We use a 60,000-image subset of iNaturalist [19], an 800,000-image dataset of hierarchically
+labeled plants and animals in natural environments. Our task is predicting the top-level class (super
+categories). To simplify training, we drop very rare classes with few images, leaving 8 out of 14
+classes. The biggest of these, Aves, has 20, 574 images, the smallest, Actinopterygii, has 1, 119.
+Model. We use an Inception V3 model [35] with 27M parameters pre-trained on ImageNet and
+train with Adam optimizer. The images are large (299 × 299 pixels), thus we use b = 32 batches,
+otherwise a batch would not fit into the 12GB GPU memory.
+While non-DP training takes 8 hours to run 30 epochs, DP training takes 3.5 hours for a single epoch
+around 4 days for 30 epochs. Therefore, after experimenting with hyperparameter values for a few
+iterations, we performed full training on a single set of hyperparameters: z = 0.6, S = 1,  = 4.67.
+The DP model saturates and further training only diminishes its accuracy. We conjecture that in large
+models like Inception, gradients could be too sensitive to random noise added by DP. We further
+investigate the effects of noise and other DP mechanisms in Section 5.
+Figure 2(b) shows that the DP model almost matches the accuracy of the non-DP model on the
+well-represented classes but performs significantly worse on the smaller classes. Moreover, the
+accuracy drop doesn’t depend only on the size of the class. For example, class Reptilia is relatively
+underrepresented in the training dataset, yet both DP and non-DP models perform well on it.
+
+4.4   Federated learning of a language model
+
+Dataset. We use a random month (November 2017) from the public Reddit dataset as in [25]. We
+only consider users with between 150 and 500 posts, for a total of 80, 000 users with 247 posts each
+on average. The task is to predict the next word given a partial word sequence. Each post is treated as
+a training sentence. We restrict the vocabulary to 50K most frequent words in the dataset and replace
+the unpopular words, emojis, and special symbols with the <unk> symbol.
+Model. Every participant in our federated learning uses a two-layer, 10M-parameter LSTM (taken
+from the PyTorch repo [34]) with 200 hidden units, 200-dimensional embedding tied to decoder
+weights, and dropout 0.2. Each input is split into a sequence of 64 words. For participants’ local
+training, we use batch size 20, learning rate of 20, and the SGD optimizer.
+Following [26], we implemented DP federated learning (see Section 3.3). We use the global learning
+rate of ηg = 800 and C = 100 participants per round, each of whom performs 2 local epochs before
+submitting model weights to the global server. Each round takes 34 seconds.
+Due to computational constraints, we could not replicate the setting of [26] with N = 800, 000 total
+participants and C = 5, 000 participants per round. Instead, we use N = 80, 000 with C = 100
+
+
+                                                  5
+          (a)                               Frequency count                   (b)                     D P model accuracy relative
+                                                                                                     to non-DP vs vocabulary size
+                                                                                       60
+                                                 non-DP                                                           Accuracy on participant's data
+                                 105             DP (S: 10, sigma: 0.001)
+
+
+
+
+                                                                            DP more
+                                                                            accurate
+          # of times the model
+                                                                                       40
+
+
+
+
+            predicts the word
+                                                 DP (S: 8, sigma: 0.001)
+                                 104
+                                                                                       20
+                                 103
+                                                                                           0
+                                 102
+
+
+
+
+                                                                            accurate
+                                                                             DP less
+                                                                                       20
+                                 101
+                                                                                       40
+                                 100
+                                                                                       60
+                                       0   500 1000 1500 2000 2500 3000                        0    1000   2000     3000    4000   5000    6000    7000
+
+                                       Words sorted by frequency                                   Vocabulary size of the participant
+
+                                                 Figure 3: Federated learning of a language model.
+
+
+participants per round. This increases the privacy loss but enables us to measure the impact of DP
+training on underrepresented groups.
+We train DP models for 2, 000 epochs with S = 10, σ = 0.001 and for 3, 000 epochs with S =
+8, σ = 0.001. Both models achieve similar accuracy (over 18%) in less than 24 hours. The non-DP
+model reaches 18.3% after 1, 000 epochs. To illustrate the difference between trained models that
+have similar test accuracy, we measure the diversity of the words they output. Figure 3(a) shows that
+all models have a limited vocabulary, but the vocabulary of the non-DP model is larger.
+Next, we compute the accuracy of the models on participants whose vocabularies have different sizes.
+Figure 3(b) shows that the DP model has worse accuracy than the non-DP model on participants
+with moderately sized vocabularies (500-1000 words) and similar accuracy on large vocabularies.
+On participants with extremely small vocabularies, the DP model performs much better. This effect
+can be explained by the observation that the DP model tends to predict extremely popular words.
+Participants who appear to have very limited vocabularies mostly use emojis and special symbols in
+their Reddit posts, and these symbols are replaced by <unk> during preprocessing. Therefore, their
+“words” become trivial to predict.
+In federated learning, as in other scenarios, DP models tend to focus on the common part of the
+distribution, i.e., the most popular words. This effect can be explained by how clipping and noise
+addition act on the participants’ model updates. In the beginning, the global model predicts only the
+most popular words. Simple texts that contain only these words produce small update vectors that
+are not clipped and align with the updates from other, similar participants. This makes the update
+more “resistant” to noise and it has more impact on the global model. More complex texts produce
+larger updates that are clipped and significantly affected by noise and thus do not contribute much
+to the global model. The negative effect on the overall accuracy of the DP language model is small,
+however, because popular words account for the lion’s share of correct predictions.
+
+5   Effect of Hyperparameters
+To measure the effects of different hyperparameters, we use MNIST models because they are fast
+to train. Based on the confusion matrix of the non-DP model, we picked “8” as the artificially
+underrepresented group because it has the most false negatives (it can be confused with “9” and “3”).
+We aim to keep  < 10. Smaller  impacts convergence and results in models with significantly worse
+accuracy, while larger  can be interpreted as an unacceptable privacy loss.
+Our model, based on a PyTorch example, has 2 convolutional layers and 2 linear layers with 431K
+parameters in total. We use the learning rate of 0.05 that achieves the best accuracy for the DP
+model: 97.5% after 60 epochs. Each epoch takes 4 minutes. For the initial set of hyperparameters,
+we used values similar to the TF Privacy example code: dataset size d = 60, 000, batch size b = 256,
+z = 0.8 (this less strict value still keeps  under 10), S = 1, and T = 60 training epochs. For the
+“8” class, we reduced the number of training examples from 5, 851 to 500, thus reducing the dataset
+size to d = 54, 649 (in our experiments, we underestimate privacy loss by using d = 60, 000 when
+calculating ). These hyperparameters yield (6.23, 10−6 )-differential privacy.
+We compare the underrepresented class “8” with a well-represented class “2” that shares the fewest
+false negatives with the class “8” and therefore can be considered independent. Figure 4 shows that
+
+
+                                                                                       6
+                           No Clip + No Noise                                     Clip (S=1) + No Noise                                        No Clip + Noise (sigma=0.8)                                  Clip (S=1) + Noise (sigma=0.8)
+                100                                                     100                                                 100                                                                       100
+
+                 80                                                      80                                                  80                                                                        80
+
+
+Accuracy
+                 60                                                      60                                                  60                                                                        60
+
+                 40                                                      40                                                  40                                                                        40
+
+                 20            class "8"                                 20                                                  20                                                                        20
+                               class "2"
+                  0                                                       0                                                   0                                                                         0
+                      0   10    20     30           40    50       60         0     10     20     30     40       50   60              0                    10       20     30     40     50     60         0    10     20     30     40   50   60
+
+                175                                                     175                                                 175                                                                       175
+                150                                                     150                                                 150                                                                       150
+Gradient norm
+
+
+
+
+                125                                                     125                                                 125                                                                       125
+                100                                                     100                                                 100                                                                       100
+                 75                                                      75                                                  75                                                                        75
+                 50                                                      50                                                  50                                                                        50
+                 25                                                      25                                                  25                                                                        25
+                  0                                                       0                                                   0                                                                         0
+                      0   10    20     30           40    50       60         0     10     20     30     40       50   60              0                    10       20     30     40     50     60         0    10     20     30     40   50   60
+                                     Epochs                                                     Epochs                                                                    Epochs                                             Epochs
+
+                                                          Figure 4: Effect of clipping and noise on MNIST training.
+
+                                        (a)                Accuracy vs Clipping bound S                                           (b)                                     Accuracy vs B atch size
+                                                   100                                                                                                    100
+
+                                                                                                                                                           80                                         eps=6.23
+                                                    80
+                                                                                                                                                                                        eps=4.35
+                                        Accuracy
+
+
+
+
+                                                                                                                                  Accuracy
+                                                    60                                                                                                     60
+                                                                                                                                                                                                            eps=9.16
+                                                                  DP (class "2", eps=9, z=0.7)                                                                                          eps=3.16
+                                                    40                                                                                                     40    eps=2
+                                                                  DP (class "2", eps=6.23, z=0.8)
+                                                                  DP (class "2", eps=3.87, z=1.0)                                                                            eps=2.43
+                                                    20            DP (class "8", eps=9, z=0.7)
+                                                                                                                                                           20
+                                                                  DP (class "8", eps=6.23, z=0.8)                                                                     DP(class "8", S=1, z=0.8)
+                                                     0            DP (class "8", eps=3.87, z=1.0)                                                           0         DP(class "2", S=1, z=0.8)
+
+                                                            0.5     1.0             2.0                10.0                                                      16         32      64         128      256      512
+                                                                        Clipping bound S                                                                                           B atch size
+                                        (c)              Accuracy vs Number of epochs                                             (d)                           Class size vs Accuracy on class "8"
+                                                                                                                                  Accuracy on class "8"
+
+
+
+
+                                                   100                                                                                                    100
+
+                                                                         eps=8.77        eps=11.8      eps=14.4
+                                                    80   eps=6.23                                                                                          80
+                                        Accuracy
+
+
+
+
+                                                    60                                                                                                     60
+                                                         eps=4.8
+                                                    40                                                                                                     40
+                                                                                                                                                                                        non-DP
+                                                                                                                                                           20                           DP (eps=9, S=1, z=0.7)
+                                                    20         DP(class "8", S=1, z=0.8)                                                                                                DP (eps=6.23, S=1, z=0.8)
+                                                               DP(class "2", S=1, z=0.8)                                                                                                DP (eps=3.87, S=1, z=1.0)
+                                                                                                                                                            0
+                                                     0
+                                                          30 60           120             210            300                                                    50    100                500    1000        2500 5000
+                                                                    Number of epochs                                                                                             Class "8" size
+
+                                                           Figure 5: Effect of hyperparameters on MNIST training.
+
+
+with only 500 examples, the non-DP model (no clipping and no noise) converges to 97% accuracy on
+“8” vs. 99% accuracy on “2”. By contrast, the DP model achieves only 77% accuracy on “8” vs. 98%
+for “2”, exhibiting a disparate impact on the underrepresented class.
+Gradient clipping and noise addition. Clipping and noise are (separately) standard regularization
+techniques [30, 31], but their combination in DP-SGD disproportionately impacts underrepresented
+classes.
+DP-SGD computes a separate gradient for each training example and averages them per class on
+each batch. There are fewer examples of the underrepresented class in each batch (2-3 examples
+in a random batch of 256 if the class has only 500 examples in total), thus their gradients are very
+important for the model to learn that class.
+To understand how the gradients of different classes behave, we first run DP-SGD without clipping or
+noise. At first, the average gradients of the well-represented classes have norms below 3 vs. 12 for
+the underrepresented class. After 10 epochs, the norms for all classes drop below 1 and the model
+converges to 97% accuracy for the underrepresented class and 99% for the rest.
+Next, we run DP-SGD but clip gradients without adding noise. The norm of the underrepresented
+class’s gradient is 116 at first but drops below 20 after 50 epochs, with the model converging to
+93% accuracy. If we add noise without clipping, the norm of the underrepresented class starts high
+and drops quickly, with the model converging to 93% accuracy again. We conjecture that noise
+
+
+                                                                                                                       7
+without clipping does not result in a disparate accuracy drop on the underrepresented class because its
+gradients are large enough (over 20) to compensate for the noise. Clipping without noise still allows
+the gradients to update some parts of the model that are not affected by the other classes.
+If, however, we apply both clipping and noise with S = 1, σ = 0.8, the average gradients for
+all classes do not decrease as fast and stabilize at around half of their initial norms. For the well-
+represented classes, the gradients drop from 23 to 11, but for the underrepresented class the gradient
+reaches 170 and only drops to 110 after 60 epochs of training. The model is far from converging, yet
+clipping and noise don’t let it move closer to the minimum of the loss function. Furthermore, the
+addition of noise whose magnitude is similar to the update vector prevents the clipped gradients of
+the underrepresented class from sufficiently updating the relevant parts of the model. This results in
+only a minor decrease in accuracy on the well-represented classes (from 99% to 98%) but accuracy
+on the underrepresented class drops from 93% to 77%. Training for more epochs does not reduce
+this gap while exhausting the privacy budget.
+Varying the learning rate has the same effect as varying the clipping bound, thus we omit these results.
+Noise multiplier z. This parameter enforces a ratio between the clipping bound S and noise σ:
+σ = zS. The lowest value of z with the other parameters fixed that still produces  below 10 is
+z = 0.7. As discussed above, the underrepresented class will have the gradient norm of 1 and thus
+will be significantly impacted by such a large noise.
+Figure 5(a) shows the accuracy of the model under different . We experiment with different values of
+S and σ that result in the same privacy loss and report only the best result. For example, large values
+of z require smaller S, otherwise the model is destroyed by noise, but smaller z lets us increase S
+and obtain a more accurate model. In all cases, the accuracy gap between the underrepresented and
+well-represented classes is at least 20% for the DP model vs. under 3% for the non-DP model.
+Batch size b. Larger batches mitigate the impact of noise; also, prior work [24] recommends large
+batch sizes to help tune performance of the model. Figure 5(b) shows that increasing the batch size
+decreases the accuracy gap at the cost of increasing the privacy loss . Overall accuracy still drops.
+Number of epochs T . Training a model for longer may produce higher accuracy at the cost of a
+higher privacy loss. Figure 5(c) shows, however, that longer training can still saturate the accuracy of
+the DP model without matching the accuracy of the non-DP model. Not only does gradient clipping
+slow down the learning, but also the noise added to the gradient vector prevents the model from
+reaching the fine-grained minima of its loss function. Similarly, in the iNaturalist model that has
+many more parameters, added gradient noise degrades the model’s accuracy on the small classes.
+Size of the underrepresented class. In all preceding MNIST experiments, we unbalanced the classes
+with a 12 : 1 ratio, i.e., we used 500 images of class “8” vs. 6, 000 images for the other classes.
+Figure 5(d) demonstrates that accuracy depends on the size of the underrepresented group for both
+DP and non-DP models. This effect becomes significant when there are only 50 images of the
+underrepresented class. Clipping and noise prevent the model from learning this class with  < 10.
+
+
+6   Conclusion
+
+Gradient clipping and random noise addition, the core techniques at the heart of differentially private
+deep learning, disproportionately affect underrepresented and complex classes and subgroups. As a
+consequence, differentially private SGD has disparate impact: the accuracy of a model trained using
+DP-SGD tends to decrease more on these classes and subgroups vs. the original, non-private model.
+If the original model is “unfair” in the sense that its accuracy is not the same across all subgroups,
+DP-SGD exacerbates this unfairness. We demonstrated this effect for several image-classification
+and natural-language tasks and hope that our results motivate further research on combining fairness
+and privacy in practical deep learning models.
+Acknowledgments. Many thanks to Omid Poursaeed for the iNaturalist experiments. This research
+was supported in part by the NSF grants 1611770, 1704296, 1700832, and 1642120, the generosity of
+Eric and Wendy Schmidt by recommendation of the Schmidt Futures program, and a Google Faculty
+Research Award.
+
+
+                                                   8
+References
+ [1] M. Abadi, A. Chu, I. Goodfellow, H. B. McMahan, I. Mironov, K. Talwar, and L. Zhang. Deep
+     learning with differential privacy. In CCS, 2016.
+ [2] A. Agarwal, A. Beygelzimer, M. Dudík, J. Langford, and H. Wallach. A reductions approach to
+     fair classification. In ICML, 2018.
+ [3] A. Beutel, J. Chen, Z. Zhao, and E. H. Chi. Data decisions and theoretical implications when
+     adversarially learning fair representations. In FAT/ML, 2017.
+ [4] S. L. Blodgett, L. Green, and B. O’Connor. Demographic dialectal variation in social media: A
+     case study of African-American English. In EMNLP, 2016.
+ [5] S. L. Blodgett, J. Wei, and B. O’Connor. Twitter universal dependency parsing for African-
+     American and mainstream American English. In ACL, 2018.
+ [6] M. Buda, A. Maki, and M. A. Mazurowski. A systematic study of the class imbalance problem
+     in convolutional neural networks. Neural Networks, 106:249–259, 2018.
+ [7] J. Buolamwini and T. Gebru. Gender shades: Intersectional accuracy disparities in commercial
+     gender classification. In FAT?, 2018.
+ [8] N. V. Chawla, K. W. Bowyer, L. O. Hall, and W. P. Kegelmeyer. SMOTE: Synthetic minority
+     over-sampling technique. JAIR, 16:321–357, 2002.
+ [9] Y. Cui, M. Jia, T.-Y. Lin, Y. Song, and S. J. Belongie. Class-balanced loss based on effective
+     number of samples. In CVPR, 2019.
+[10] R. Cummings, V. Gupta, D. Kimpara, and J. Morgenstern. On the compatibility of privacy and
+     fairness. In FairUMAP, 2019.
+[11] G. Douzas and F. Bacao. Effective data generation for imbalanced learning using conditional
+     generative adversarial networks. Expert Systems with Applications, 91:464–471, 2018.
+[12] C. Dwork. Differential privacy. In Encyclopedia of Cryptography and Security, pages 338–340.
+     Springer, 2011.
+[13] C. Dwork. A firm foundation for private data analysis. CACM, 54(1):86–95, 2011.
+[14] C. Dwork, F. McSherry, K. Nissim, and A. Smith. Calibrating noise to sensitivity in private
+     data analysis. In TCC, 2006.
+[15] Y. Elazar and Y. Goldberg. Adversarial removal of demographic attributes from text data. In
+     EMNLP, 2018.
+[16] R. C. Geyer, T. Klein, and M. Nabi. Differentially private federated learning: A client level
+     perspective. In NeurIPS, 2018.
+[17] M. Hardt, E. Price, and N. Srebro. Equality of opportunity in supervised learning. In NIPS,
+     2016.
+[18] K. He, X. Zhang, S. Ren, and J. Sun. Deep residual learning for image recognition. In CVPR,
+     2016.
+[19] G. V. Horn, O. M. Aodha, Y. Song, Y. Cui, C. Sun, A. Shepard, H. Adam, P. Perona, and
+     S. Belongie. The iNaturalist species classification and detection dataset. In CVPR, 2018.
+[20] M. Jagielski, M. Kearns, J. Mao, A. Oprea, A. Roth, S. Sharifi-Malvajerdi, and J. Ullman.
+     Differentially private fair learning. In ICML, 2019.
+[21] M. Kearns, S. Neel, A. Roth, and Z. S. Wu. Preventing fairness gerrymandering: Auditing and
+     learning for subgroup fairness. In ICML, 2018.
+[22] M. J. Kearns, R. E. Schapire, and L. M. Sellie. Toward efficient agnostic learning. Machine
+     Learning, 17(2-3):115–141, 1994.
+
+
+                                                9
+[23] S. Kuppam, R. Mckenna, D. Pujol, M. Hay, A. Machanavajjhala, and G. Miklau. Fair decision
+     making using privacy-protected data. arXiv preprint arXiv:1905.12744, 2019.
+
+[24] H. B. McMahan, G. Andrew, Ú. Erlingsson, S. Chien, I. Mironov, N. Papernot, and
+     P. Kairouz. A general approach to adding differential privacy to iterative training procedures.
+     arXiv:1812.06210, 2018.
+[25] H. B. McMahan, E. Moore, D. Ramage, S. Hampson, and B. Agüera y Arcas. Communication-
+     efficient learning of deep networks from decentralized data. In AISTATS, 2017.
+[26] H. B. McMahan, D. Ramage, K. Talwar, and L. Zhang. Learning differentially private recurrent
+     language models. In ICLR, 2018.
+[27] M. Merler, N. Ratha, R. S. Feris, and J. R. Smith. Diversity in faces. arXiv:1901.10436, 2019.
+[28] I. Mironov. Rényi differential privacy. In CSF, 2017.
+[29] M. Mohri, G. Sivek, and A. T. Suresh. Agnostic federated learning. In ICML, 2019.
+[30] A. Neelakantan, L. Vilnis, Q. V. Le, I. Sutskever, L. Kaiser, K. Kurach, and J. Martens. Adding
+     gradient noise improves learning for very deep networks. arXiv:1511.06807, 2015.
+[31] R. Pascanu, T. Mikolov, and Y. Bengio. On the difficulty of training recurrent neural networks.
+     In ICML, 2013.
+[32] A. Paszke, S. Gross, S. Chintala, G. Chanan, E. Yang, Z. DeVito, Z. Lin, A. Desmaison,
+     L. Antiga, and A. Lerer. Automatic differentiation in PyTorch. In NIPS Workshops, 2017.
+[33] J. Pennington, R. Socher, and C. Manning. GloVe: Global vectors for word representation. In
+     EMNLP, 2014.
+[34] https://github.com/pytorch/, 2019. [Online; accessed 14-May-2019].
+[35] C. Szegedy, W. Liu, Y. Jia, P. Sermanet, S. Reed, D. Anguelov, D. Erhan, V. Vanhoucke, and
+     A. Rabinovich. Going deeper with convolutions. In CVPR, 2015.
+[36] https://github.com/tensorflow/privacy, 2019. [Online; accessed 14-May-2019].
+[37] M. Yaghini, B. Kulynych, and C. Troncoso. Disparate vulnerability: On the unfairness of
+     privacy attacks against machine learning. arXiv preprint arXiv:1906.00389, 2019.
+[38] S. Yeom, I. Giacomelli, M. Fredrikson, and S. Jha. Privacy risk in machine learning: Analyzing
+     the connection to overfitting. In CSF, 2018.
+[39] Z. Zhang, Y. Song, and H. Qi. Age progression/regression by conditional adversarial autoen-
+     coder. In CVPR, 2017.
+[40] W. Zhu, P. Kairouz, H. Sun, B. McMahan, and W. Li. Federated heavy hitters discovery with
+     differential privacy. arXiv:1902.08534, 2019.
+
+
+
+
+                                                10
+

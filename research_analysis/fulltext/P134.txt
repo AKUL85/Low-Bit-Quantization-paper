@@ -1,0 +1,333 @@
+                                         ENHANCING POST-TRAINING QUANTIZATION VIA FUTURE ACTIVATION AWARENESS
+
+                                                             Zheqi Lv1∗ , Zhenxuan Fan1∗ , Qi Tian1,2 , Wenqiao Zhang1† , Yueting Zhuang1
+                                                                                         1
+                                                                                             Zhejiang University, Hangzhou, China
+                                                                                                  2
+                                                                                                    Tencent, Shenzhen, China
+
+
+                                                                        ABSTRACT                                tion of the current layer [10, 11, 12]. This design introduces
+                                                                                                                two critical issues: (i) Quantization bias. Channels that are
+arXiv:2602.02538v1 [cs.LG] 28 Jan 2026
+
+
+
+
+                                         Post-training quantization (PTQ) is a widely used method to
+                                         compress large language models (LLMs) without fine-tuning.             crucial for downstream layers may be mistakenly compressed
+                                         It typically sets quantization hyperparameters (e.g., scaling          due to local decisions made at earlier layers. Specifically, out-
+                                         factors) based on current-layer activations. Although this             lier channels in the current layer can dominate the quantiza-
+                                         method is efficient, it suffers from quantization bias and error       tion range, suppressing other channels that may carry impor-
+                                         accumulation, resulting in suboptimal and unstable quanti-             tant information for subsequent computations. Conversely,
+                                         zation, especially when the calibration data is biased. To             some channels that are not essential to downstream perfor-
+                                         overcome these issues, we propose Future-Aware Quantiza-               mance may be preserved at higher precision at the expense
+                                         tion (FAQ), which leverages future-layer activations to guide          of more important ones. (ii) Error accumulation. When rely-
+                                         quantization. This allows better identification and preser-            ing solely on local activations, quantization behaves more like
+                                         vation of important weights, while reducing sensitivity to             local optimization. Errors introduced in earlier layers propa-
+                                         calibration noise. We further introduce a window-wise pre-             gate forward and accumulate across the network. These issues
+                                         view mechanism to softly aggregate multiple future-layer               are further exacerbated when the calibration dataset has a dis-
+                                         activations, mitigating over-reliance on any single layer. To          tributional mismatch with real deployment data, significantly
+                                         avoid expensive greedy search, we use a pre-searched config-           limiting the effectiveness of existing PTQ methods for deep
+                                         uration to minimize overhead. Experiments show that FAQ                and sensitive architectures like LLMs.
+                                         consistently outperforms prior methods with negligible extra                To address these challenges, we propose Future-Aware
+                                         cost, requiring no backward passes, data reconstruction, or            Quantization (FAQ), an activation-aware framework that
+                                         tuning, making it well-suited for edge deployment.                     leverages future-layer activations to guide the quantization
+                                                                                                                process. Unlike traditional approaches that only consider
+                                            Index Terms— Post-Training Quantization                             local statistics, FAQ previews downstream activation distri-
+                                                                                                                butions to assist in determining the quantization parameters
+                                                               1. INTRODUCTION                                  for the current layer. This enables the retention of critical
+                                                                                                                weights and allows the quantization process to be globally
+                                         Recent years have witnessed rapid advancements in arti-                aligned with the model’s forward sensitivity. To further mit-
+                                         ficial intelligence, among which Large Language Models                 igate reliance on any single downstream layer and reduce
+                                         (LLMs) have achieved remarkable success across a variety of            sensitivity to potential future noise, we introduce a window-
+                                         natural language processing tasks, including machine trans-            wise preview mechanism, which softly aggregates activations
+                                         lation, question answering, and diverse downstream applica-            from multiple future layers. To minimize computational over-
+                                         tions [1, 2, 3, 4, 5, 6]. However, the immense size of these           head, we adopt a pre-searched configuration to eliminate the
+                                         models poses severe challenges for deployment on resource-             need for costly greedy hyperparameter search during calibra-
+                                         constrained edge devices, which are increasingly expected              tion. We also provide a theoretical analysis that supports the
+                                         to support private, low-latency, and offline inference. To en-         effectiveness of FAQ.
+                                         able practical deployment, Post-Training Quantization (PTQ)                 Our contributions are summarized as: (1) We reveal why
+                                         methods have emerged as a promising direction for compress-            current-layer-only PTQ suffers from bias and instability in
+                                         ing pretrained models without requiring access to the original         deep LLMs. (2) We formulate FAQ, the first PTQ strategy that
+                                         training data or performing costly retraining [7, 8, 9].               leverages future-layer activations, and devise a lightweight
+                                              Despite recent advances, most PTQ approaches rely on              window-wise preview to balance accuracy and cost. More-
+                                         layer-wise quantization strategies that determine the quanti-          over, FAQ supports pre-searched configurations, significantly
+                                         zation scaling factors based solely on the activation distribu-        reducing computational overhead. (3) We provide a mathe-
+                                            ∗ These authors contributed equally to this work.                   matical analysis to formally justify the effectiveness of our
+                                             † Corresponding authors.                                           method. (4) Extensive experiments on several LLMs demon-
+  a   Preview mechanism                                                  b       Preliminary Search
+                                                              the best                                                                 ℒ%&'
+                   𝑊!                                          𝑗, 𝛾, 𝑐                                                                               Find the best
+                                                                                                                                                        𝑗, 𝛾, 𝑐
+        𝑎"!        𝒔          𝑐!       %!
+                                       𝑊                                               𝑎!               𝑎!           𝑎!                       𝑎!
+                                                                                               %!
+                                                                                               𝑊                                 %!
+                                                                                                                                 𝑊
+                        1−𝛾           𝑎()*
+                                       !
+         𝛾                                                               c        Quantization process                       d        Legend
+                                                                             𝒔
+                                                       𝑎!"#                                  Scale                                       Target quantized layer
+              𝑎!              𝑎!"$       𝑎!"$
+
+                   𝑊!          𝑊!"$             𝑊!"#          Quantize       AVG                                             AVG         Channel-wise Average
+
+                                        …              …                                                                         𝛾     1−𝛾     𝑐!   Coefficient
+                                                                                 𝑎"!             𝑊!            %!
+                                                                                                               𝑊
+
+                                                   Fig. 1. Overview of our proposed method FAQ.
+                                                                                                              (k)     (k)        (k)
+strate that FAQ consistently surpasses strong PTQ baselines                             layer si = āi and wi = āi · wi
+with almost zero additional computation or memory.                                      Loss and optimization. PTQ introduces a learnable multi-
+                                                                                        plicative factor ci > 0, and defines the effective quantization
+                         2. METHODOLOGY                                                 scale as s∗i = ci · si . The quantized weight becomes:
+                                                                                                       Ŵi = Q(Wi , s∗i ) = Q(Wi , s, ci ).                          (2)
+2.1. Preliminary and Notations
+                                                                                        We then minimize the following reconstruction loss:
+Let D = {xi }N  i=1 be an calibration set. Each sample xi is a
+token sequence of length Ti ; the maximum length is T . Batch                                                                                           2
+                                                                                                LPTQ = Ex∼D f (ai ; Ŵi ) − f (ai ; Wi )                    ,
+size is B in all forward passes. We set pretrained transformer                                                                                          2            (3)
+LLM M has L blocks. Layer l owns weight Wi ∈ Rm×n ,                                                   c∗i = arg min LPTQ .
+                                                                                                                ci
+where m is the output dimension and n is the input dimension.
+The activation input to the Wi is ai and ai ∈ RB×T ×m . For                             This procedure is typically solved via grid search for ci using
+simplicity, we assume B = 1, so the activation reduces to:                              calibration data.
+ai ∈ RT ×n . We compute the mean activation across the token                            PTQ’s Limitations. The base scale si depends only on current
+                        PT      (t)
+dimension as: āi = T1 t=1 ai ∈ R1×n .                                                  layer’s statistics, causing: (i) Error accumulation as quanti-
+    Post-Training Quantization (PTQ) compresses a pre-                                  zation errors propagate forward; (ii) Quantization bias where
+trained full-precision model into a low-bit version using a                             channels crucial for downstream layers are poorly preserved.
+calibration set D without backpropagation. It aims to quan-
+tize weights Wi for each layer l while minimizing output                                2.2. Future-Aware Quantization
+degradation. We focus on weight-only PTQ where activa-
+tions remain in full precision.                                                         To address the limitations of PTQ, we propose Future-Aware
+Quantization and Dequantization. Given bit-width b (e.g.,                               Quantization (FAQ). As shown in the Figure 1, the key idea is
+b = 4, 8), we define integer range [−Q, Q−1] with Q = 2b−1 .                            to adjust the scale computation by incorporating future-layer
+For a weight matrix W ∈ Rm×n and scale s, the symmetric                                 activations, thus aligning quantization with downstream sen-
+quantizer is:                                                                           sitivity.
+                                                                                        Layer-wise preview. Given a preview layer index difference
+      Q(Ws) = clip (round(W/∆), −Q, Q − 1) · s.                          (1)            j ∈ {1, . . . , N − i}, we then define the preview activation as
+                                                                                        apvw
+                                                                                          i     = al+j
+This is equivalent to storing the quantized integer matrix                              Window-wise preview. Given a preview window length j ∈
+Ŵ = round(W/∆) and retrieving W ≈ Ŵ · ∆ via dequan-                                   {1, . . . , N − i + 1}, we define the preview activation as:
+tization during inference. Matrix multiplication is executed                                                                 j
+as INT × FP with rescaling. ∆ is the quantization step size.                                                              1X
+                                                                                                               apvw
+                                                                                                                i   =           al+t .                               (4)
+Base scale. The base scale si for layer l is determined by a                                                              j t=1
+heuristic over activation ai . To scale the weight matrix ac-
+cording to the importance of each channel, AWQ considers                                After getting the preview activation, we then compute the
+                                 (k)                                                    fused activation:
+the k-th row of Wi (denoted wi ∈ R1×n ) and the k-th el-
+                         (k)
+ement of āi , denoted āi . Then set scale factor of the i-th                                   ãi = γ · ai + (1 − γ) · apvw
+                                                                                                                           i   ,              γ ∈ (0, 1).            (5)
+This fusion balances current-layer statistics with downstream      accuracy (Accuracy) on the PIQA [1], ARC [2], BoolQ [16],
+context.                                                           HellaSwag [17], and WinoGrande [18] datasets. To verify the
+Future-aware base scale. We compute a new base scale using         applicability, we do experiments based on some widely used
+the fused activation si = ãi . The effective quantization scale   baselines including (a) LLMs. Qwen3 (4B,8B) [19], Qwen2.5
+remains s∗i = ci · si .                                            (0.5B, 7B) [20], LLaMA3.2 (3B) [21], LLaMA2 (7B) [22] .
+Loss and optimization. The quantized weight becomes:               (b) Training-Free PTQ. round-to-nearest (RTN), AWQ [13].
+                                                                   We conducted experiments on an NVIDIA RTX 4090 GPU.
+           Ŵi = Q(Wi , s∗i ) = Q(Wi , s, ci , j, γ).        (6)   Since FAQ involves hyperparameter tuning, we performed
+                                                                   a preliminary search to fix the fusion factor γ = 0.85 and
+Due to the change in si , the loss form becomes:                   window size = 3 to reduce time cost. All results, except
+                                                        2          for the hyperparameter analysis experiments, follow this set-
+   LFAQ = Ex∼D ∥f (ai ; Q(Wi , s∗i )) − f (ai ; Wi )∥2 .     (7)
+                                                                   ting, though using a fully searched quantization strategy could
+And the optimization function is:                                  yield better performance. The search strategy for the hyper-
+                                                                   parameter α is kept consistent with AWQ [13]. We adopt
+                (c∗i , j ∗ , γ ∗ ) = arg min LFAQ .          (8)   asymmetric quantization.
+                                     ci ,j,γ
+
+Thus, FAQ extends PTQ by generalizing the scale generation         3.2. Experimental Results
+function.
+                                                                   ↓ and ↑ indicate that lower and higher values are better, re-
+                                                                   spectively. If a value is bolded in the results, it indicates the
+2.3. Theoretical Foundations of FAQ
+                                                                   best performance.
+Theorem 1 Given the following two assumptions: i) For              Main Results. We evaluate FAQ at the 3-bit setting against
+the average magnitude of activation (per-channel) ai =             full-precision (FP16) and popular PTQ baselines, includ-
+   (1)      (N )
+(ai , ..., ai ) of N channels in the i-th layer, the value         ing RTN and AWQ, across open-source LLMs: Qwen3-
+of the m-th channel is particularly large, that is, ∀u, u ̸=       4B/8B, Qwen2.5-0.5B/7B, LLaMA2-7B and LLaMA3.2-3B
+      (m)          (u)                                             . Experiments cover language modeling and reasoning tasks,
+m, ai        ≫ ai .         Meanwhile, for the parameters
+Wl (l = i, i + 1, ..., I) of the i-th layer and its subsequent     such as WikiText2, c4, arc challenge, hellaswag, wino-
+layers, the weight value wljk of the (j, k)-th position is sig-    grande, arc easy, boolq, and piqa, where lower perplexity and
+nificantly larger than that of other positions. ii) Following      higher accuracy indicate better performance. Table 1 shows
+AWQ [13], the larger the activation value of a channel, the        the results. Across benchmarks and models, FAQ consis-
+                                        c
+larger the search range of scai = (ai ) (c ∈ [0, 1]) should be.    tently outperforms RTN and AWQ, proving its effectiveness.
+Based on the above assumptions, it can be deduced that the         On Qwen3-8B, FAQ improves arc challenge accuracy from
+quantization error of δFAQ is smaller than the quantization        0.4778 (AWQ) to 0.5043 and piqa from 0.7459 to 0.7535.
+error of δAWQ                                                      On LLaMA-3.2B, FAQ achieves 0.3788 on arc challenge and
+                                                                   0.7563 on piqa, surpassing both RTN and AWQ. These results
+                                                                   indicate that FAQ’s preview mechanism efficiently identifies
+                1
+      δFAQ = Q(fFAQ   2
+                    )fFAQ − ai Wi 2                                future-sensitive channels, avoiding over-suppression common
+                  1     2                                          in local-only quantization strategies like RTN and AWQ.
+             < Q(fAWQ )fAWQ − ai Wi 2 = δAWQ ,               (9)
+                                                                   Impact of Model Size and Architecture. FAQ generalizes
+                                 P
+                                   I             c
+                                                                  well across both architecture and scale. For small models like
+       1                                 l              2
+where fFAQ    = Wi · diag          l=i γ   (a l )    , fFAQ  =     Qwen2.5-0.5B, it reduces WikiText2 perplexity from 29.1318
+     P              −1                                           (AWQ) to 25.9575 and improves boolq accuracy from 0.6171
+       I    l      c             1                          c
+diag   l=i γ (al )       · ai , fAWQ = Wi · diag ((ai ) ),
+                                                                   to 0.6284. For 7B-scale models with varying backbones, such
+ 2                   c −1
+fAWQ    = diag ((ai ) )     · ai and γ is the fusion factor that   as Qwen2.5-7B, Qwen3-8B, and LLaMA2-7B, FAQ consis-
+         PI                                                        tently improves over AWQ. On boolq, FAQ achieves 0.7840
+satisfied l=i γ l = 1.
+                                                                   (Qwen2.5-7B), 0.8529 (Qwen3-8B), and 0.7622 (LLaMA2-
+                                                                   7B), all higher than AWQ. These consistent gains across fam-
+                    3. EXPERIMENTS                                 ilies and sizes demonstrate FAQ’s scalability and architecture-
+                                                                   agnostic nature.
+3.1. Experimental Setup
+                                                                   FAQ under 3bit vs. 4bit Settings. Table 2 focuses on aggres-
+We conduct evaluations of quantized pre-trained LLMs on            sive quantization scenarios—evaluating 3bit and 4bit settings
+both language generation and commonsense question answer-          on boolq. We observe that FAQ shows larger improvements
+ing tasks. In particular, we measure perplexity (PPL) using        under 3bit, which presents more severe quantization noise and
+the WikiText2 [14] and C4 [15] datasets, and assess zero-shot      distortion: On Qwen2.5-0.5B, the gain is +1.14 at 3bit, but
+  LLM             Quant          wikitext2↓             c4↓     arc challenge↑      hellaswag↑   winogrande↑    arc easy↑   boolq↑    piqa↑
+                  FP16            13.6372          16.7572             0.5068         0.5226        0.6614        0.8051    0.8511    0.7492
+  Qwen3-4B        RTN             22.5701          27.4900             0.3490         0.4191        0.5604        0.6389    0.7502    0.6882
+                  AWQ             17.4229          20.2635             0.3925         0.4697        0.6164        0.6915    0.8000    0.7193
+                  FAQ (Ours)      16.7608          20.0223             0.4087         0.4698        0.6259        0.7189    0.7841    0.7236
+                  FP16                9.7155       13.4575             0.5572         0.5715        0.6772        0.8359    0.8661    0.7693
+  Qwen3-8B        RTN             13.4763          17.8254             0.4556         0.4996        0.6085        0.7483    0.7948    0.7220
+                  AWQ             11.6915          15.2169             0.4778         0.5296        0.6606        0.7870    0.8422    0.7459
+                  FAQ (Ours)      11.5071          15.1996             0.5043         0.5287        0.6772        0.8056    0.8529    0.7535
+                  FP16                7.8138       10.0394             0.4232         0.5529        0.7009        0.7449    0.7333    0.7677
+  LLaMA3.2-3B     RTN             13.2187          16.7545             0.3191         0.4735        0.6243        0.6254    0.6550    0.7263
+                  AWQ             10.3003          13.5301             0.3558         0.5010        0.6685        0.6587    0.7263    0.7465
+                  FAQ (Ours)      10.2469          13.5159             0.3788         0.5041        0.6732        0.6881    0.7086    0.7563
+                  FP16            13.0702          17.6278             0.2952         0.4062        0.5651        0.6452    0.6251    0.7013
+  Qwen2.5-0.5B    RTN             50.2316          56.9807             0.2534         0.3278        0.4988        0.4899    0.5914    0.6251
+                  AWQ             29.1318          32.5651             0.2662         0.3477        0.5422        0.5450    0.6171    0.6491
+                  FAQ (Ours)      25.9575          30.8558             0.2389         0.3542        0.5375        0.5219    0.6284    0.6572
+                  FP16                6.8486       10.6144             0.4770         0.6004        0.7293        0.8043    0.8471    0.7873
+  Qwen2.5-7B      RTN             12.1092          16.3435             0.4189         0.5033        0.6519        0.7151    0.7771    0.7388
+                  AWQ              8.1557          12.1342             0.4821         0.5587        0.6835        0.7950    0.8049    0.7704
+                  FAQ (Ours)      8.0469           11.9269             0.4522         0.5608        0.6819        0.7803    0.8330    0.7840
+                  FP16                5.4721        6.8420             0.3985         0.5669        0.6709        0.6928    0.7101    0.7835
+  LLaMA2-7B       RTN                 6.6616        8.2004             0.3584         0.5466        0.6355        0.6742    0.6947    0.7612
+                  AWQ                 6.2438        7.6412             0.3959         0.5446        0.6496        0.6818    0.6685    0.7590
+                  FAQ (Ours)          6.2191        7.6094             0.3865         0.5447        0.6527        0.6528    0.6976    0.7622
+
+          Table 1. Perplexity (↓) and Accuracy (↑) results under weight-only quantization on various benchmarks.
+
+   LLM                   Quant                 3bit↑          4bit↑                  Model        Method         N     wikitext2↓       c4↓
+                         FP16                  0.6251         0.6251                                            16      8.0888       11.9657
+                                                                                                                32      8.2122       12.1902
+   Qwen2.5-0.5B          RTN                   0.5914         0.6076                                            64      8.0072       11.9076
+                         AWQ                   0.6171         0.6171                               AWQ         128      8.1557       12.1342
+                         FAQ (Ours)            0.6284         0.5422
+                                                                                                               Mean     8.1160       12.0494
+                         FP16                  0.8471         0.8471              Qwen2.5-7B                    Std     0.0883        0.1343
+   Qwen2.5-7B            RTN                   0.7771         0.8385                                            16      8.0921       12.0251
+                         AWQ                   0.8049         0.8040                                            32      8.0262       11.9383
+                         FAQ (Ours)            0.8330         0.8180                                            64      8.0333       11.9384
+                                                                                                 FAQ (Ours)    128      8.0469       11.9269
+                                                                                                               Mean     8.0496       11.9572
+  Table 2. 3bit and 4bit quantization results on boolq.                                                         Std     0.0296        0.0456
+disappears at 4bit. This pattern reveals: at lower bit-widths,                  Table 3. Comparison of AWQ and FAQ on Qwen2.5-7B un-
+traditional methods suffer more from error accumulation and                     der different N (the number of the calibration data).
+local quantization bias. FAQ’s forward-looking mechanism
+mitigates these effects, making it especially valuable for ex-                  to our preview mechanism, which enables the model to an-
+treme low-bit scenarios. In summary, The relative advantage                     ticipate the influence of future layers and adapt accordingly,
+of FAQ is amplified at lower bit-widths, highlighting its im-                   even when the activation distributions are diverse.
+portance in ultra-efficient quantization.
+
+3.2.1. The impact of calibrate dataset                                                              4. CONCLUSION
+
+We analyze the robustness of FAQ against calibration data                       We present FAQ, a lightweight PTQ method that uses future-
+bias in Table 3, in comparison to AWQ. We vary the value                        layer activations to mitigate quantization bias and error ac-
+of N , where a smaller N corresponds to greater bias in the                     cumulation. With a simple window-wise preview mecha-
+calibration dataset, and a larger N indicates less bias. As                     nism and pre-searched configuration, FAQ delivers consistent
+shown, FAQ consistently achieves better mean performance                        performance gains without backward passes or reconstruc-
+and lower variance across different sampling settings. This                     tion. Its efficiency and generality suggest FAQ could support
+demonstrates a significant advantage of FAQ in mitigating                       broader LLM deployment on edge devices, improving acces-
+calibration data sampling bias. The improvement is attributed                   sibility in compute- and memory-constrained environments.
+              5. ACKNOWLEDGEMENT                                  [8] Markus Nagel, Rana Ali Amjad, Mart van Baalen,
+                                                                      Christos Louizos, and Tijmen Blankevoort, “Up or
+This work has been supported in part by the NSFC                      down? adaptive rounding for post-training quantiza-
+(No.62436007), the Key Research and Development Projects              tion,” in ECCV, 2020.
+in Zhejiang Province (No.2025C01128, 2024C01106,
+2025C01030, 2025C02156), Ningbo Yongjiang Talent                  [9] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu,
+Introduction Programme (2023A400-G), Zhejiang University              Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu, “Brecq:
+Education Foundation Qizhen Scholar Foundation.                       Pushing the limit of post-training quantization by block
+                                                                      reconstruction,”    arXiv preprint arXiv:2102.05426,
+                                                                      2021.
+                    6. REFERENCES
+                                                                 [10] Xiuying Wei, Yunchen Zhang, Yuhang Li, Xiangguo
+ [1] Yonatan Bisk, Rowan Zellers, Jianfeng Gao, Yejin Choi,           Zhang, Ruihao Gong, Jinyang Guo, and Xianglong Liu,
+     et al., “Piqa: Reasoning about physical commonsense in           “Outlier suppression+: Accurate quantization of large
+     natural language,” in Proceedings of the AAAI confer-            language models by equivalent and optimal shifting and
+     ence on artificial intelligence, 2020, vol. 34, pp. 7432–        scaling,” in EMNLP, 2023.
+     7439.
+                                                                 [11] Zhewei Yao, Reza Yazdani Aminabadi, Minjia Zhang,
+ [2] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot,            Xiaoxia Wu, Conglong Li, Yuxiong He, and et al., “Ze-
+     Ashish Sabharwal, Carissa Schoenick, and Oyvind                  roquant: Efficient and affordable post-training quan-
+     Tafjord, “Think you have solved question answering?              tization for large-scale transformers,” arXiv preprint
+     try arc, the ai2 reasoning challenge,” arXiv preprint            arXiv:2206.01861, 2022.
+     arXiv:1803.05457, 2018.
+                                                                 [12] Tim Dettmers, Mike Lewis, Younes Belkada, and Luke
+ [3] Wenqiao Zhang, Tianwei Lin, Jiang Liu, Fangxun Shu,              Zettlemoyer, “Llm.int8(): 8-bit matrix multiplication
+     Haoyuan Li, Lei Zhang, He Wanggui, Hao Zhou, Zheqi               for transformers at scale,” in NeurIPS, 2022.
+     Lv, Hao Jiang, et al., “Hyperllava: Dynamic visual and
+     language expert tuning for multimodal large language        [13] Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang,
+     models,” arXiv preprint arXiv:2403.13447, 2024.                  Xingyu Dang, and Song Han, “Awq: Activation-aware
+                                                                      weight quantization for llm compression and accelera-
+ [4] Zheqi Lv, Tianyu Zhan, Wenjie Wang, Xinyu Lin,                   tion,” arXiv preprint arXiv:2306.00978, 2023.
+     Shengyu Zhang, Wenqiao Zhang, Jiwei Li, Kun Kuang,
+     and Fei Wu, “Collaboration of large language mod-           [14] Stephen Merity, Caiming Xiong, James Bradbury, and
+     els and small recommendation models for device-cloud             Richard Socher, “Pointer sentinel mixture models,” in
+     recommendation,” in Proceedings of the 31st ACM                  International Conference on Learning Representations,
+     SIGKDD Conference on Knowledge Discovery and                     2016.
+     Data Mining V. 1, 2025, pp. 962–973.
+                                                                 [15] Colin Raffel, Noam Shazeer, Adam Roberts, Katherine
+ [5] Yuqian Yuan, Hang Zhang, Wentong Li, Zesen Cheng,                Lee, Sharan Narang, Michael Matena, Yanqi Zhou, Wei
+     Boqiang Zhang, Long Li, Xin Li, Deli Zhao, Wen-                  Li, and Peter J Liu, “Exploring the limits of transfer
+     qiao Zhang, Yueting Zhuang, et al., “Videorefer suite:           learning with a unified text-to-text transformer,” The
+     Advancing spatial-temporal object understanding with             Journal of Machine Learning Research, vol. 21, no. 1,
+     video llm,” in Proceedings of the Computer Vision                pp. 5485–5551, 2020.
+     and Pattern Recognition Conference, 2025, pp. 18970–
+     18980.                                                      [16] Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom
+                                                                      Kwiatkowski, Michael Collins, and Kristina Toutanova,
+ [6] Wenqiao Zhang, Lei Zhu, James Hallinan, Shengyu                  “Boolq: Exploring the surprising difficulty of natural
+     Zhang, Andrew Makmur, Qingpeng Cai, and Beng Chin                yes/no questions,” in Proceedings of the 2019 Confer-
+     Ooi,    “Boostmis: Boosting medical image semi-                  ence of the North American Chapter of the Association
+     supervised learning with adaptive pseudo labeling and            for Computational Linguistics: Human Language Tech-
+     informative active annotation,” in Proceedings of the            nologies, 2019, pp. 2924–2936.
+     IEEE/CVF Conference on Computer Vision and Pattern
+     Recognition, 2022, pp. 20666–20676.                         [17] Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali
+                                                                      Farhadi, and Yejin Choi, “Hellaswag: Can a machine
+ [7] Ron Banner, Yury Nahshan, Elad Hoffer, and Daniel                really finish your sentence?,” in Proceedings of the 57th
+     Soudry, “Post-training 4-bit quantization of convolution         Annual Meeting of the Association for Computational
+     networks for rapid-deployment,” in NeurIPS, 2018.                Linguistics, 2019, pp. 4791–4800.
+[18] Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavat-
+     ula, and Yejin Choi, “Winogrande: An adversarial wino-
+     grad schema challenge at scale,” Communications of the
+     ACM, vol. 64, no. 9, pp. 99–106, 2021.
+[19] Qwen Team, “Qwen3,” April 2025.
+
+[20] Qwen Team, “Qwen2.5 technical report,” arXiv preprint
+     arXiv:2412.15115, 2024.
+[21] Hugo Touvron, Louis Martin, Kevin Stone, et al.,
+     “Llama 3: Open foundation and instruction mod-
+     els,” https://ai.meta.com/llama/, 2024, Ac-
+     cessed: 2025-05-10.
+[22] Hugo Touvron, Louis Martin, Kevin Stone, and et al.,
+     “Llama 2: Open foundation and fine-tuned chat mod-
+     els,” 2023.
+

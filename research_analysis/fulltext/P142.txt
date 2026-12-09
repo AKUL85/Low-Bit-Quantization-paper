@@ -1,0 +1,1647 @@
+Article
+
+Meta-Learning-Based Few-Shot Membership Inference
+Attacks Under Restricted Black-Box Access to Ranked
+Top-K Probabilities
+Bo Gao          , Yawei Yue * and Fuzhong Li *
+
+
+                                         Faculty of Software Technologies, Shanxi Agricultural University, Jinzhong 030801, China;
+                                         202430017@stu.sxau.edu.cn
+                                         * Correspondence: yue123161@sxau.edu.cn (Y.Y.); lifuzhong@sxau.edu.cn (F.L.)
+
+
+                                         Abstract
+                                         Membership inference attacks (MIAs) determine whether a sample was used to train a
+                                         target model. Existing attacks often require abundant auxiliary data or many reference
+                                         models, which may be unavailable in restricted services. We propose a meta-learning-based
+                                         few-shot MIA for black-box interfaces returning only ranked Top-K probabilities. Shadow-
+                                         model responses form episodic tasks for a relation network; at inference, ten known target
+                                         members are aggregated as support and compared with each query. Across six directed
+                                         dataset–architecture transfers, descriptive mean AUCs range from 0.8115 to 0.9471. In
+                                         the primary Mini-ImageNet/ResNet-18 to CIFAR-100/ViT-B/16 transfer, three indepen-
+                                         dent target/relation-network pipelines achieve an AUC of 0.9444 ± 0.0061 and a TPR of
+                                         0.0998 ± 0.0455 at 1% FPR. Performance is competitive with raw Top-1 (0.9435 ± 0.0036)
+                                         and few-shot-fine-tuned Shokri (0.9420 ± 0.0022), with no uniform dominance. Reducing
+                                         the target’s member–held-out accuracy gap from 77.17 to 18.53 percentage points lowers
+                                         AUC to 0.6038 ± 0.0094. Support and relation-function controls also vary by initialization.
+                                         Thus, ranked Top-K outputs can leak membership information, particularly for overfitted
+                                         targets, while learned support conditioning provides no universal advantage.
+
+                                         Keywords: membership inference attack; meta-learning; few-shot learning; relation network;
+                                         data privacy; black-box attack
+
+
+
+
+                                         1. Introduction
+                                              With the rapid development of Machine Learning as a Service (MLaaS) and Model as a
+                                         Service (MaaS) [1], many cloud-based machine learning platforms now provide integrated
+                                         services that allow users to upload private data, train customized models, and perform
+                                         online inference through low-code or visual interfaces [1–3]. For example, Google Vertex
+Academic Editor: Maciej Ławryńczuk
+                                         AI supports the training and deployment of custom models [2], while Microsoft Azure
+Received: 18 August 2026
+                                         Machine Learning allows users to train models in the cloud and deploy them as real-time
+Revised: 25 September 2026
+                                         inference services [3]. Users are not required to manage the details of model training
+Accepted: 28 September 2026
+Published: 15 October 2026
+                                         and deployment, and service providers do not need to disclose model parameters. These
+Copyright: © 2026 by the authors.
+                                         services therefore reduce the requirements for local computing resources and expertise
+Licensee MDPI, Basel, Switzerland.       in model deployment [1,3]. However, inaccessible model parameters do not imply that
+This article is an open access article   the training data cannot be leaked. Machine learning models may respond differently to
+distributed under the terms and          training samples and previously unseen samples. An adversary may analyze these differ-
+conditions of the Creative Commons
+                                         ences in model predictions to infer information about the training data [4–6]. Consequently,
+Attribution (CC BY) license.
+
+
+
+
+Electronics 2026, 15, 4760                                                                                https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                              2 of 26
+
+
+
+                             the prediction APIs of cloud-hosted models may themselves become channels through
+                             which training-data privacy is compromised.
+                                   A membership inference attack (MIA) [4] aims to determine whether a given candidate
+                             sample belongs to the training set of a target model. Shokri et al. [4] first systematically
+                             introduced a shadow-model-based framework for membership inference. Their method
+                             trains multiple shadow models to mimic the behavior of the target model and subsequently
+                             trains attack classifiers to infer membership. Yeom et al. [7] later analyzed membership pri-
+                             vacy risks from the perspective of model overfitting. Carlini et al. [6] used reference models
+                             to estimate the output distributions of member and non-member samples and performed
+                             inference through likelihood-ratio testing, substantially improving attack performance at
+                             low false-positive rates. Watson et al. [8] further improved membership inference through
+                             sample difficulty calibration. Although existing MIA methods have achieved strong per-
+                             formance, most rely on relatively strong assumptions about the adversary. Conventional
+                             shadow-model-based attacks typically require a large amount of auxiliary data drawn
+                             from the same distribution as the target model’s training data so that the shadow models
+                             can approximate the behavioral distribution of the target model [4,5]. Statistical modeling
+                             and likelihood-estimation methods also often require numerous reference models and
+                             reference samples to estimate the output distributions of members and non-members [6,8].
+                             Although these assumptions facilitate the assessment of worst-case privacy risks, they do
+                             not always hold in restricted black-box MaaS/MLaaS settings, where an adversary may be
+                             unable to obtain a large amount of data drawn from the same distribution as, or closely
+                             related to, the target model’s training data [5,9]. We therefore investigate how an adversary
+                             can effectively infer the membership of candidate samples when only a small number
+                             of target-domain samples are available. Under our black-box threat model, the adver-
+                             sary can obtain only the K highest-confidence classes and their corresponding prediction
+                             probabilities through the query interface.
+                                   To address the scarcity of target-domain samples, we develop a meta-learning-based
+                             few-shot membership inference attack. The proposed method constructs attack features
+                             using only the ranked Top-K confidence scores returned by a model. Shadow models then
+                             provide repeatedly resampled support/query episodes from which a relation network
+                             learns a shared nonlinear comparison rule. Because the rule operates on rank-aligned
+                             confidence features rather than semantic class identities, the frozen relation network can
+                             be applied in the evaluated cross-dataset, cross-architecture setting without target-stage
+                             gradient updates. During the target attack, the features of a few known member samples
+                             are aggregated into a member support representation. Comparing each candidate with this
+                             representation produces a scalar continuous membership score, which ranks candidates
+                             and supports threshold selection at different false-positive budgets.
+                                   We use ResNet-18 models trained on Mini-ImageNet as the shadow models and ViT-
+                             B/16 models trained on CIFAR-100 as the targets. Under a black-box threat model in which
+                             the adversary possesses 10 known members and 10 known non-members, the proposed
+                             method uses only the known members to construct its support representation. The re-
+                             vised evaluation uses three independently trained target models, three independently
+                             initialized relation networks, five matched support/query splits per trained-model pair,
+                             low-FPR metrics, and paired query-level comparisons. It also includes a pretrained linear-
+                             probe target with a much smaller member–held-out accuracy gap, explicit member/non-
+                             member/zero/random support controls, K ∈ {1, 3, 5, 10}, and fixed geometric relation
+                             functions. The results show that the attack is competitive in the highly overfitted primary
+                             regime but weakens substantially on better-generalizing targets; they also show that the
+                             contribution of member support depends on relation-network initialization.
+                                   The main contributions of this work are summarized as follows:
+
+
+
+                                                                                    https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                              3 of 26
+
+
+
+                             •    We formulate a restricted few-shot MIA threat model in which the adversary observes
+                                  only ranked Top-K probabilities and has very limited target-domain membership
+                                  labels. Rank-based features provide a fixed-dimensional interface even when shadow
+                                  and target models have different semantic label spaces.
+                             •    We propose an episodic relation-learning method for few-shot membership inference.
+                                  Rather than fitting a target-specific attack classifier, the relation network learns a
+                                  nonlinear support–query comparison rule from repeatedly resampled shadow tasks.
+                                  The frozen rule can then be applied across the evaluated dataset and architecture
+                                  shift using only 10 known target members, without target-stage gradient updates
+                                  or semantic class alignment. Its scalar continuous output ranks candidate samples
+                                  and supports ROC/AUC evaluation and threshold selection at different false-positive
+                                  budgets, in contrast to a binary correctness indicator. The experiments also delimit
+                                  this merit: transfer weakens for a better-generalizing target, and the benefit of member
+                                  support depends on relation-network initialization.
+                             •    We evaluate the method under cross-dataset and cross-architecture transfer using
+                                  independently trained target and attack models, low-FPR metrics, a better-generalizing
+                                  target, and support and relation-function controls. In the primary transfer, the method
+                                  obtains an AUC of 0.9444 ± 0.0061, while reducing the target accuracy gap from
+                                  77.17 to 18.53 percentage points lowers its AUC to 0.6038 ± 0.0094; these results
+                                  identify both the leakage exposed by restricted outputs and the limits of support-
+                                  based relation learning.
+
+                             2. Related Work
+                                  This section focuses on the work most directly related to restricted-output membership
+                             inference, reference-model calibration, encoder attacks, and few-shot relation learning.
+                             Table 1 provides a compact comparison of datasets, observable interfaces, principal results,
+                             and limitations.
+
+                             2.1. Restricted-Output and Calibrated Membership Inference
+                                  Shokri et al. [4] introduced the classical black-box shadow-model framework, in which
+                             predictions from member and non-member samples train an attack classifier. Salem et al. [5]
+                             later showed that attacks can remain effective with fewer shadow models and weaker
+                             assumptions about auxiliary data. Yeom et al. [7] connected attack success to overfitting and
+                             proposed loss- and correctness-based rules that require no attack-model training. White-
+                             box methods can additionally exploit parameters, activations, losses, and gradients [10],
+                             but these signals are unavailable in the interface considered here. Label-only attacks
+                             instead derive membership signals from perturbation stability or distance to the decision
+                             boundary [11]; they demonstrate that hiding scores is insufficient, although their repeated-
+                             query protocol differs from our single-query Top-K setting.
+                                  Reference-calibrated attacks improve on raw confidence by accounting for sample-
+                             specific behavior. LiRA estimates per-example IN and OUT confidence distributions with
+                             reference models and emphasizes TPR at low FPR [6]. Watson et al. [8] calibrate a tar-
+                             get score by the difficulty estimated from reference models. The Bayesian analysis of
+                             Sablayrolles et al. [12] provides a conceptual loss-based view of membership inference and
+                             requires the ground-truth label for its practical score. RMIA compares a candidate with
+                             population samples through reference-model likelihood ratios and can reduce the required
+                             number of reference models [13]. These methods are powerful when in-distribution refer-
+                             ences, population data, and ground-truth-class scores are available. Our restricted setting
+                             supplies only two cross-dataset shadow models, ranked Top-K probabilities, and a few
+
+
+
+
+                                                                                    https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                                                    4 of 26
+
+
+
+                                        target samples, so the experimental variants in Section 4 preserve only the components
+                                        implementable under that interface.
+
+                                        2.2. Encoder Attacks and Few-Shot Relation Learning
+                                              EncoderMI infers whether an image was used to pretrain a contrastive encoder by
+                                        comparing representations from multiple augmented views [14]. It extends MIA beyond
+                                        supervised classifiers but requires internal encoder embeddings and repeated queries. Our
+                                        EncoderMI-TopK-S baseline therefore substitutes rank-aligned Top-K responses and is
+                                        explicitly treated as a constrained surrogate, not as a reproduction of the original represen-
+                                        tation attack.
+                                              Few-shot learning transfers knowledge from auxiliary tasks when target labels are
+                                        scarce. MAML learns an initialization that can be adapted with a few gradient steps [15];
+                                        Matching Networks and Prototypical Networks instead classify queries using cosine simi-
+                                        larity or Euclidean distance to support examples or prototypes [16,17]. Relation networks
+                                        replace a fixed metric with a learnable nonlinear comparison function trained episodi-
+                                        cally [18]. We adopt this episodic principle but use ranked Top-K probabilities rather than
+                                        image embeddings, aggregate known member features into one support representation,
+                                        and perform no target-stage gradient update.
+
+                                        Table 1. Comparison of representative membership inference studies. The reported values are
+                                        representative results transcribed from the cited papers; they are not directly comparable because
+                                        the datasets, target models, attack budgets, and metrics differ. The final row reports results under
+                                        our protocol.
+
+ Study                                                                                                     Representative Reported      Relation to the Present
+                      Dataset(s)                 Observable Interface        Method                        Result                       Setting
+                                                                                                                                        Same broad black-box
+                                                                                                           94% median attack            setting, but generally
+                                                                                                           accuracy on a
+                      Purchase, Texas,                                       Class-specific shadow                                      assumes in-distribution
+ Shokri et al. [4]                               Class posterior vector                                    10,000-record Purchase       auxiliary data and
+                      CIFAR-10/100, and others                               attack classifiers            model trained through the
+                                                                                                                                        target-aligned
+                                                                                                           Google API
+                                                                                                                                        output dimensions
+                                                                                                                                        Closest rank-based
+                                                                                                                                        predecessor; still trains a
+                      Eight image, text,                                     One shadow model and          0.95 precision and 0.95
+                                                 Ranked Top-3 posterior                                                                 supervised attack
+ Salem et al. [5]     and tabular datasets,                                  one attack classifier; data   recall on CIFAR-100 using
+                                                 probabilities               transfer variants                                          classifier with
+                      including CIFAR-100                                                                  one shadow model             substantially more
+                                                                                                                                        attack-training data
+
+                                                                                                           89.2% attack accuracy on     Uses a different
+                      CIFAR-10/100, MNIST,                                   Augmentation robustness                                    observable interface and
+ Choquette-Choo       Adult, Texas-100,          Hard labels from repeated                                 CIFAR-100 for the
+                                                                             and decision-boundary                                      many target queries
+ et al. [11]          Purchase-100,              perturbed queries                                         combined label-only
+                      and Locations                                          distance                                                   rather than one ranked
+                                                                                                           attack                       Top-K response
+                                                                                                                                        Requires target labels and
+                                                 Ground-truth-class          Per-example                   8.4% TPR at 0.1% FPR on
+                      CIFAR-10/100, ImageNet,                                                                                           many in-distribution
+ Carlini et al. [6]                              confidence and IN/OUT       likelihood-ratio attack       CIFAR-10 for full online
+                      and WikiText-103           reference models                                          LiRA                         reference models that are
+                                                                             (LiRA)
+                                                                                                                                        unavailable here
+                                                                                                           On CIFAR-10,                 Requires reference models
+                      CIFAR-10/100, ImageNet,    Loss, confidence,                                         gradient-norm AUC
+                                                                             Difficulty-calibrated                                      drawn from the target
+ Watson et al. [8]    MNIST, and tabular         or gradient norm plus
+                                                                             membership score              increases from 0.678 to      distribution to estimate
+                      datasets                   references                                                0.787 after calibration      sample difficulty
+                                                                                                                                        Targets contrastive
+                      CIFAR-10, STL-10,                                                                    88.7–96.5% attack            encoders and requires
+                                                 Internal encoder            Pairwise multiview
+                      Tiny-ImageNet, and CLIP                                                              accuracy on
+ Liu et al. [14]                                 representations from        representation similarity                                  internal representations
+                                                                                                           Tiny-ImageNet across
+                      data                       augmented views             and an inference classifier                                and repeated
+                                                                                                           eight knowledge settings
+                                                                                                                                        augmented queries
+                                                                                                                                        Its representative
+                                                 Ground-truth-class                                        On CIFAR-100 with one        population and
+                      CIFAR-10/100, CINIC-10,                                Pairwise robust
+ Zarifzadeh                                      confidence, reference                                     offline reference model,     in-distribution calibration
+                      ImageNet,                                              likelihood-ratio test
+ et al. [13]                                     models, and population                                    AUC is 0.872 versus 0.690    resources are unavailable
+                      and Purchase-100                                       (RMIA)
+                                                 samples                                                   for LiRA                     in our restricted
+                                                                                                                                        transfer setting
+                                                                                                                                        Directly instantiates the
+                                                                             Episodic                      AUC 0.9444 ± 0.0061 in       restricted setting; uses
+                                                 One ranked Top-K                                          the primary setting and
+                      Mini-ImageNet →                                                                                                   two fixed shadow models
+ This work            CIFAR-100                  probability response per    support-conditioned
+                                                                                                           0.6038 ± 0.0094 for the      and remains sensitive to
+                                                 target query                relation score                better-generalizing target   target overfitting and
+                                                                                                                                        attack initialization
+
+
+
+
+                                                                                                                https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                5 of 26
+
+
+
+                             2.3. Distinctions from Existing Work
+                                  Our attack addresses the joint constraint of cross-dataset shadow data and only a
+                             few target-domain membership labels. Unlike Shokri et al. [4], it does not assume
+                             that the shadow and target data share a distribution or semantic label space. Un-
+                             like Gap/Correctness [7], it produces a continuous score. Unlike LiRA, Watson, and
+                             RMIA [6,8,13], it neither estimates per-example distributions with in-distribution references
+                             nor requires a large target population. Unlike EncoderMI [14], it does not access internal
+                             representations or repeatedly query augmented views.
+                                  We compare six existing method families: Shokri, Gap/Correctness, Watson, Enco-
+                             derMI, LiRA, and RMIA. The output-based adaptations use the restricted ranked Top-
+                             K interface, while Gap/Correctness is an additional diagnostic granted the candidate’s
+                             ground-truth semantic class label. Raw Top-1 is an additional parameter-free control,
+                             and Shokri is evaluated both with and without few-shot target adaptation; hence, the result
+                             table contains more rows than the number of families. Section 4.1 specifies every adaptation.
+                             Because the adapted methods lack inputs required by their original formulations, includ-
+                             ing aligned class spaces, ground-truth-class scores, in-distribution references, or encoder
+                             representations, their results quantify performance under the stated restricted conditions
+                             and must not be read as reproductions of the original full-access attacks.
+
+                             3. Methodology
+                             3.1. Threat Model
+                                  We consider a strictly black-box setting because hosted MaaS/MLaaS interfaces nor-
+                             mally conceal model parameters, gradients, intermediate representations, and training data
+                             while exposing only an inference API. We further restrict the returned output to the ranked
+                             Top-K classes and their probabilities and permit only one query per candidate sample. This
+                             setting tests whether membership leakage remains observable when the attacker cannot
+                             use white-box signals, full posterior vectors, or repeated perturbation queries.
+                                  As illustrated in Figure 1, the attack scenario involves two principal entities: a target
+                             model provider and an attacker (the adversary). A user uploads private training data to a
+                             MaaS platform, and the target model provider uses these data to train and deploy a target
+                             model. The attacker can only submit candidate samples to the target model and infer their
+                             membership status from the information returned by the model. The sensitive information
+                             considered in this work is not the semantic class of a sample but its membership attribute,
+                             namely, whether the sample belongs to the training set of the target model.
+
+
+
+
+                             Figure 1. Threat model for black-box few-shot membership inference.
+
+                                  Let f T denote the target model and DTtrain its training set. Given a candidate sample
+                             x, the adversary aims to determine whether x was used to train the target model. Its
+                             ground-truth membership label is defined as
+                                                                         ⎧
+                                                                         ⎨1,   x ∈ DTtrain ,
+                                                              mT (x) =
+                                                                         ⎩0,    / DTtrain .
+                                                                               x∈
+
+
+
+                                                                                      https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                                      6 of 26
+
+
+
+                                  For each black-box query, the target model returns the K classes with the highest
+                             confidence scores, sorted in descending order, together with their corresponding prediction
+                             probabilities:
+                                                                {︂(︁                     )︁}︂K
+                                             OK ( f T , x ) =          c (i ) , p (i )             ,   p (1) ≥ p (2) ≥ · · · ≥ p ( K ) .
+                                                                                            i =1
+
+                                  Here, c(i) denotes the class with the i-th highest confidence score, p(i) denotes its
+                             corresponding prediction probability, and K is the number of classes returned by the model.
+                             The adversary cannot access probabilities outside the Top-K output and may query the
+                             target model only once per candidate sample. Although each query returns both c(i)
+                             and p(i) , the proposed attack uses only the ranked probabilities and does not require the
+                             candidate sample’s ground-truth semantic label.
+                                  Regarding data resources, the adversary can use only a single public dataset whose
+                             distribution differs from that of the target model’s training data to train the shadow models.
+                             The resulting shadow-model responses form member and non-member feature pools.
+                             The proposed attack uses only a very small number of target-domain samples known to be
+                             members. Let ns denote their number:
+
+                                                                                    XTm = { xim }in=s 1 .
+
+                                Here, XTm denotes the set of member samples known to the adversary.
+                                Accordingly, given the Top-K output of the target model, a small support set of known
+                             members, and a query sample q, the objective is to learn an attack function that predicts the
+                             membership status of q:
+
+                                                                s(q) = Aψ(OK ( f T , q), XTm ) ∈ (0, 1).
+
+                                 Here, ψ denotes the relation-network parameters learned from the shadow tasks,
+                             and Aψ denotes the overall attack function.
+
+                             3.2. Overview
+                                  As illustrated in Figure 2, the proposed method consists of four stages: Top-K feature
+                             construction, shadow episodic task construction, relation meta-training, and target-model
+                             membership inference.
+                                  Top-K Feature Construction. The adversary queries the shadow models and the
+                             target model and converts the ranked Top-K probabilities returned for each sample into a
+                             fixed-dimensional black-box feature vector.
+                                  Shadow Episodic Task Construction. In each episode, a shadow model is first selected.
+                             A small number of member features are then sampled from its member feature pool to
+                             form the support set, while membership-labeled query samples are drawn from both
+                             its member and non-member feature pools. The support and query sets are resampled
+                             across episodes to simulate the target attack process in which only a few member reference
+                             samples are available.
+                                  Relation Meta-Training. Relation meta-training is performed in every episode.
+                             Within an episode, the member features in the support set are aggregated to form a mem-
+                             ber support representation. This representation is concatenated with each query feature,
+                             and the resulting pairs are passed to a shared relation network. The relation network
+                             outputs a scalar membership score for each query. The membership labels of the query
+                             samples provide the supervision signal, and the network is optimized using the mean
+                             squared error (MSE) loss. Parameter updates during this stage are performed exclusively
+                             on the shadow tasks.
+
+
+
+                                                                                                            https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                                                                                                                       7 of 26
+
+
+
+
+                                                       1. Top-K Feature Construction                                                                                  2. Shadow Episodic Task Construction
+
+                                                                                                                                                                                                 episode
+                                                        Shadow
+                                                                                                                           Feature
+                                                        Models             {(c(i ) , p( i ) )}iK=1                                                                                           Support set
+                                                                               Response                     v K ( x) = [ p(1) ,... p( K ) ]   K             Member                                ns M               Sm
+                                                                                                                                                            features pool
+                               shadow datasets
+                                                                                                                                                                                                Query set
+                                                                                                                           Feature                          Non-Member                              QM                 Qm
+                                                       Target                                                                                               features pool
+                                                                           {(c(i ) , p( i ) )}iK=1
+                                                       Model                                                                                                                                        QN                 Qn
+                                                                               Response                         v K (q) = [ p(1) ,... p( K ) ]   K
+                                 Query q
+                                                                                                                                                                                                    Next episode: randomly redraw sets
+                                                                                                                                                                                                      without support/query overlap
+
+                                                                                                                                                                                       Support set, Query set
+                                                         4. Membership Inference                                                                                         3. Relation Meta-Training
+                                                                                                                                                                    Support set             Query set
+                                   Known target support Candidate query sample q feature                                                                                    Sm                            Qm , Qn
+
+                                            ns M                                                     v K ( q)                                                   Sum Aggregation
+
+                                     Sum Aggregation                                                                                                            Member Support                  For each query v K (q)
+                                                                                                                                                                  Reference hm
+                                     Member Support
+                                       Reference hm                    Concat                                                                                                          Concat
+
+                                                                       m
+                                                                    [h ‖v K (q)]                                                                                                       m
+                                                                                                                                                                                     [h‖v K (q)]
+
+                                                                                                                                                       R
+                                                                 Relation Network R                                                                                              Relation Network R
+
+
+                                                                s(q) = R ([h m‖v K (q)])                                                                                          R ([hm‖v K (q)])
+
+
+
+                                                                     s(q)  0.5?                                                                                                     MSE Loss
+                                                   Y                                                  N
+                                                 Member                                     Non-Member                                                                            Meta-trained R
+
+
+
+
+                             Figure 2. Meta-learning-based framework for few-shot membership inference. Solid arrows indicate
+                             data flow; dotted arrows identify the two inputs to concatenation; the dashed arrow denotes the
+                             MSE-driven parameter update; and the horizontal Rψ arrow denotes transfer of the meta-trained,
+                             frozen relation network from Stage 3 to Stage 4. The stacked sheets in Stage 2 represent repeated inde-
+                             pendently resampled episodes, not omitted content. At the end of each Stage-2 episode, the sampled
+                             support and query sets are discarded. The next episode independently selects one shadow model and
+                             draws a fresh ns -sample member support set Sτm together with B member and B non-member queries
+                             (Qm         n
+                                τ and Qτ ); the member support and member-query indices are disjoint. This resampling changes
+                             the episodic task but does not retrain the shadow classifier. M/N denote member/non-member
+                             status, not semantic classes. At target inference, the support representation sums the Top-K features
+                             of known target members, and the meta-trained relation network is frozen.
+
+                                  Membership Inference. After meta-training, the relation network remains frozen
+                             throughout the target-model membership inference stage. A small number of known
+                             member samples are used to construct the target member support representation. For each
+                             query sample, the adversary queries the target model once to obtain its Top-K feature.
+                             The query feature is then concatenated with the member support representation and passed
+                             to the relation network to produce a membership score. Finally, a fixed threshold of 0.5 is
+                             applied to classify the query as either a member or a non-member.
+
+                             3.3. Top-K Feature Construction
+                                 The shadow and target models may differ in their datasets, numbers of classes, and net-
+                             work architectures. To obtain fixed-dimensional attack inputs that are independent of the
+
+
+
+
+                                                                                                                                                               https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                           8 of 26
+
+
+
+                             semantic label space, we retain only the ranked probabilities in each Top-K response. For an
+                             arbitrary sample x, its attack feature is defined as
+                                                              [︂                                                ]︂
+                                                    vK ( x ) = p (1) ( x ) , p (2) ( x ) , . . . , p ( K ) ( x ) ∈ RK .                  (1)
+
+                             Equation (1) defines the ranked Top-K feature used throughout the attack.
+                                  The i-th element of this vector is the i-th largest prediction probability assigned to
+                             x by the corresponding model. Ranking gives outputs from different models a common
+                             interpretation in terms of confidence rank. Consequently, even when the shadow and
+                             target models have different class sets, they produce relation-network inputs with the
+                             same dimensionality. The relation network learns the nonlinear relation between the
+                             member support representation and a query feature directly in the space of ranked Top-K
+                             probabilities. For the j-th shadow model, the member and non-member feature pools are
+                             defined as                            {︂                    }︂
+                                                             Fjm = vK ( x ) | x ∈ Dtrain
+                                                                                    j        ,
+                                                                   {︂                   }︂
+                                                              Fjn = vK ( x ) | x ∈ Dout
+                                                                                    j      ,
+
+                                                                  ∅ = Dtrain
+                                                                       j     ∩ Dout
+                                                                                j .
+
+                                  Here, Dout
+                                          j  denotes the set of samples not used to train the j-th shadow model. These
+                             feature pools contain only black-box model outputs and no internal representations of
+                             either the shadow or target models.
+
+                             3.4. Shadow Episodic Task Construction
+                                  Directly training an attack classifier using only a small number of target-domain
+                             samples is prone to severe overfitting. To address this issue, we adopt the episodic training
+                             paradigm of the relation network [18] and repeatedly construct membership inference tasks
+                             from the shadow models. Each task consists of a small member-only support set and a
+                             binary-labeled query set.
+                                  Suppose that there are J shadow models. We use J = 2 throughout the reported
+                             experiments; changing or independently retraining the shadow-model bank is outside the
+                             scope of the present evaluation and is stated as a limitation in Section 5.2. In episode τ, one
+                             shadow model is first selected at random. We then sample ns features from its member
+                             feature pool to construct the member support set:
+
+                                                                       Sτm = {vK( xim )}in=s 1 .
+
+                                  Meanwhile, B query features are sampled from each of the member and non-member
+                             feature pools of the selected shadow model, without overlap with the support set. The com-
+                             plete query set is
+                                                         Qτ = Qm     n
+                                                                τ ∪ Qτ ,   | Qm        n
+                                                                              τ | = | Qτ | = B.
+
+                             where Qm         n
+                                      τ and Qτ denote the member and non-member-query subsets, respectively.
+                                  Each query sample q is associated with a membership label mq ∈ {0, 1}, where mq = 1
+                             for a member query and mq = 0 for a non-member query. Accordingly, the meta-training
+                             task in episode τ is
+                                                                   Tτ = (Sτm , Qτ ).
+
+                                  At the end of episode τ, its sampled support and query subsets are discarded. To con-
+                             struct episode τ + 1, one of the two fixed shadow classifiers is selected independently at
+                             random, after which a new member support subset and new member/non-member-query
+                             subsets are sampled from that classifier’s existing feature pools. Sampling is without re-
+
+
+
+                                                                                                 https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                 9 of 26
+
+
+
+                             placement within each subset, and the support and member-query indices are constrained
+                             not to overlap. Thus, “resampling” changes the shadow identity and/or the sample com-
+                             position of the episodic task; it does not retrain or update a shadow classifier. Through this
+                             process, the relation network learns relational patterns indicative of membership across
+                             changing support–query partitions rather than fitting one fixed partition.
+
+                             3.5. Episodic Relation Meta-Training
+                                  For the member support set in episode τ, we use element-wise summation to construct
+                             the member support representation:
+
+                                                              hm
+                                                               τ =     ∑ m vi ,      hm   K
+                                                                                      τ ∈R .                                   (2)
+                                                                     vi ∈ S τ
+
+                             Equation (2) specifies the support aggregation rule.
+                                  For a query sample q, the member support representation hm  τ is concatenated with
+                             its Top-K feature to form a relation pair. The relation network Rψ then outputs a scalar
+                             membership score:
+
+                                                     sτ (q) = Rψ([hm
+                                                                   τ ∥ vK ( q )]),     sτ (q) ∈ (0, 1).                        (3)
+
+                             Equation (3) defines the continuous relation score.
+                                   Here, ∥ denotes vector concatenation and ψ denotes the relation-network parameters.
+                             A larger score indicates a stronger membership relation between the black-box response of
+                             q and the member support representation.
+                                   As illustrated in Figure 3, the relation network takes a 2K-dimensional relation pair
+                             as input and processes it through four fully connected layers with output dimensions
+                             of 64, 32, 8, and 1, respectively. Thus, changing K changes only the input width; the
+                             remaining architecture is held constant to isolate the effect of the returned output dimension.
+                             LayerNorm and a ReLU activation follow each of the first two layers, while the third layer
+                             is followed by ReLU only. The output layer uses a Sigmoid activation to constrain the
+                             membership score to the interval (0, 1). The relation network produces a single scalar score
+                             for each relation pair. We do not claim that the selected hidden widths are optimal for every
+                             K or target domain.
+
+
+
+
+                                                                                       https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                      10 of 26
+
+
+
+
+                                         Relation Pair
+                                          [h m‖v K (q)]
+
+
+
+
+                                        Linear(2K,64)
+                                     LayerNorm + ReLU
+
+
+                                        Linear(64,32)
+                                      LayerNorm + ReLU
+
+
+                                         Linear(32,8)
+                                            ReLU
+
+
+                                          Linear(8,1)
+                                           Sigmoid
+
+                                     relation network R
+
+
+                                     Membership score
+                                   s (q ) = R ([h m‖v K (q )])
+                                          s(q)  (0,1)
+
+
+                             Figure 3. Relation-network architecture. The input width is 2K and adapts to the selected Top-K
+                             dimension; the hidden widths (64, 32, and 8) are fixed and are not claimed to be universally optimal.
+
+                                  Let mq ∈ {0, 1} denote the membership label of query sample q. We use mean squared
+                             error to encourage member-query scores to approach 1 and non-member-query scores to
+                             approach 0:
+                                                                   1
+                                                                              ∑
+                                                                                     (︁            )︁2
+                                                    Lτ (ψ) = m        n                 sτ (q) − mq .             (4)
+                                                              | Qτ ∪ Qτ | q∈ Qm ∪ Qn
+                                                                                     τ   τ
+
+                             Equation (4) is minimized during episodic meta-training.
+                                  During training, the support and query sets vary across episodes. The relation network
+                             therefore learns membership-related patterns that transfer across samples and shadow
+                             tasks, rather than fitting a classification boundary associated with a fixed support set.
+
+                             3.6. Membership Inference
+                                   During target-model inference, the meta-trained relation network Rψ remains frozen.
+                             The adversary first queries the target model using the ns known member samples and
+                             constructs their Top-K features according to Equation (1). These features are aggregated
+                             by element-wise summation, as defined in Equation (2), to form the target member sup-
+                             port representation.
+                                   For each query sample q, the adversary queries the target model once and concatenates
+                             its Top-K feature with the target member support representation. The membership score
+                             s(q) is computed according to Equation (3). The target-stage procedure uses the same
+                             feature construction, aggregation rule, and relation function as the shadow episodes and
+                             requires no retraining on target-domain data.
+                                   Finally, a fixed threshold of 0.5 is applied to produce the binary membership prediction:
+                                                                               ⎧
+                                                                               ⎨1,   s(q) ≥ 0.5,
+                                                                  ˆ︁ T (q) =
+                                                                  m                                                                  (5)
+                                                                               ⎩0,   s(q) < 0.5.
+
+                                   In the experiments, AUC is computed from the continuous membership scores s(q)
+                             of all candidate samples, whereas QueryAcc is computed from the binary predictions in
+                             Equation (5). The fixed threshold does not affect AUC; it only determines classification
+
+
+                                                                                             https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                              11 of 26
+
+
+
+                             accuracy at the 0.5 operating point. During target-model inference, the known support
+                             samples are not used to calibrate the threshold, and the relation network is not updated.
+                             These samples are used exclusively to construct the member support representation.
+
+                             4. Experiments and Evaluation
+                                  This section evaluates the proposed attack under cross-dataset and cross-architecture
+                             transfer from Mini-ImageNet/ResNet-18 to CIFAR-100/ViT-B/16. In response to the
+                             potential dependence on a single trained model, the primary results are based on three
+                             independently trained target models and three independently initialized relation networks.
+                             We report low-false-positive-rate operating points in addition to AUC, examine a target
+                             model with substantially better generalization, and then study the sensitivity to the returned
+                             Top-K dimension, the target-domain support size, the training loss, and the relation function.
+                             Finally, we provide descriptive transfer results for six dataset–architecture configurations.
+
+                             4.1. Experimental Setup
+                             4.1.1. Datasets and Classification Models
+                                   To evaluate the effectiveness of the proposed method in a realistic and restricted black-
+                             box setting, we construct a membership inference scenario involving both cross-dataset
+                             and cross-architecture transfer. Mini-ImageNet [16] is used as the shadow dataset, whereas
+                             CIFAR-100 [19] is used as the target dataset. The shadow models adopt the ResNet-18
+                             architecture [20], while the target model adopts the ViT-B/16 architecture [21]. This setting
+                             simulates the practical scenario in which the distribution of the auxiliary data available to
+                             the attacker does not perfectly match the target data distribution.
+                                   We use the original training splits of Mini-ImageNet and CIFAR-100 and randomly
+                             partition each class into non-overlapping member and non-member sets. The member
+                             samples are used to train the corresponding classification model, whereas the non-member
+                             samples are excluded from model training. Consequently, both types of samples originate
+                             from the same official data split and preprocessing pipeline, preventing the attack model
+                             from exploiting additional distributional differences between the official training and
+                             test sets.
+                                   The original training split of Mini-ImageNet contains 64 classes. For each shadow
+                             model, we sample 100 member samples and 100 non-member samples from each class,
+                             yielding 6400 shadow members and 6400 shadow non-members. The two shadow models
+                             use different random within-class partitions but share the same ResNet-18 architecture.
+                             CIFAR-100 is partitioned in the same manner, with 100 member samples and 100 non-
+                             member samples selected from each class, resulting in a target-member pool and a target-
+                             non-member pool containing 10,000 samples each.
+                                   The available training records list 15 epochs for the two fixed shadow classifiers.
+                             For the primary independent-repeat experiment, three target classifiers are trained from
+                             scratch for 20 epochs with random seeds 42, 43, and 44 on the same fixed member/non-
+                             member partition. These classifiers use SGD with an initial learning rate of 0.01, momentum
+                             of 0.9, and a cosine-annealing schedule. Momentum 0.9 is the conventional stable setting
+                             for SGD-based image-classifier training, while the relatively conservative initial rate of
+                             0.01 avoids unstable updates when optimizing ViT-B/16 from scratch on only 10,000 mem-
+                             ber images; cosine annealing then reduces the rate smoothly over the fixed 20-epoch
+                             budget. These values were fixed before the independent repeats and were not selected
+                             using membership-test labels. The resulting accuracy audit, including the large generaliza-
+                             tion gap produced by this deliberately unchanged primary protocol, is reported rather than
+                             hidden; Section 4.3 separately tests whether the attack persists under a better-generalizing
+                             pretrained linear-probe protocol. The shadow and target datasets differ in class count,
+
+
+
+                                                                                     https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                   12 of 26
+
+
+
+                               image resolution, and semantic content, and the corresponding classifiers use different
+                               architectures; the main setting therefore transfers across both the data distribution and the
+                               model architecture. All experiments are conducted on an NVIDIA RTX 4060 Ti GPU with
+                               8 GB of memory using Python 3.9.21, PyTorch 2.5.1, and CUDA 11.8.
+
+                               4.1.2. Attack Protocol and Implementation Details
+                                     For each input sample, both the target and shadow models return only the Top-K
+                               predicted class labels and their corresponding probabilities, sorted in descending order of
+                               confidence. The proposed method uses only the ranked probabilities. We set K = 5 in the
+                               main experiments because it provides a restrictive but non-scalar response and achieves
+                               the highest mean AUC among K ∈ {1, 3, 5, 10} in both evaluated target-training regimes
+                               (Section 4.4.1). The differences are modest and non-monotonic, however, so K = 5 is treated
+                               as the operating point for this study rather than as a universally optimal choice. The target
+                               model is queried exactly once for each candidate sample.
+                                     The relation network is meta-trained solely using member and non-member features
+                               produced by the two fixed shadow models. In each episode, 10 samples are drawn from
+                               one shadow-member pool to construct the member support representation, followed by
+                               15 member queries and 15 non-member queries. The relation network is trained with
+                               mean squared error using Adam with a learning rate of 0.0003 for 10,000 episodes. Three
+                               relation networks are trained independently using seeds 42, 43, and 44; no submitted attack
+                               checkpoint is reused in the independent-repeat results.
+                                     At the target stage, the attack protocol assumes that the attacker has access to 10 known
+                               members and 10 known non-members as limited prior knowledge. The proposed method
+                               uses only the 10 known members to construct the member support representation. It does
+                               not use the 10 known non-members; nevertheless, these samples are removed from the test
+                               pool so that all methods are evaluated on the same query set. Their baseline-specific uses are
+                               described in Table 2. For each split, the remaining 9,990 members and 9990 non-members
+                               constitute the query set.
+
+                               Table 2. Comparison-method implementations and access assumptions. Gap/Correctness addition-
+                               ally requires ground-truth semantic class labels.
+
+ Method                      Top-K Implementation Used in This Work              Use of Target-Domain Prior
+                             Train an attack MLP using Top-5 features
+ Shokri-TopK [4]                                                                 No target-domain prior
+                             obtained from the shadow models
+                             Fine-tune the shadow-trained Top-5 attack MLP       Fine-tune with 10M + 10N and select
+ Shokri-TopK+KShotFT [4]
+                             on target-domain Top-5 feature vectors              the threshold
+                             Compare the Top-1 class with the ground-truth
+ Gap/Correctness [7]                                                             Ground-truth class labels; no membership prior
+                             class; score 1 if correct and 0 otherwise
+                             Construct an offline fixed-variance score using
+ LiRA-TopK [6]                                                                   Select the threshold using 10M + 10N
+                             the observable Top-1 probability
+                             Construct a pairwise likelihood-ratio score using   Use 10N as the population and select the
+ RMIA-TopK [13]
+                             target-to-shadow Top-1 probability ratios           threshold using 10M + 10N
+                             Use the observable Top-1 probability (the first
+                             entry of each Top-5 response) and subtract the
+ Watson-TopK [8]                                                                 Select the threshold using 10M + 10N
+                             mean value from two cross-domain shadow
+                             models
+                             Rank-align the Top-5 responses from
+ EncoderMI-TopK-S [14]                                                           No target-domain calibration
+                             10 augmented views and learn a set-level score
+                             Compute a scalar relation score between the
+                                                                                 Use only 10M to construct the member
+ Ours                        sum-aggregated member support and each query,
+                                                                                 support representation
+                             both represented by ranked Top-5 probabilities
+
+
+
+
+                                                                                          https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                              13 of 26
+
+
+
+                                  For every trained-model pair, target-stage support selection is repeated using seeds
+                             2026–2030. The full crossed design contains nine target-model/relation-network combina-
+                             tions, each evaluated with five support/query splits. To avoid treating repeated support
+                             selections from the same trained models as independent training runs, the primary uncer-
+                             tainty estimate uses the three independent diagonal pipelines (target/relation seeds 42/42,
+                             43/43, and 44/44). We first average the five support-split results within each pipeline and
+                             then report the mean and sample standard deviation across the three pipelines. The re-
+                             maining crossed combinations are used as a robustness check. Thus, n = 3 in the main
+                             tables refers to independent model-training pipelines, not to support resampling.
+
+                             4.1.3. Comparison Methods and Evaluation Metrics
+                                   We compare the proposed method with six representative existing attacks: the Shokri
+                             attack [4], the Gap/Correctness attack [7], LiRA [6], Watson’s difficulty-calibrated attack [8],
+                             EncoderMI [14], and RMIA [13]. Gap/Correctness compares the predicted Top-1 class with
+                             the candidate’s ground-truth semantic class label. It is included as a correctness-based
+                             diagnostic with this additional label access, not as a label-free attack under exactly the same
+                             input assumptions as our method. These semantic labels are distinct from membership
+                             labels; the proposed attack does not require them. The remaining methods originally
+                             rely on full posterior vectors, confidence scores for the ground-truth class, in-distribution
+                             reference models, or encoder representations. We therefore adapt them to the restricted
+                             Top-K threat model considered in this work.
+                                   Table 2 summarizes the actual inputs and target-stage operations used by each method
+                             in our experiments. Here, 10M denotes the 10 known member samples, and 10N denotes
+                             the 10 known non-member samples.
+                                   Shokri-TopK first trains an attack classifier using the Top-5 member and non-member
+                             features obtained from two shadow models. We report two variants: Shokri-TopK, which
+                             does not use any known target-domain samples, and Shokri-TopK+KShotFT, which per-
+                             forms 50 steps of few-shot fine-tuning on the same 10M + 10N samples and subsequently
+                             selects a decision threshold. The former measures the ability of the classical shadow-model
+                             attack to transfer directly to the target domain, whereas the latter evaluates its performance
+                             when the baseline is granted the full target-domain prior budget.
+                                   LiRA-TopK uses two cross-domain shadow models and replaces the ground-truth-
+                             class confidence required by the original method with the observable Top-1 probability.
+                             Watson-TopK likewise uses only cross-domain shadow models for difficulty calibration.
+                             RMIA-TopK retains the reference-model marginal calibration and pairwise dominance-
+                             probability principles of the original method. Specifically, it first estimates the reference
+                             marginal using the mean Top-1 probability of the two cross-domain shadow models. It
+                             then compares the calibrated ratio of a candidate sample with those of the population
+                             samples and uses the fraction of population samples dominated by the candidate sample
+                             as its membership score.
+                                   EncoderMI-TopK-S preserves the core idea of multiview consistency but replaces
+                             the inaccessible encoder embeddings with rank-aligned Top-5 black-box responses; class
+                             identities are not aligned across domains. Therefore, LiRA-TopK, RMIA-TopK, Watson-
+                             TopK, and EncoderMI-TopK-S are constrained implementations adapted to our black-box
+                             threat model rather than exact reproductions under the full-access conditions assumed in
+                             the original studies. In addition, EncoderMI-TopK-S issues 10 target-model queries per
+                             sample and therefore has a larger query budget than the other methods.
+                                   White-box attacks, Label-Only attacks, and Bayes-optimal attacks discussed in the
+                             related work are not included in the comparison experiments. The white-box attack
+                             proposed by Nasr et al. [10] uses internal model information—including model parameters,
+
+
+
+                                                                                     https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                              14 of 26
+
+
+
+                             activations, and gradients—as its core membership signals. Removing this information
+                             would eliminate its defining white-box characteristics and reduce it to a generic output-
+                             based attack. We therefore do not construct a Top-K variant of this method.
+                                   The Bayes-optimal analysis of Sablayrolles et al. [12] primarily relies on the loss of
+                             a candidate sample computed using its ground-truth label. Replacing this loss with the
+                             Top-1 probability under a ranked Top-K interface would not only alter its original statistical
+                             interpretation but also make it largely overlap with the loss- or confidence-based baselines
+                             already considered in this work, such as Gap and LiRA. We therefore discuss this method
+                             only as theoretically related work.
+                                   Label-Only attacks [11] assume a hard-label black-box interface that returns only
+                             the predicted label, whereas our setting assumes that the target model returns the Top-K
+                             predicted classes and their confidence scores. Although both settings involve black-box
+                             membership inference, they differ in their observable outputs, membership-score construc-
+                             tion, and query protocols. Our primary output-based comparisons construct membership
+                             scores from Top-K responses, with the additional class-label access of Gap/Correctness and
+                             the multiview query budget of EncoderMI-TopK-S stated separately. Label-Only attacks
+                             are discussed in the related work but are not included in the experimental comparison.
+                                   We use the area under the receiver operating characteristic curve (AUC) as the
+                             threshold-independent primary metric and report the true-positive rate (TPR) at FPRs
+                             of 1%, 0.1%, and 0.01%. These low-FPR values are read from the empirical ROC curve and
+                             quantify the fraction of members detected under increasingly strict false-alarm budgets.
+                             All methods use identical target-member and target-non-member pools and matched sup-
+                             port/query splits. QueryAcc is retained only as a supplementary calibration-dependent
+                             diagnostic because the methods use different score scales and some baselines use known
+                             target samples to select a threshold. Paired DeLong tests are also computed on exactly
+                             matched query sets. Since queries within a cell share the same trained models, these
+                             conditional tests are interpreted together with, rather than as a substitute for, the variation
+                             across independent training pipelines. Appendix B summarizes the paired tests and the
+                             corresponding training-level AUC differences, and Figure A1 presents the mean empirical
+                             ROC curves on a logarithmic FPR axis.
+
+                             4.2. Comparison with Existing Attacks
+                                  Table 3 reports the mean and sample standard deviation over the three indepen-
+                             dent target/relation-network pipelines. Results are first averaged over the five matched
+                             support/query splits within each pipeline. The proposed method attains the highest
+                             mean AUC, 0.9444 ± 0.0061, but its advantage over Raw Top-1 (0.9435 ± 0.0036) is only
+                             0.0009 ± 0.0043 and changes signs across the three pipelines. Its difference from Shokri-
+                             TopK+KShotFT is similarly small (0.0024 ± 0.0081) and is not consistent across pipelines. We
+                             therefore describe the proposed attack as competitive with these strongest confidence-based
+                             baselines rather than universally superior to them.
+                                  The exact zeros for Gap/Correctness follow from its binary score space {0, 1}. In every
+                             independent target pipeline, lowering the threshold enough to accept score 1 also accepts
+                             a fraction of correctly classified non-members well above 1%. Consequently, at FPR caps
+                             of 1%, 0.1%, and 0.01%, the only admissible empirical ROC operating point predicts no
+                             members and therefore has TPR exactly 0. These entries are not small positive values
+                             rounded to zero.
+
+
+
+
+                                                                                     https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                   15 of 26
+
+
+
+                             Table 3. Membership inference results in the primary cross-dataset, cross-architecture experiment.
+                             Values are the mean ± sample standard deviation over three independent target/relation-network
+                             pipelines; each pipeline value is averaged over five matched support/query splits. Gap/Correctness
+                             additionally uses ground-truth semantic class labels. Its three zero low-FPR entries are exact empirical
+                             values, not rounded approximations. EncoderMI-TopK-S is a constrained surrogate that cannot use
+                             the internal encoder representations required by the original method.
+
+            Method                 AUC                   TPR@1% FPR                TPR@0.1% FPR               TPR@0.01% FPR
+  EncoderMI-TopK-S [14]       0.5916 ± 0.0032            0.0208 ± 0.0019            0.0020 ± 0.0009            0.0001 ± 0.0001
+     Watson-TopK [8]          0.8102 ± 0.0021            0.0628 ± 0.0009            0.0089 ± 0.0017            0.0012 ± 0.0006
+     RMIA-TopK [13]           0.8325 ± 0.0185            0.0235 ± 0.0122            0.0032 ± 0.0036            0.0005 ± 0.0000
+   Gap/Correctness [7]        0.8859 ± 0.0004                   0                          0                          0
+      LiRA-TopK [6]           0.9043 ± 0.0041            0.0808 ± 0.0162            0.0046 ± 0.0010            0.0002 ± 0.0002
+     Shokri-TopK [4]          0.9231 ± 0.0024            0.0748 ± 0.0108            0.0080 ± 0.0023            0.0007 ± 0.0004
+ Shokri-TopK+KShotFT [4]      0.9420 ± 0.0022            0.1154 ± 0.0080            0.0109 ± 0.0025            0.0009 ± 0.0007
+        Raw Top-1             0.9435 ± 0.0036            0.0569 ± 0.0098            0.0021 ± 0.0010            0.0003 ± 0.0003
+           Ours               0.9444 ± 0.0061            0.0998 ± 0.0455            0.0101 ± 0.0087            0.0012 ± 0.0009
+
+
+                                   At 1% FPR, Shokri-TopK+KShotFT has the highest mean TPR (0.1154), followed by the
+                             proposed method (0.0998). At 0.1% FPR, the two methods are again close (0.0109 and 0.0101,
+                             respectively), whereas at 0.01% FPR, the proposed method has a slightly higher mean TPR
+                             (0.0012 versus 0.0009). These operating-point results reinforce that no single method
+                             dominates across all false-alarm budgets. In contrast, the proposed method improves more
+                             clearly over Shokri-TopK without target-domain fine-tuning: the mean AUC difference
+                             is 0.0213 ± 0.0068 across independent pipelines. It also exceeds the constrained LiRA,
+                             RMIA, Watson, and EncoderMI variants by mean AUC margins of 0.0401, 0.1119, 0.1342,
+                             and 0.3528, respectively.
+                                   The proposed method performs no gradient update on the target support set and uses
+                             only 10 known members, whereas Shokri-TopK+KShotFT uses both 10 known members
+                             and 10 known non-members for adaptation and threshold selection. Raw Top-1 is never-
+                             theless already a strong signal in the highly overfitted primary target regime. The near-tie
+                             between Raw Top-1 and the learned relation score, together with the pipeline-dependent
+                             differences, shows that the main AUC cannot by itself establish a general advantage from
+                             support conditioning. This issue is examined directly through support controls and a
+                             better-generalizing target model in the following sections.
+                                   The results of LiRA, RMIA, Watson, and EncoderMI should also be interpreted in
+                             light of their original access assumptions. The original LiRA requires a relatively large
+                             number of in-distribution reference models and confidence scores for the ground-truth
+                             class. In addition to reference models, the original RMIA requires a reference population for
+                             pairwise likelihood-ratio testing. Watson’s calibration method relies on reference models
+                             capable of characterizing the difficulty of target samples, whereas EncoderMI directly
+                             compares the internal representations produced by a pretrained encoder.
+                                   None of these conditions is available in our cross-dataset, cross-architecture Top-K
+                             black-box setting. Therefore, Table 3 evaluates the applicability of the restricted Top-K
+                             adaptations of these methods under a unified interface; it does not imply that their original
+                             full-access versions perform poorly under their respective threat models. In particular, al-
+                             though EncoderMI-TopK-S is allowed 10 target-model queries per sample, its performance
+                             remains fundamentally limited by the unavailability of internal representations.
+
+                             4.3. Effect of Target-Model Generalization
+                                 The primary from-scratch ViT-B/16 targets fit their member subsets almost perfectly
+                             while generalizing poorly to held-out non-members. To determine whether the attack
+
+
+
+                                                                                          https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                     16 of 26
+
+
+
+                               remains effective when this train–held-out gap is substantially smaller, we additionally
+                               initialize ViT-B/16 with ImageNet-1K pretrained weights, freeze the backbone, and train
+                               only the linear classification head for 30 epochs using AdamW with a learning rate of
+                               0.001, weight decay of 0.01, label smoothing of 0.1, and cosine annealing. Three heads
+                               are independently trained with seeds 42–44 on the same fixed CIFAR-100 member/non-
+                               member partition. The held-out non-member set is never used for gradient updates or
+                               checkpoint selection; the final-epoch checkpoint is evaluated. The resulting target accuracy,
+                               generalization gap, and attack performance are summarized in Table 4.
+
+                               Table 4. Target accuracy, generalization gap, and attack performance under two target-training
+                               regimes. Accuracy and gap are percentages. Attack values are the mean ± sample standard deviation
+                               over three independent target/relation-network pipelines.
+
+      Target Regime          Member Acc.         Held-Out Acc.             Gap                Ours AUC            Raw Top-1 AUC
+      From scratch           99.77 ± 0.04         22.60 ± 0.12          77.17 ± 0.09       0.9444 ± 0.0061        0.9435 ± 0.0036
+ Pretrained linear probe     96.43 ± 0.02         77.91 ± 0.07          18.53 ± 0.05       0.6038 ± 0.0094        0.5952 ± 0.0006
+
+
+                                    Reducing the mean accuracy gap from 77.17 to 18.53 percentage points lowers the
+                               proposed attack’s AUC from 0.9444 to 0.6038. The low-FPR TPRs also fall from 0.0998,
+                               0.0101, and 0.0012 to 0.0104, 0.0007, and 0.0001 at FPRs of 1%, 0.1%, and 0.01%, respectively.
+                               The attack therefore remains above random ranking on the better-generalizing targets,
+                               but its practical detection power is much weaker. This result identifies target-model
+                               overfitting as a major driver of the high primary AUC and narrows the scope of the claim:
+                               the method transfers across the selected dataset and architecture shift, but it does not
+                               remove the established dependence of membership leakage on generalization.
+
+                               4.4. Sensitivity and Control Analyses
+                                    This section separates four questions: sensitivity to the returned output dimension,
+                               sensitivity to the number and type of support samples, sensitivity to the loss function,
+                               and the contribution of the learned relation function. Except where explicitly stated, each
+                               result follows the same aggregation rule as the main experiment: five support/query splits
+                               are averaged within each independently trained pipeline, followed by the mean and sample
+                               standard deviation across three pipelines.
+
+                               4.4.1. Effect of the Top-K Output Dimension
+                                    We evaluate K ∈ {1, 3, 5, 10} in both the primary from-scratch target regime and the
+                               pretrained linear-probe regime. The Top-10 response is exported once and its prefixes
+                               are used to construct all lower-dimensional features, ensuring that each K is evaluated
+                               on identical samples and model outputs. A separate relation network is independently
+                               trained for every value of K and every seed. Consequently, the K = 5 row in Table 5 is
+                               an independently retrained sensitivity result and need not numerically equal the primary
+                               K = 5 result in Table 3.
+
+                               Table 5. Top-K sensitivity analysis in the two target-training regimes. Values are AUC means ± sample
+                               standard deviations over three independent pipelines.
+
+                                       Input to Attack                 From-Scratch Target             Pretrained Linear Probe
+                                              K=1                        0.9435 ± 0.0036                     0.5965 ± 0.0019
+                                              K=3                        0.9429 ± 0.0048                     0.6019 ± 0.0116
+                                              K=5                        0.9474 ± 0.0021                     0.6021 ± 0.0041
+                                             K = 10                      0.9450 ± 0.0034                     0.5957 ± 0.0019
+                                            Raw Top-1                    0.9435 ± 0.0036                     0.5952 ± 0.0006
+
+
+
+
+                                                                                           https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                      17 of 26
+
+
+
+                                    The mean AUC is highest at K = 5 in both regimes, but the differences are small
+                               relative to the variation across independently trained pipelines, and performance is not
+                               monotonic in K. In particular, K = 10 does not improve over K = 5. The experiment
+                               therefore supports choosing K = 5 as the operating point used in this study, but it does not
+                               support a universal claim that returning more classes always strengthens the attack or that
+                               K = 5 is optimal for other targets.
+
+                               4.4.2. Support-Size and Support-Reference Controls
+                                    Table 6 evaluates 1, 5, and 10 known members. To avoid confounding support size
+                               with a network trained for a different shot count, a separate relation network is meta-trained
+                               with the matching number of support samples for each condition.
+
+                               Table 6. Support-size sensitivity with shot-matched relation-network training. Values are means ± sample
+                               standard deviations over three independent pipelines.
+
+                                      Support Condition                         AUC                           TPR@1% FPR
+                                       1 known member                      0.9394 ± 0.0049                    0.0665 ± 0.0329
+                                       5 known members                     0.9424 ± 0.0079                    0.0904 ± 0.0337
+                                      10 known members                     0.9444 ± 0.0061                    0.0998 ± 0.0455
+                                           Raw Top-1                       0.9435 ± 0.0036                    0.0569 ± 0.0098
+
+
+                                    The mean AUC and TPR at 1% FPR increase with support size, but the paired AUC
+                               improvement from 1 to 10 members is only 0.0050 ± 0.0077 across the three independent
+                               pipelines (Appendix B). Moreover, the 10-shot result is essentially tied with Raw Top-1 in
+                               AUC. Support size therefore has a modest effect in this highly overfitted target regime.
+                                    Next, we replace the member support with (i) 10 known non-members, (ii) an all-zero
+                               vector, and (iii) random vectors matched to the member-support norm. Table 7 reports
+                               the three independent diagonal pipelines. Twenty random vectors are evaluated for every
+                               support split, giving 100 random-support runs per pipeline.
+
+                               Table 7. Support-reference controls. Each deterministic entry is the mean AUC over five sup-
+                               port/query splits. Random-norm entries are the mean ± standard deviation over 100 runs.
+
+          Pipeline           Member Support         Non-Member Support               Zero Support           Random-Norm Support
+     Target 42/RN 42              0.9472                     0.9433                      0.1764                  0.7588 ± 0.3408
+     Target 43/RN 43              0.9486                     0.9485                      0.9485                  0.9413 ± 0.0432
+     Target 44/RN 44              0.9374                     0.9423                      0.9410                  0.9132 ± 0.1243
+
+
+                                    The controls reveal substantial dependence on relation-network initialization. Member
+                               support is helpful in the 42/42 pipeline, where zero support collapses the ranking, but the
+                               43/43 pipeline is nearly unchanged by non-member or zero support, and the 44/44 pipeline
+                               performs slightly better with non-member support. Random-norm controls are also highly
+                               variable. Thus, the trained relation network does not consistently use the semantic mem-
+                               bership status of the supplied support set across independent initializations. The strong
+                               primary-regime AUC is partly driven by the query’s confidence pattern, and the support
+                               mechanism should be interpreted as an initialization-dependent conditioning component
+                               rather than as a uniformly necessary source of information.
+
+                               4.4.3. Effect of the Loss Function
+                                    We formulate relation learning as a regression problem in which the output score is
+                               trained against a binary membership label, using the mean squared error (MSE) objective in
+                               Equation (4) as the default loss function. To determine whether performance depends on this
+
+
+
+                                                                                             https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                 18 of 26
+
+
+
+                             choice, we replace MSE with binary cross-entropy (BCE) in Table 8 while keeping the network
+                             architecture, number of training episodes, and optimization hyperparameters unchanged.
+
+                             Table 8. Loss-function sensitivity. Values are AUC means ± sample standard deviations over three
+                             independent pipelines.
+
+                                      Loss Function                From-Scratch Target              Pretrained Linear Probe
+                                          BCE                         0.9439 ± 0.0041                    0.6012 ± 0.0080
+                                          MSE                         0.9474 ± 0.0021                    0.6021 ± 0.0041
+
+
+                                 MSE has a slightly higher mean AUC in both regimes, but the differences are small
+                             compared with training-level variation. This indicates that the overall conclusion is not
+                             specific to MSE. We retain MSE because it matches the original relation-score regression
+                             formulation and has the higher mean AUC in these experiments; we do not claim that it is
+                             universally superior to BCE.
+
+                             4.4.4. Role of the Relation Network
+                                   To evaluate the benefit of a learned relation function over predefined geometric met-
+                             rics, we use cosine similarity and Euclidean distance as fixed-metric baselines. Matching
+                             Networks compare a query sample with support samples through a cosine-similarity-based
+                             attention mechanism [16], whereas Prototypical Networks classify a query sample accord-
+                             ing to its Euclidean distance from each class prototype [17]. Relation networks further
+                             replace predefined distance metrics with a learnable nonlinear relation function [18].
+                                   Our comparison follows this distinction between fixed and learned metrics. However,
+                             the cosine-similarity and Euclidean-distance variants are not presented as strict reproduc-
+                             tions of Matching Networks or Prototypical Networks. Cosine-Sum and Euclidean-Sum use
+                             the same sum-aggregated member-support vector as the relation network; Euclidean-Mean
+                             is an additional pooling control. The corresponding relation-function results are reported
+                             in Table 9.
+
+                             Table 9. Relation-function controls. Values are AUC means ± sample standard deviations over three
+                             independent pipelines.
+
+                                         Relation Function                 From-Scratch Target         Pretrained Linear Probe
+                                  Learnable relation network (MSE)            0.9474 ± 0.0021               0.6021 ± 0.0041
+                                    Fixed cosine similarity (sum)             0.9333 ± 0.0069               0.6151 ± 0.0007
+                              Fixed negative Euclidean distance (sum)         0.9435 ± 0.0036               0.5951 ± 0.0006
+                              Fixed negative Euclidean distance (mean)        0.9369 ± 0.0069               0.6181 ± 0.0007
+                                             Raw Top-1                        0.9435 ± 0.0036               0.5952 ± 0.0006
+
+
+                                  The learned relation network has the highest mean AUC in the from-scratch regime,
+                             improving on Euclidean-Sum and Raw Top-1 by approximately 0.0039. This advantage
+                             does not transfer to the better-generalizing targets: Cosine-Sum and Euclidean-Mean
+                             achieve AUCs of 0.6151 and 0.6181, respectively, compared with 0.6021 for the learned
+                             relation network. The learned nonlinear relation is therefore useful under the primary
+                             high-leakage regime but is not uniformly better than simple geometry. Together with the
+                             support-reference controls, this result limits the architectural claim and motivates more
+                             explicit regularization of support dependence in future work.
+
+                             4.5. Cross-Dataset and Cross-Architecture Generalization
+                                  The main experiment already changes both the dataset and the model architecture
+                             between the shadow and target domains. To examine whether the same attack construction
+                             can be applied beyond a single endpoint pair, we retain six directed transfer tasks spanning
+
+
+                                                                                        https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                    19 of 26
+
+
+
+                             Mini-ImageNet [16], CIFAR-100, and CIFAR-10 [19], together with ResNet-18 [20], ViT-
+                             B/16 [21], and MobileNetV2 [22].
+                                  As shown in Table 10, every configuration uses different datasets for the shadow and
+                             target domains and different architectures for the shadow and target models. Across the six
+                             configurations, each of the six possible directed pairings among the three datasets and each
+                             of the six possible directed pairings among the three model architectures occurs exactly
+                             once. Moreover, every dataset and every architecture appears twice on the shadow side
+                             and twice on the target side. In addition to covering different datasets and architectures,
+                             the design reverses the shadow-to-target assignment in paired configurations, allowing us
+                             to examine whether the direction of transfer affects attack performance.
+
+                             Table 10. Six directed cross-dataset and cross-architecture transfer configurations.
+
+                              Group       Shadow Dataset         Shadow Model            Target Dataset          Target Model
+                                G01           Mini-ImageNet           ResNet-18           CIFAR-100               ViT-B/16
+                                G02            CIFAR-100              ViT-B/16           Mini-ImageNet            ResNet-18
+                                G03           Mini-ImageNet           ViT-B/16             CIFAR-10              MobileNetV2
+                                G04             CIFAR-10             MobileNetV2         Mini-ImageNet            ViT-B/16
+                                G05            CIFAR-100             MobileNetV2           CIFAR-10               ResNet-18
+                                G06             CIFAR-10              ResNet-18           CIFAR-100              MobileNetV2
+
+
+                                  Mini-ImageNet and CIFAR-100 continue to be partitioned into 100 member samples
+                             and 100 non-member samples per dataset class. The original CIFAR-10 training set contains
+                             10 classes with 5000 samples per class. For our experiments, each class is partitioned into
+                             1000 member samples and 1000 non-member samples, yielding a member pool and a
+                             non-member pool containing 10,000 samples each.
+                                  For G02–G06, two shadow models, one target model, and one relation network were
+                             trained from scratch in the original exploratory evaluation, with the classifiers trained for
+                             20 epochs. G01 is replaced here by the new three-pipeline result from Table 3; its two fixed
+                             shadow classifiers record 15-epoch checkpoints, while its three target repeats are trained for
+                             20 epochs. All configurations use Top-5 probabilities, 10 known target members, 15 episodic
+                             queries from each membership class, 10,000 relation-network episodes, and MSE. Impor-
+                             tantly, G02–G06 are fixed-checkpoint descriptive results: their five support splits do not
+                             quantify uncertainty over model retraining and are not presented as independent repeats.
+                             The descriptive results for all six configurations are summarized in Table 11.
+
+                             Table 11. Descriptive results for the six cross-dataset and cross-architecture transfer tasks. Accuracy
+                             and gap are percentages. G01 reports the mean ± sample standard deviation across three independent
+                             pipelines. G02–G06 (marked †) use one fixed target/relation-network checkpoint each; their AUCs
+                             are means over five support splits only.
+
+                                   Group              Member Acc.        Held-Out Acc.            Gap                   AUC
+                                       G01            99.77 ± 0.04        22.60 ± 0.12        77.17 ± 0.09          0.9444 ± 0.0061
+                                      G02 †               96.80              40.45               56.34                  0.8115
+                                      G03 †              100.00              61.69               38.31                  0.8162
+                                      G04 †               99.92              23.55               76.38                  0.9471
+                                      G05 †              100.00              74.06               25.94                  0.8144
+                                      G06 †               99.96              26.17               73.79                  0.9441
+
+
+                                  All six configurations produce AUCs above 0.81, showing that the attack construction
+                             can produce above-chance rankings across the evaluated dataset–architecture shifts. How-
+                             ever, the target generalization gaps vary from 25.94 to 77.17 percentage points. The three
+                             highest AUCs occur in G01, G04, and G06, which also have gaps above 73 percentage
+                             points; G02, G03, and G05 have lower AUCs between 0.8115 and 0.8162 and smaller gaps.
+
+
+                                                                                          https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                            20 of 26
+
+
+
+                             The apparent directional asymmetry of the paired configurations is therefore confounded by
+                             target-model overfitting and cannot be attributed solely to the direction of domain transfer.
+                                  These results are best interpreted as a breadth check, not as six independent confir-
+                             mations of a single effect size. Only G01 is supported by independent target and relation-
+                             network training in this revision. The fixed-checkpoint G02–G06 results motivate broader
+                             evaluation, but their support-resampling variation must not be interpreted as training-level
+                             uncertainty. The complete member and held-out accuracies of the target and shadow
+                             classifiers are reported in Appendix A.
+
+                             5. Conclusions and Future Work
+                                  This work investigates membership inference when target-domain samples with
+                             known membership labels are scarce and the attacker possesses only a very small number of
+                             known member and non-member samples. Under our black-box threat model, the attacker
+                             can observe only a limited number of the highest-confidence predictions returned by
+                             the target model. This restriction limits the attacker’s ability to retrain or sufficiently
+                             calibrate a conventional supervised attack classifier in the target domain. It also more
+                             closely reflects the practical information constraints faced by attackers interacting with
+                             cloud-based model services.
+
+                             5.1. Summary of This Work
+                                   To address the difficulty of directly training an attack model when target-domain
+                             samples are scarce, we propose a meta-learning-based few-shot membership inference
+                             attack. The proposed method first converts the ranked Top-K probabilities returned by
+                             a black-box model into a fixed-dimensional feature vector. It then repeatedly constructs
+                             episodic meta-training tasks using the member and non-member responses produced
+                             by shadow models, enabling the relation network to learn a transferable membership
+                             comparison rule across different support/query combinations.
+                                   At inference time, the features of a few known members are aggregated by summation
+                             into a member support representation. The relation network takes the concatenation of
+                             this representation and each query feature as input and produces a scalar continuous
+                             membership score. Membership is then determined using a fixed threshold of 0.5.
+                                   The primary experiment transfers from Mini-ImageNet/ResNet-18 [16,20] to CIFAR-
+                             100/ViT-B/16 [19,21]. Across three independently trained target/relation-network
+                             pipelines, our method achieves an AUC of 0.9444 ± 0.0061 and TPRs of 0.0998 ± 0.0455,
+                             0.0101 ± 0.0087, and 0.0012 ± 0.0009 at FPRs of 1%, 0.1%, and 0.01%, respectively.
+                             The mean AUC is higher than those of the constrained black-box adaptations of Shokri [4],
+                             Gap/Correctness [7], LiRA [6], RMIA [13], Watson [8], and EncoderMI [14]. However,
+                             the differences from Raw Top-1 and Shokri-TopK+KShotFT are small and change sign
+                             across independent pipelines, so the revised evidence supports competitive rather than
+                             universal superiority.
+                                   The additional controls qualify the mechanism underlying this result. The from-scratch
+                             targets have a mean member–held-out accuracy gap of 77.17 percentage points; replacing
+                             them with pretrained linear-probe targets reduces the gap to 18.53 points and lowers the
+                             attack AUC to 0.6038 ± 0.0094. Member-support conditioning is useful for one independent
+                             relation-network initialization but is nearly irrelevant or inferior to non-member support
+                             for the other two. Likewise, the learned relation function has the highest mean AUC in the
+                             primary regime but is outperformed by simple geometric controls on the better-generalizing
+                             targets. These findings show that target confidence and overfitting drive a substantial part
+                             of the observed leakage and that support use is not stable across initializations.
+
+
+
+
+                                                                                   https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                             21 of 26
+
+
+
+                                  The Top-K sensitivity analysis evaluates K ∈ {1, 3, 5, 10} in both target regimes. K = 5
+                             has the highest mean AUC in these experiments, but performance is not monotonic in K
+                             and the differences are modest. The six directed transfer configurations yield descriptive
+                             AUCs from 0.8115 to 0.9471 for the fixed-checkpoint configurations G02–G06, while the
+                             independently repeated G01 result is 0.9444 ± 0.0061. These broader results demonstrate
+                             applicability to several heterogeneous configurations, but differences in target-model
+                             generalization confound conclusions about transfer direction.
+                                  Overall, Top-K output truncation alone does not eliminate membership privacy leak-
+                             age under the evaluated black-box settings, particularly for strongly overfitted targets.
+                             For model-service providers, output restriction should therefore complement, rather than
+                             replace, controls on model overfitting and systematic privacy evaluation at operationally
+                             relevant false-positive rates.
+
+                             5.2. Limitations
+                                  This work has several limitations. First, the independent-repeat evidence uses three
+                             target models and three relation networks but retains two fixed shadow models. This
+                             meets the purpose of testing target- and attack-training variability, but it does not quantify
+                             uncertainty due to retraining the shadow classifiers or changing the number of shadow
+                             models. Second, support-reference controls show that the relation network does not
+                             consistently depend on member support across initializations. The current architecture
+                             may learn a shortcut based mainly on the query confidence vector, especially when the
+                             target is highly overfitted.
+                                  Third, only G01 and the pretrained linear-probe setting are supported by independent
+                             target and relation-network training. G02–G06 are fixed-checkpoint descriptive breadth
+                             checks, so their variation over support splits is not training-level uncertainty. Fourth,
+                             the experiments are limited to image classification with Mini-ImageNet [16], CIFAR-
+                             10/CIFAR-100 [19], ResNet-18 [20], MobileNetV2 [22], and ViT-B/16 [21]; they do not
+                             establish transferability to text, multimodal, generative, or larger deployed models.
+                                  Finally, LiRA [6], RMIA [13], Watson [8], and EncoderMI [14]are constrained adapta-
+                             tions to the Top-K interface. They cannot use all inputs and reference conditions assumed
+                             in their original formulations, and the comparison must not be interpreted as a faithful
+                             reproduction of their performance under their original threat models. The fixed decision
+                             threshold of 0.5 is also not calibrated for deployment; AUC and the reported low-FPR
+                             operating points are more informative for comparing score quality.
+
+                             5.3. Future Work
+                                  Future work should explicitly regularize and verify dependence on the member sup-
+                             port set, for example through support-label permutation during validation, contrastive
+                             objectives, attention-based aggregation, or penalties against support-invariant shortcuts.
+                             Episode-wise normalization and alignment of ranked probability distributions may also
+                             reduce dependence on shadow-domain-specific output scales. Experiments with indepen-
+                             dently retrained shadow-model banks, more than two shadow models, and larger numbers
+                             of target/attack seeds would provide stronger estimates of training-level uncertainty.
+                                  The evaluation should also be extended to precision–recall behavior, additional low-
+                             FPR confidence intervals, more target models with small generalization gaps, and broader
+                             task families. These extensions would clarify when few-shot relation learning contributes
+                             beyond a strong single-query confidence baseline.
+                                  From a defensive perspective, prior studies have investigated mechanisms operat-
+                             ing at both the inference and training stages. MemGuard applies carefully constructed,
+                             constrained perturbations to the confidence-score vector returned by a model to disrupt
+
+
+
+                                                                                    https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                    22 of 26
+
+
+
+                             confidence-based black-box membership inference attacks [23]. DP-SGD, by contrast,
+                             performs differentially private training through gradient clipping and noise injection [24].
+                                  However, the effectiveness of these mechanisms against cross-dataset and cross-
+                             architecture Top-K few-shot attacks has not yet been evaluated. In particular, prior work
+                             suggests that hiding or perturbing confidence scores alone may not eliminate label-level
+                             membership leakage, as membership inference may remain possible when only predicted
+                             labels are observable [11]. Future work could therefore systematically evaluate output
+                             perturbation, differentially private training, regularization, and query-pattern monitoring
+                             under our threat model.
+                                  The experiments in this study are intended for authorized privacy auditing and
+                             defensive evaluation. Applying membership inference to models or data without the
+                             provider’s and data owners’ authorization may violate privacy expectations, contractual
+                             restrictions, or applicable law. Any release of code and checkpoints should therefore
+                             exclude sensitive training data and should document the permitted evaluation scope.
+                                  Our findings indicate that access to only a limited amount of target-domain prior
+                             knowledge does not make membership inference risks negligible. Improving cross-domain
+                             stability under a strict attack budget, while suppressing transferable membership sig-
+                             nals without compromising the utility of deployed model services, remains an important
+                             direction for future research.
+
+                             Author Contributions: Conceptualization, B.G., Y.Y. and F.L.; methodology, B.G.; software, B.G.;
+                             validation, B.G. and Y.Y.; formal analysis, B.G.; investigation, B.G.; resources, Y.Y. and F.L.; data
+                             curation, B.G.; writing—original draft preparation, B.G.; writing—review and editing, B.G., Y.Y. and
+                             F.L.; visualization, B.G.; supervision, Y.Y. and F.L.; project administration, F.L.; funding acquisition,
+                             F.L. All authors have read and agreed to the published version of the manuscript.
+
+                             Funding: The research was funded by Shanxi Key Project—Research on Intelligent Decision-making
+                             System for Precision Agriculture (202202140601021).
+
+                             Institutional Review Board Statement: Not applicable.
+
+                             Informed Consent Statement: Not applicable.
+
+                             Data Availability Statement: The datasets analyzed in this study are publicly available from their
+                             original sources. The code and processed experimental results are available from the corresponding
+                             authors upon reasonable request.
+
+                             Acknowledgments: During the preparation of this manuscript, the authors leveraged OpenAI
+                             Codex (GPT-5; OpenAI, San Francisco, CA, USA; accessed July–September 2026) for language
+                             polishing. The authors reviewed and edited the output and take full responsibility for the content of
+                             this publication.
+
+                             Conflicts of Interest: The authors declare no conflicts of interest.
+
+                             Abbreviations
+                             The following abbreviations are used in this manuscript:
+
+
+
+
+                                                                                           https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                 23 of 26
+
+
+
+                             MIA        Membership inference attack
+                             MaaS       Model as a Service
+                             MLaaS      Machine Learning as a Service
+                             AUC        Area under the receiver operating characteristic curve
+                             MSE        Mean squared error
+                             BCE        Binary cross-entropy
+                             MLP        Multilayer perceptron
+                             SGD        Stochastic gradient descent
+                             DP-SGD     Differentially private stochastic gradient descent
+                             TPR        True-positive rate
+                             FPR        False-positive rate
+                             CUDA       Compute Unified Device Architecture
+
+                             Appendix A. Classifier Accuracy Audit
+                                  Member and held-out non-member accuracies were recomputed directly from each
+                             locked checkpoint and its recorded data split. Both sets use the same official split and
+                             preprocessing within a configuration; their difference is therefore reported as a member–
+                             held-out accuracy gap rather than an official train–test gap. Table A1 covers every classifier
+                             used in the independently repeated primary and better-generalizing target experiments.
+                             The two fixed G01 shadow checkpoints are accompanied by legacy metric records listing
+                             15 epochs; the revision target runs have complete final-checkpoint records.
+
+                             Table A1. Classifier accuracy audit for G01 and the better-generalizing target experiment. All values
+                             except epochs are percentages.
+
+                                  Model            Training Regime        Epochs     Member Acc.      Held-Out Acc.      Gap
+                                Shadow 0          From scratch, fixed        15          99.69             36.69         63.00
+                                Shadow 1          From scratch, fixed        15          99.28             39.17         60.11
+                              Target seed 42         From scratch            20          99.75             22.47         77.28
+                              Target seed 43         From scratch            20          99.82             22.71         77.11
+                              Target seed 44         From scratch            20          99.74             22.61         77.13
+                              Target seed 42    Pretrained linear probe      30          96.44             77.93         18.51
+                              Target seed 43    Pretrained linear probe      30          96.45             77.96         18.49
+                              Target seed 44    Pretrained linear probe      30          96.41             77.83         18.58
+
+
+                                   Table A2 reports the corresponding fixed-checkpoint audit for G02–G06. All of these
+                             classifiers have 20-epoch configuration records. These values diagnose the amount of classi-
+                             fier overfitting in the descriptive transfer configurations; they are not independent repeats.
+
+
+
+
+                                                                                        https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                                                      24 of 26
+
+
+
+                             Table A2. Classifier accuracy audit for the fixed-checkpoint transfer configurations G02–G06. Accura-
+                             cies and gaps are percentages.
+
+                                                        Group   Classifier              Member Acc.               Held-Out Acc.                         Gap
+                                                         G02    Shadow 0                      99.81                       22.24                         77.57
+                                                         G02    Shadow 1                      99.70                       22.95                         76.75
+                                                         G02     Target                       96.80                       40.45                         56.34
+                                                         G03    Shadow 0                      99.98                       23.73                         76.25
+                                                         G03    Shadow 1                      99.95                       23.89                         76.06
+                                                         G03     Target                      100.00                       61.69                         38.31
+                                                         G04    Shadow 0                     100.00                       63.41                         36.59
+                                                         G04    Shadow 1                     100.00                       62.72                         37.28
+                                                         G04     Target                       99.92                       23.55                         76.38
+                                                         G05    Shadow 0                      99.96                       26.28                         73.68
+                                                         G05    Shadow 1                      99.99                       27.79                         72.20
+                                                         G05     Target                      100.00                       74.06                         25.94
+                                                         G06    Shadow 0                     100.00                       74.17                         25.83
+                                                         G06    Shadow 1                     100.00                       74.21                         25.79
+                                                         G06     Target                       99.96                       26.17                         73.79
+
+
+                                                  1.0
+
+
+
+                                                  0.8
+
+
+
+                                                  0.6
+                             True Positive Rate
+
+
+
+
+                                                  0.4
+
+
+                                                                                                                   Ours (AUC=0.9444)
+                                                                                                                   Raw Top-1 (AUC=0.9435)
+                                                                                                                   Gap/Correctness (AUC=0.8859)
+                                                  0.2                                                              Shokri-TopK (AUC=0.9231)
+                                                                                                                   Shokri-TopK+KShotFT (AUC=0.9420)
+                                                                                                                   LiRA-TopK (AUC=0.9043)
+                                                                                                                   RMIA-TopK (AUC=0.8325)
+                                                                                                                   Watson-TopK (AUC=0.8102)
+                                                                                                                   EncoderMI-TopK-S (AUC=0.5916)
+                                                                                                                   Random
+                                                  0.0 4
+                                                    10          10 3                      10 2                     10 1                           100
+                                                                             False Positive Rate (log scale)
+
+                             Figure A1. Mean empirical ROC curves for the primary independent-repeat experiment, with the
+                             false-positive-rate axis shown on a logarithmic scale. Curves are averaged over the three independent
+                             target/relation-network pipelines after averaging matched support/query splits within each pipeline.
+                             The exact TPR values at FPRs of 1%, 0.1%, and 0.01% are reported in Table 3.
+
+                             Appendix B. Paired Statistical Comparisons
+                                   Table A3 summarizes two complementary quantities. The training-level difference
+                             first averages support splits within each independent pipeline and reports the mean and
+                             sample standard deviation across the three pipelines. The DeLong columns instead count
+                             conditional paired tests over the 15 fixed-model/support cells (three diagonal pipelines
+                             times five support splits), with exact query pairing and a two-sided threshold of p < 0.05.
+                             The cell counts are not treated as 15 independent model-training trials.
+
+
+
+
+                                                                                                               https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                                25 of 26
+
+
+
+                                 Table A3. Training-level AUC differences and conditional paired DeLong tests. Sig. higher and Sig.
+                                 lower count cells in which the proposed method has a significantly higher or lower AUC, respectively.
+
+                                   Comparison Baseline           Training-Level ∆AUC        Ours Higher/15        Sig. Higher         Sig. Lower
+                                        Raw Top-1                    0.0009 ± 0.0043                 11                 10                1
+                                     Gap/Correctness                 0.0585 ± 0.0060                 15                 15                0
+                                       Shokri-TopK                   0.0213 ± 0.0068                 15                 15                0
+                                   Shokri-TopK+KShotFT               0.0024 ± 0.0081                 9                   6                5
+                                        LiRA-TopK                    0.0401 ± 0.0054                 15                 15                0
+                                       RMIA-TopK                     0.1119 ± 0.0241                 15                 15                0
+                                       Watson-TopK                   0.1342 ± 0.0060                 15                 15                0
+                                    EncoderMI-TopK-S                 0.3528 ± 0.0039                 15                 15                0
+
+
+                                      Tables A4 and A5 report the corresponding contrasts for the sensitivity and control
+                                 analyses. Each contrast uses the selected/default condition as the left method. The AUC
+                                 difference is summarized across the three independent pipelines. The remaining columns
+                                 count conditional paired DeLong outcomes over 15 matched model/support cells. Holm
+                                 correction is applied within each cell over all contrasts in the corresponding analysis family.
+
+                                 Table A4. Paired comparisons for sensitivity and control analyses in the primary from-scratch
+                                 target regime.
+
+                                                    Contrast                   Training-Level ∆AUC     Left Higher/15   Sig. Higher    Sig. Lower
+                                                  K = 5 vs. K = 1                 0.0039 ± 0.0026           15               15            0
+                                                  K = 5 vs. K = 3                 0.0044 ± 0.0030           14               12            0
+                                                 K = 5 vs. K = 10                 0.0024 ± 0.0029           12               11            1
+                                                 10-shot vs. 1-shot               0.0050 ± 0.0077           13                8            2
+                                                 10-shot vs. 5-shot               0.0020 ± 0.0026            9                8            6
+                                                   MSE vs. BCE                    0.0035 ± 0.0025           12               12            1
+                                         Relation network vs. Cosine-Sum          0.0140 ± 0.0049           14               12            1
+                                       Relation network vs. Euclidean-Sum         0.0039 ± 0.0026           15               15            0
+                                       Relation network vs. Euclidean-Mean        0.0105 ± 0.0048           10                9            2
+
+
+                                 Table A5. Paired comparisons for sensitivity and control analyses in the pretrained linear-probe
+                                 target regime.
+
+                                                    Contrast                   Training-Level ∆AUC     Left Higher/15   Sig. Higher    Sig. Lower
+                                                  K = 5 vs. K = 1                0.0056 ± 0.0055            11               11            1
+                                                  K = 5 vs. K = 3                0.0002 ± 0.0125             9                8            6
+                                                 K = 5 vs. K = 10                0.0064 ± 0.0044            14               12            0
+                                                   MSE vs. BCE                   0.0009 ± 0.0099            6                6             9
+                                         Relation network vs. Cosine-Sum         −0.0130 ± 0.0045           0                0            12
+                                       Relation network vs. Euclidean-Sum        0.0071 ± 0.0036            13               12            0
+                                       Relation network vs. Euclidean-Mean       −0.0159 ± 0.0042            1                0           12
+
+
+
+References
+1.    Gan, W.; Wan, S.; Yu, P.S. Model-as-a-Service (MaaS): A Survey. In Proceedings of the 2023 IEEE International Conference on Big
+      Data (BigData), Sorrento, Italy, 15–18 December 2023; IEEE: Piscataway, NJ, USA, 2023; pp. 4636–4645. https://doi.org/10.1109/
+      BigData59044.2023.10386351.
+2.    Google Cloud. Configure Vertex AI APIs. Available online: https://docs.cloud.google.com/application-design-center/docs/
+      configure-vertex-ai (accessed on 15 July 2026).
+3.    Microsoft. What Is Azure Machine Learning? Available online: https://learn.microsoft.com/en-us/azure/machine-learning/
+      overview-what-is-azure-machine-learning (accessed on 15 July 2026).
+4.    Shokri, R.; Stronati, M.; Song, C.; Shmatikov, V. Membership Inference Attacks Against Machine Learning Models. In Proceedings
+      of the 2017 IEEE Symposium on Security and Privacy (SP), San Jose, CA, USA, 22–26 May 2017; IEEE: Piscataway, NJ, USA, 2017;
+      pp. 3–18. https://doi.org/10.1109/SP.2017.41.
+5.    Salem, A.; Zhang, Y.; Humbert, M.; Berrang, P.; Fritz, M.; Backes, M. ML-Leaks: Model and Data Independent Membership
+      Inference Attacks and Defenses on Machine Learning Models. In Proceedings of the 2019 Network and Distributed System Security
+      Symposium (NDSS), San Diego, CA, USA, 24–27 February 2019; Internet Society: Reston, VA, USA, 2019. https://doi.org/10.14722
+      /ndss.2019.23119.
+
+
+
+
+                                                                                                    https://doi.org/10.3390/electronics15204760
+Electronics 2026, 15, 4760                                                                                                         26 of 26
+
+
+
+6.    Carlini, N.; Chien, S.; Nasr, M.; Song, S.; Terzis, A.; Tramèr, F. Membership Inference Attacks From First Principles. In Proceedings
+      of the 2022 IEEE Symposium on Security and Privacy (SP), San Francisco, CA, USA, 22–26 May 2022; IEEE: Piscataway, NJ, USA, 2022;
+      pp. 1897–1914. https://doi.org/10.1109/SP46214.2022.9833649.
+7.    Yeom, S.; Giacomelli, I.; Fredrikson, M.; Jha, S. Privacy Risk in Machine Learning: Analyzing the Connection to Overfitting. In
+      Proceedings of the 2018 IEEE 31st Computer Security Foundations Symposium (CSF), Oxford, UK, 9–12 July 2018; IEEE: Piscataway, NJ,
+      USA, 2018; pp. 268–282. https://doi.org/10.1109/CSF.2018.00027.
+8.    Watson, L.; Guo, C.; Cormode, G.; Sablayrolles, A. On the Importance of Difficulty Calibration in Membership Inference Attacks.
+      In Proceedings of the International Conference on Learning Representations (ICLR); OpenReview.net: Amherst, MA, USA, 2022.
+9.    Shi, Y.; Kotevska, O.; Reshniak, V.; Sadovnik, A. Assessing Membership Inference Attacks under Distribution Shifts. In Proceedings
+      of the 2024 IEEE International Conference on Big Data (BigData), Washington, DC, USA, 15–18 December 2024; IEEE: Piscataway, NJ,
+      USA, 2024; pp. 4127–4131. https://doi.org/10.1109/BigData62323.2024.10825580.
+10.   Nasr, M.; Shokri, R.; Houmansadr, A. Comprehensive Privacy Analysis of Deep Learning: Passive and Active White-box Inference
+      Attacks against Centralized and Federated Learning. In Proceedings of the 2019 IEEE Symposium on Security and Privacy (SP), San
+      Francisco, CA, USA, 19–23 May 2019; IEEE: Piscataway, NJ, USA, 2019; pp. 739–753. https://doi.org/10.1109/SP.2019.00065.
+11.   Choquette-Choo, C.A.; Tramèr, F.; Carlini, N.; Papernot, N. Label-Only Membership Inference Attacks. Proc. Mach. Learn. Res.
+      2021, 139, 1964–1974.
+12.   Sablayrolles, A.; Douze, M.; Schmid, C.; Ollivier, Y.; Jégou, H. White-box vs. Black-box: Bayes Optimal Strategies for Membership
+      Inference. Proc. Mach. Learn. Res. 2019, 97, 5558–5567.
+13.   Zarifzadeh, S.; Liu, P.; Shokri, R. Low-Cost High-Power Membership Inference Attacks. Proc. Mach. Learn. Res. 2024, 235,
+      58244–58282.
+14.   Liu, H.; Jia, J.; Qu, W.; Gong, N.Z. EncoderMI: Membership Inference against Pre-trained Encoders in Contrastive Learning. In
+      Proceedings of the 2021 ACM SIGSAC Conference on Computer and Communications Security, New York, NY, USA, 15–19
+      November 2021; CCS ’21, pp. 2081–2095. https://doi.org/10.1145/3460120.3484749.
+15.   Finn, C.; Abbeel, P.; Levine, S. Model-Agnostic Meta-Learning for Fast Adaptation of Deep Networks. Proc. Mach. Learn. Res.
+      2017, 70 , 1126–1135.
+16.   Vinyals, O.; Blundell, C.; Lillicrap, T.; Kavukcuoglu, K.; Wierstra, D. Matching Networks for One Shot Learning. Adv. Neural Inf.
+      Process. Syst. 2016, 29, 3630–3638.
+17.   Snell, J.; Swersky, K.; Zemel, R. Prototypical Networks for Few-shot Learning. Adv. Neural Inf. Process. Syst. 2017, 30, 4077–4087.
+18.   Sung, F.; Yang, Y.; Zhang, L.; Xiang, T.; Torr, P.H.S.; Hospedales, T.M. Learning to Compare: Relation Network for Few-Shot
+      Learning. In Proceedings of the 2018 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), Salt Lake City, UT,
+      USA, 18–23 June 2018; IEEE: Piscataway, NJ, USA, 2018; pp. 1199–1208. https://doi.org/10.1109/CVPR.2018.00131.
+19.   Krizhevsky, A. Learning Multiple Layers of Features from Tiny Images; Technical report; University of Toronto: Toronto, ON, Canada,
+      2009.
+20.   He, K.; Zhang, X.; Ren, S.; Sun, J. Deep Residual Learning for Image Recognition. In Proceedings of the 2016 IEEE Conference
+      on Computer Vision and Pattern Recognition (CVPR), Las Vegas, NV, USA, 27–30 June 2016; IEEE: Piscataway, NJ, USA, 2016; pp.
+      770–778. https://doi.org/10.1109/CVPR.2016.90.
+21.   Dosovitskiy, A.; Beyer, L.; Kolesnikov, A.; Weissenborn, D.; Zhai, X.; Unterthiner, T.; Dehghani, M.; Minderer, M.; Heigold, G.;
+      Gelly, S.; et al. An Image Is Worth 16x16 Words: Transformers for Image Recognition at Scale. In Proceedings of the International
+      Conference on Learning Representations (ICLR); OpenReview.net: Amherst, MA, USA, 2021.
+22.   Sandler, M.; Howard, A.; Zhu, M.; Zhmoginov, A.; Chen, L.C. MobileNetV2: Inverted Residuals and Linear Bottlenecks. In
+      Proceedings of the 2018 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), Salt Lake City, UT, USA,
+      18–23 June 2018; IEEE: Piscataway, NJ, USA, 2018; pp. 4510–4520. https://doi.org/10.1109/CVPR.2018.00474.
+23.   Jia, J.; Salem, A.; Backes, M.; Zhang, Y.; Gong, N.Z. MemGuard: Defending against Black-Box Membership Inference Attacks via
+      Adversarial Examples. In Proceedings of the 2019 ACM SIGSAC Conference on Computer and Communications Security, London, UK,
+      11–15 November 2019; Association for Computing Machinery: New York, NY, USA, 2019; pp. 259–274. https://doi.org/10.1145/
+      3319535.3363201.
+24.   Abadi, M.; Chu, A.; Goodfellow, I.; McMahan, H.B.; Mironov, I.; Talwar, K.; Zhang, L. Deep Learning with Differential Privacy.
+      In Proceedings of the 2016 ACM SIGSAC Conference on Computer and Communications Security, Vienna, Austria, 24–28 October 2016;
+      Association for Computing Machinery: New York, NY, USA, 2016; pp. 308–318. https://doi.org/10.1145/2976749.2978318.
+
+Disclaimer/Publisher’s Note: The statements, opinions and data contained in all publications are solely those of the individual
+author(s) and contributor(s) and not of MDPI and/or the editor(s). MDPI and/or the editor(s) disclaim responsibility for any injury to
+people or property resulting from any ideas, methods, instructions or products referred to in the content.
+
+
+
+
+                                                                                                https://doi.org/10.3390/electronics15204760
+

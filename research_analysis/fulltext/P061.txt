@@ -1,0 +1,727 @@
+                                            Towards Privacy Aware Deep Learning for Embedded Systems
+                                                          Vasisht Duddu∗                                             Antoine Boutet                               Virat Shejwalkar
+                                              Univ Lyon, INSA Lyon, Inria, CITI                          Univ Lyon, INSA Lyon, Inria, CITI             University of Massachusetts Amherst
+                                                vasisht.duddu@uwaterloo.ca                                 antoine.boutet@insa-lyon.fr                     vshejwalkar@cs.umass.edu
+
+                                        ABSTRACT                                                                                 memory, energy, and computation for embedded devices, and also
+                                        Memorization of training data by deep neural networks enables                            maintain high prediction accuracy. Additionally, privacy laws, such
+                                        an adversary to mount successful membership inference attacks.                           as HIPAA and GDPR, require on-device processing to maintain the
+                                        Here, an adversary with blackbox query access to the model can                           privacy of an individual’s sensitive data (e.g., medical records, loca-
+                                        infer whether an individual’s data record was part of the model’s                        tion traces, purchase preferences) against privacy attacks such as
+                                        sensitive training data using only the output predictions. This vio-                     membership inference attacks [27, 30, 32, 39]. Hence, NNs deployed
+arXiv:2010.00912v3 [cs.CR] 9 Jan 2022
+
+
+
+
+                                        lates the data confidentiality, by inferring samples from proprietary                    for low powered embedded systems are required to incorporate
+                                        training data, and privacy of the individual whose sensitive record                      privacy, accuracy and efficiency.
+                                        was used to train the model. This privacy threat is profound in com-                     Membership Inference Attack. NNs, deployed for wearable de-
+                                        mercial embedded systems with on-device processing. Addressing                           vices and embedded systems (e.g., for remote patient monitoring),
+                                        this problem requires neural networks to be inherently private by                        are trained using private and potentially sensitive data collected
+                                        design while conforming to the memory, power and computation                             from multiple individuals. Such systems, executing the fully trained
+                                        constraints of embedded systems. This is lacking in literature.                          model, are then used by customers, for instance, to monitor health
+                                           We present the first work towards membership privacy by design                        indicators from physiological signals. An adversary, given access
+                                        in neural networks while reconciling privacy-accuracy-efficiency                         to the model via an API, leverages membership inference attack
+                                        trade-offs for embedded systems. We conduct an extensive privacy-                        to identify whether a particular target data record was used in the
+                                        centred neural network design space exploration to understand                            proprietary and sensitive training data of the model. This reveals
+                                        the membership privacy risks of well adopted state-of-the-art tech-                      the health status of the individual corresponding to the target data
+                                        niques: model compression via pruning, quantization, and off-the-                        record. This is a privacy risk in cases where the knowledge of a data
+                                        shelf efficient architectures. We study the impact of model capacity                     record’s membership in the model’s training dataset is sensitive
+                                        on memorization of training data and show that compressed models                         which has been extensively studied in prior literature [27, 30, 32, 39].
+                                        (after retraining) leak more membership information compared to                          For instance, an adversary can exploit a model trained on data
+                                        baseline uncompressed models while off-the-shelf architectures do                        records containing diagnostic information of cancer patients to
+                                        not satisfy all efficiency requirements. Based on these observations,                    identify whether an individual has cancer based on if the data
+                                        we identify quantization as a potential design choice to address the                     record was used to train the model. This violates (a) the individual’s
+                                        three dimensional trade-off.                                                             privacy and (b) confidentiality of the sensitive data. In such cases, it
+                                           We propose Gecko training methodology where we explicitly                             is crucial to design NNs resistant to membership inference attacks,
+                                        add resistance to membership inference attacks as a design objec-                        where the adversary infers unobservable, sensitive information
+                                        tive along with memory, computation, and power constraints of the                        (e.g., individual’s health status) from the observable information
+                                        embedded devices. We show that models trained using Gecko are                            (e.g., model predictions).
+                                        comparable to prior defences against blackbox membership attacks                         Motivation: Privacy by Design. Embedded systems demand on-
+                                        in terms of accuracy and privacy while additionally providing effi-                      device processing of data using NNs while conforming to the mem-
+                                        ciency. This enables Gecko models to be deployed on embedded                             ory, power and computation constraints, leading to an efficiency
+                                        systems while providing membership privacy.                                              and accuracy trade-off [24]. To bring NNs to edge devices, sev-
+                                                                                                                                 eral optimizations such as model compression through pruning,
+                                        KEYWORDS                                                                                 quantization, and efficient off-the-shelf architectures are adopted.
+                                        Membership Privacy, Inference Attacks, Efficient Deep Learning,                          Currently, the designs of NNs for embedded systems do not con-
+                                        Embedded Computing.                                                                      sider privacy and such optimization schemes are not resistant to
+                                                                                                                                 membership inference attacks, leaking private information of indi-
+                                        1    INTRODUCTION                                                                        viduals’ training data. Further, it has been shown that membership
+                                                                                                                                 inference attacks are due to memorization of training data by large
+                                        The tremendous performance of machine learning (ML), especially                          capacity NN models and current privacy defences result in privacy-
+                                        deep neural networks (NNs), has resulted in their deployment to                          accuracy trade-off [1, 22]. However, the impact of model capacity
+                                        low-powered wearable devices and embedded systems for various                            on membership privacy is unexplored and understanding this is cru-
+                                        applications such as video processing and analytics [4]. Specifically,                   cial to design NNs while accounting for privacy-efficiency-accuracy
+                                        Internet of Things (IoT) devices prefer on-device processing to re-                      trade-off. This problem of designing NNs for embedded systems
+                                        duce communication latency and overhead, while also preserving                           which are inherently private by design along with good efficiency
+                                        the confidentiality of data from an untrusted data curator [34]. Such                    and accuracy, motivates our work. We address this by answering
+                                        NN architecture designs should conform to efficiency constraints on                      two research questions in sequence:
+                                        ∗ Work partly done at author’s current affiliation with University of Waterloo, Canada
+RQ1 How does varying model capacity, which influences the mem-                2.1     Requirements for Embedded Devices
+    orization of training data, impact membership privacy risks?              The list below presents the most important requirements accounted
+RQ2 How can we design NNs with membership privacy along with                  by designers of NNs based embedded systems [35], and unfortu-
+    accuracy and efficiency constraints for embedded systems?                 nately, privacy is not a part of it:
+Overview of Proposed Approach. First, we address RQ1 by study-                • Energy Efficiency. Energy consumption is a vital constraint to
+ing the membership privacy risks of three state-of-the-art hard-                maximize the battery lifetime of low powered embedded devices
+ware software co-design techniques, i.e., namely, model compres-                which operate for long duration. In NN execution, multiply and
+sion, quantization and efficient off-the-shelf architectures. We show           accumulate (MAC) operations computes the product between
+that model compression (i.e., pruning the network followed by                   model parameter matrix and layerwise output vector (called acti-
+retraining) leaks more information compared to baseline uncom-                  vations) and stores the intermediate results. Specifically, MAC
+pressed models indicating a higher membership privacy risk to the               operations access memory to read weights, inputs, and intermedi-
+individual’s data. Off-the-shelf architectures (i.e., MobileNet and             ate outputs from previous layer, and write the computed output
+SqueezeNet) do not meet all the efficiency requirements but limits              to the memory. These read-write operations consume energy
+the membership privacy risk. Quantization satisfies privacy and                 which is higher than the actual MAC computations [15]. Hence,
+efficiency constraints at the cost of accuracy.                                 energy efficiency is achieved by reducing the memory accesses
+   This analysis forms the basis of identifying the best design choice          by (a) optimizing hardware to exploit sparsity in MACs [37]
+for neural network architecture for embedded devices to address                 and (b) reducing the precision to increase the throughput of
+RQ2. We identify quantization as our design choice. We propose                  data [16, 20, 24].
+Gecko — a two phase training methodology for designing NNs                    • Computation Efficiency. The total MAC operations quantifies
+optimized specifically for privacy, accuracy and efficiency. Phase I of         the requirement of computation efficiency [35]. The computa-
+Gecko quantizes the model parameters and intermediate layerwise                 tion speed of CPUs on embedded devices restricts the processing
+outputs by constraining their values to {-1,+1} to reduce the memory,           rate of MACs, which reduces with the number of parameters
+energy consumption, and computation overhead. This optimizes                    (of NNs) [16, 20, 24]. Additionally, replacing MACs with cheaper
+the model for efficiency and privacy but at the cost of accuracy.               binary arithmetic significantly lowers the computational over-
+Main Contributions. We claim the following main contributions:                  head [16, 20, 24].
+                                                                              • Memory Efficiency. The memory footprint of NN parameters
+• We present the first work on membership privacy by design
+                                                                                and additional runtime storage for intermediate outputs, should
+  in NNs and conduct a privacy-centred design space exploration
+                                                                                be within the memory constraints of the embedded devices. There
+  of NNs to understand the trade-offs between privacy, efficiency
+                                                                                are two ways to achieve this requirement: (a) reducing the preci-
+  and accuracy for embedded devices. We find that quantization
+                                                                                sion of the parameters and intermediate outputs [16, 20, 24] and
+  provides significant resistance to membership inference attacks
+                                                                                (b) pruning the parameters by increasing sparsity [10–12, 38].
+  while satisfying efficiency requirements compared to model com-
+  pression and off-the-shelf efficient architectures. (Section 4 and 5)
+• We propose Gecko training for NNs by choosing quantization                  2.2     Neural Network Designs for Efficiency
+  as the key design choice combined with knowledge distil-                    To address the computational, memory and energy requirements
+  lation to improve the privacy, accuracy and efficiency trade-off1 .         of embedded devices, model designers use three state-of-the-art
+  (Section 6 and 7)                                                           approaches for designing efficient NN models for embedded sys-
+• We show Gecko models are comparable in accuracy and pri-                    tems: (a) model compression via pruning, (b) quantization of model
+  vacy risks to prior state-of-the-art defences against black-                parameters and activations and (c) designing standard architectures
+  box membership inference attacks, adversarial regulariza-                   (off-the-shelf efficient architectures).
+  tion and differential privacy, while additionally providing effi-           Model Compression (Pruning + Retraining).2 NNs are overpa-
+  ciency for deployment to embedded systems. (Section 8)                      rameterized, i.e., have a large number of redundant weights. Prun-
+                                                                              ing the network removes these redundant weights (setting them as
+2    BACKGROUND                                                               “0”) without degradation of model accuracy. The pruning operation
+                                                                              results in a model with sparse parameters for which the hardware
+ML algorithms learn a function 𝑓 : 𝑋 → 𝑌 mapping from the                     designers skip the multiplication and memory storage to improve ef-
+input space 𝑋 to the space of corresponding class labels 𝑌 . This             ficiency. Sparse weights can be stored in a compressed format in the
+is modeled as an optimization where the objective is to find the              hardware using the compressed sparse row or column format which
+parameters 𝜃 by minimizing the model’s loss, 𝑚𝑖𝑛𝜃 𝐿(𝑓 (𝑥), 𝑦; 𝜃 ).            reduces the overall memory bandwidth [9, 10, 12]. Furthermore,
+We discuss the constraints of executing NNs on embedded devices               aggressive pruning to compress the model significantly, requires
+(Section 2.1) and the current state-of-the-art NN designs tailored            the model to be re-trained to restore the original accuracy. For a
+for embedded devices (Section 2.2). Then, we describe the privacy             sensitivity threshold 𝜏 and NN model     𝑓𝜃 , the parameters 𝜃 close to
+threat of membership inference attacks considered in this work                                                    (
+                                                                                                                    0, if −𝜏 ≤ 𝜃 ≤ 𝜏
+(Section 2.3).                                                                “0” are replaced by “0”: 𝑓 ′ (𝜃 ) =
+                                                                                                                   𝜃, otherwise
+
+1 Code: https://github.com/vasishtduddu/EmbeddedMIA                           2 We use the terms pruning and compression interchangeably
+
+                                                                          2
+Off-the-Shelf Efficient Architectures. NNs can be redesigned                  𝑓 (𝑥; 𝜃 ) to infer whether a given data record was used in the model’s
+by changing the hyperparameters (i.e., filter size in convolution,            training data or not.
+number of layers and their types) to reduce the number of pa-                 Attack Details. Given a user’s data record 𝑥 ∼ 𝑃 (𝑋, 𝑌 ), where
+rameters and hence, the memory footprint. One approach is to                  𝑃 (𝑋, 𝑌 ) is the data distribution from which the training data 𝐷𝑡𝑟𝑎𝑖𝑛
+replace larger convolution filters with multiple smaller filters with         was sampled, the adversary estimates 𝑃 (𝑥 ∈ 𝐷𝑡𝑟𝑎𝑖𝑛 ) using the
+less number of parameters but covering the same receptive fields.             model’s prediction 𝑓 (𝑥; 𝜃 ). Empirically, the adversary identifies a
+For instance, one 5x5 filter can be replaced by two 3x3 filters. Al-          threshold to estimate whether 𝑥 ∈ 𝐷𝑡𝑟𝑎𝑖𝑛 which can also be learnt
+ternatively, 1x1 convolutional layers reduce the number of chan-              using a binary classifier. In this work, we use the confidence score
+nels in output feature map, lowering the computation and number               attack where the adversary obtains 𝑓 (𝑥; 𝜃 ) and finds the maximum
+of parameters. For instance, for an input activation of dimension             posterior value and infers 𝑥 ∈ 𝐷𝑡𝑟𝑎𝑖𝑛 if the value is greater than a
+1x1x64, 32 1x1 convolutional filter downsamples the activation                threshold [27, 39]. The attack is based on the observation that the
+maps to get an output of 32 channels. Such optimizations enable               maximal posterior of a member data record is higher (more confi-
+to design compact network architecture with layers having lower               dent) than a non-member data record of the training dataset. This
+parameters compared to the original model, extensively adopted in             particular attack has been used in several prior work for empirically
+MobileNet [28] and SqueezeNet [18].                                           estimating membership privacy risks [7, 27, 32, 33, 39].
+Quantization. Quantization reduces the precision of the model’s               Threat Model. We consider a blackbox setting where the adver-
+parameters and the intermediate activations during execution. Quan-           sary is assumed to have no knowledge about the target model.
+tization maps parameters and activations to a fixed set of discrete           Formally, given a target model 𝑓 (), the adversary only sees the
+levels [17]. The number of quantized levels determines the precision          final model prediction 𝑓 (𝑥; 𝜃 ). The adversary does not know the
+of the operands (𝑙𝑜𝑔2 (#𝑙𝑒𝑣𝑒𝑙𝑠)). This reduction in the precision of          architecture of 𝑓 () nor the model parameters 𝜃 . We do not consider
+the parameters lowers the storage cost of the model in memory. In             whitebox setting where the adversary has the access to both the
+addition, reducing the precision of activations lowers the compu-             model output predictions 𝑓 (𝑥; 𝜃 ) as well as the architecture of 𝑓 ()
+tation overhead by replacing MACs with binary arithmetic. This                and the model parameters 𝜃 . Indeed, this whitebox setting does
+further reduces the energy consumption by lowering the memory                 not necessarily result in any benefit to the adversary in terms of
+accesses and increasing throughput. Aggressively quantizing the               attack accuracy (shown theoretically [26] and empirically [29, 32]).
+parameters and activations to binary and ternary precision sig-               Consequently, blackbox setting is a more practical setting seen typi-
+nificantly improves the overall efficiency, however, at the cost of           cally in ML as a Service (MLaaS)and commercial embedded devices
+accuracy [24]. For instance, Binarized NNs quantize the operands to           such as wearable and IoT devices, where the adversary submits
+{-1,+1} values [16] while ternary NNs have values {-𝑤, 0, 𝑤} where            an input query to the trained model via an API and obtains the
+𝑤 can be fixed or learnt during training [20]. These are examples             corresponding output.
+of uniform quantization.
+    Alternatively, weight sharing maps several parameters to a single         3     EXPERIMENT SETUP
+value reducing the number of unique parameters [10]. This mapping
+                                                                              We describe our experimental setup: the datasets and architectures
+is done using K-Means clustering or a hashing function where a
+                                                                              used in our analysis (Section 3.1), and the considered metrics (Sec-
+codebook maps different parameters to the corresponding shared
+                                                                              tion 3.2).
+values.
+
+                                                                              3.1    Datasets and Architectures
+                                                                              For evaluating and comparing different efficiency algorithms, we
+2.3    Privacy Threat: Membership Inference                                   mainly use four standard benchmarking datasets: FashionMNIST,
+NNs for embedded systems do not account for privacy threats,                  CIFAR10, PURCHASE, and LOCATION. We train the model for
+however these threats still exist if personal and potentially sensitive       75 epochs for FashionMNIST and 100-150 epochs for CIFAR10,
+data feed the system. For instance, if the adversary learns something         PURCHASE, and LOCATION.
+specific about a user’s data record used in the training dataset, we          FashionMNIST consists of 60,000 training examples and a test set
+refer to such information as membership privacy leakage. This                 of 10,000 examples. Each data record is a 28×28 grayscale image
+privacy leakage about a user’s record can be, for instance, the               which is mapped to one of 10 classes consisting of fashion products
+membership details of the record in the training set of the model,            such as coat, sneaker, shirt, shoes. For this dataset, we use a modi-
+referred to as membership inference attack.                                   fied LeNet architecture with two convolution layers followed by
+   In this work, we specifically use membership inference attacks             maxpool and dense layers: [Conv 32 (3,3), Conv 64 (3,3), Maxpool
+to quantify information leakage in ML models following several                (2,2), Dense 128, Dense 10] (Architecture 1). Additionally, we use a
+prior work [27, 30, 32, 39]. ML models are more confident while               fully connected model [512, 512, 512] (Architecture 2).
+predicting the class of already seen train data records compared to           CIFAR10 is a major image classification benchmarking dataset
+unseen test data records. Membership inference attacks exploit this           where the data records are composed of 32×32 RGB images where
+difference in the model’s confidence to classify a new data record as         each record is mapped to one of 10 classes of common objects such
+being a “Member” or “Non-Member” of the model’s training data.                as airplane, bird, cat, dog. For this dataset, we use standard state-
+This is a binary decision problem where the adversary classifies the          of-the-art architectures: Network in Network (NiN), AlexNet and
+membership of a given input 𝑥 using the model’s output prediction             VGGNet.
+                                                                          3
+PURCHASE is a dataset capturing the purchase preferences of                       This requires additional hardware logic to exploit the sparsity
+online customers taken from the authors of [30]. The data records                 which may not be readily available.
+have 600 binary features and each record is classified into one of              • Off-the-shelf Architectures: The models are designed to specif-
+100 classes identifying each user’s purchase. For this dataset, we                 ically reduce the memory footprint. For instance, the memory
+use a fully connected architecture with the nodes in each layers as                footprint of Squeezenet and MobileNet is 5MB and 14MB com-
+[1024, 512, 256, 128, 100].                                                        pared to 250MB of Alexnet and more than 500MB of VGG archi-
+LOCATION is a dataset capturing user’s location check-ins taken                    tectures [18, 28].
+from the authors of [30] where each record has 446 binary fea-                  • Quantization: Lowering the model precision from 64 or 32 bit
+tures which is mapped to one of 30 classes each representing a                     floating point to binary precision results in a direct reduction of
+location. For this dataset we use a fully connected architecture with              64x or 32x in the overall memory footprint of the model.
+hyperparameters as [512, 256, 128, 30].                                         Computation Efficiency. A high computational efficiency, i.e.,
+                                                                                lower number of floating point MAC operations between parame-
+3.2    Metrics                                                                  ters and intermediate outputs from each layer, typically results in
+We consider two types of metrics in our evaluation capturing the                faster inference.
+efficiency and the privacy.                                                     • Model Compression: Here, achieving efficiency requires addi-
+Efficiency. We evaluate efficiency in terms of memory, compu-                      tional hardware optimization. Particularly, instead of actually
+tation and energy. Memory efficiency is compared based on the                      computing the multiplications with “0” pruned values, the hard-
+reduction in the memory footprint of the model computed from                      ware optimization enables the user to skip the computation and
+the parameters stored in the memory. Computation efficiency is                     replace the output by a “0” directly.
+compared based on the reduction in the MAC operations which                     • Off-the-shelf Architectures: These models replace the com-
+influences the execution time. Finally, the energy consumption is                  plex matrix-vector multiplications to smaller dimensions. This
+compared based on memory accesses from reading inputs and writ-                    reduces the overall number of parameters but it has been shown
+ing results to the memory. Since, significant literature has compared              empirically3 that this does not necessarily reduce the number of
+the efficiency empirically, we provide a qualitative comparison for                multiply accumulate operations [2].
+the baseline algorithms from prior work [35]. We instead focus on               • Quantization: For models with binarized parameters and acti-
+privacy-centred analysis as our main contribution building on top                 vations, the MACs can be replaced by binary XNOR operations,
+of the efficiency analysis from prior work.                                        maxpool can be replaced by OR operation, while the activations
+Privacy. We use the membership inference attack accuracy to es-                    can be replaced by checking the sign bit. This reduces the floating
+timate the membership privacy risks. An accuracy above random                      point operations per second drastically [25].
+guess 50% indicates a training data membership leakage. This in-                Energy Efficiency. Energy efficiency does not vary much with
+dicates that the adversary is able to identify the membership status            reduction of number of parameters and data type, but the number
+of a data record with an accuracy higher than random guess. The                 of memory accesses plays a vital role [15]. The benchmarking of
+success of inference attack accuracy is strongly correlated with                energy consumption for different optimization and architectures is
+the model’s extent of overfitting empirically measured as the dif-              well explored and out of scope of this work. We refer the readers
+ference between the train and test accuracy (i.e., generalization               to [35] for more details. We qualitatively summarize the impact on
+error). Higher generalization error (i.e., overfitting) results in higher       energy consumption for the three specific algorithms considered.
+distinguishability between the test and train resulting in higher               • Model Compression: energy efficiency can be marginally im-
+membership inference accuracy [30]. Additionally, the accuracy of                  proved by additionally providing hardware optimization [10, 38].
+the model is computed on an unseen test data.                                   • Off-the-shelf Architectures: while computation efficiency im-
+                                                                                   proves, the energy efficiency is close to large scale state-of-the-art
+4     EFFICIENCY ANALYSIS                                                          models like AlexNet [18, 35].
+In view of the memory, computation and energy efficiency require-               • Quantization: the energy efficiency is high as the memory ac-
+ments, we qualitatively compare the three baseline algorithms (i.e.,               cess can be drastically reduced by increasing the throughput of
+model compression, off-the-shelf architecture, and quantization).                  data fetched from the memory. Specifically, lowering the pre-
+Memory Efficiency. We specifically focus on the impact of the                      cision from 32 bit floating point to binary results in lowering
+three optimization techniques on the model’s static memory re-                     the memory accesses and 32x improvement in energy consump-
+quired to store the model parameters. This static memory require-                  tion [16, 24]. While some improvements are seen natively for
+ment is the major bottleneck compared to the runtime memory                        quantized models (from replacing MACs with XNOR), higher ben-
+requirement (storing the intermediate activation outputs with lower                efits can be achieved via additional hardware optimization [37].
+dimension than model parameters).                                                Summary: A qualitative comparison of efficiency based on em-
+• Model Compression: Here, the model parameters which are                        pirical results from prior work between different optimization
+  pruned are simply replaced by a value of “0”. Hence, storing even              techniques indicates that the quantized architectures show sig-
+  the “0” parameter takes up memory and does not necessarily                     nificant benefits over the other alternatives.
+  decrease the overall memory footprint unless the hardware is
+  optimized to skip the storage of all the zero values in the memory.           3 https://github.com/albanie/convnet-burden
+
+                                                                            4
+                                  8                                                                                                            35                                                                                                            40
+                                                                                             54.0                                                                                                           80
+
+
+
+
+                                                                                                                                                                                                             Membership Accuracy %
+
+
+
+
+                                                                                                                                                                                                                                                                                                                            Membership Accuracy %
+                                                                                               Membership Accuracy %
+                                                                                                                                               30                                                                                                                                                                          80
+                                  7                                                                                                                                                                                                                          35
+
+
+
+
+                                                                                                                        Generalization Error
+
+
+
+
+                                                                                                                                                                                                                                      Generalization Error
+           Generalization Error
+
+                                                                                             53.5                                              25                                                           75
+                                  6                                                                                                                                                                                                                                                                                        75
+                                                                                                                                                                                                            70                                               30
+                                                                                             53.0                                              20
+                                  5                                                                                                                                                                                                                                                                                        70
+                                                                                             52.5                                              15                                                           65                                               25
+                                  4
+                                                                                             52.0                                              10                                                           60                                                                                                             65
+                                                                                                                                                                                                                                                             20
+                                  3                                                                                                                                                                         55
+                                                                                             51.5                                              5                                                                                                                                                                           60
+                                                                                                                                                                                                                                                             15
+                                       1x 1.33x 1.82x 2.56x 3.67x 5.31x 7.74x 11.28x16.28x                                                          1x   1.23x 1.57x 2.09x 2.91x 4.21x 6.22x 9.16x 12.93x                                                         1x   1.33x 1.82x 2.56x 3.67x 5.31x 7.74x 11.28x 16.28x
+                                                  Compression Rate                                                                                              Compression Rate                                                                                              Compression Rate
+                                                  (a) FashionMNIST                                                                                               (b) LOCATION                                                                                                  (c) PURCHASE
+
+
+Figure 1: Impact of Pruning on Membership Privacy Risk: Membership privacy risk decreases due to decrease in generalization
+error for higher compression rates but at the cost of test accuracy.
+                                  58
+          Membership Accuracy %
+
+
+
+
+                                                                                                                       Membership Accuracy %
+
+
+
+
+                                                                                                                                                                                                                                     Membership Accuracy %
+                                                                                                                                               86
+                                  57                                                                                                                                                                                                                         84
+                                                                                                                                               85
+                                  56                                                                                                                                                                                                                         83
+                                                                                                                                               84
+                                  55
+                                                                                                                                               83                                                                                                            82
+                                  54
+                                                                                                                                               82
+                                  53                                                                                                                                                                                                                         81
+                                                Retrained                                                                                      81            Retrained                                                                                                     Retrained
+                                  52            Baseline                                                                                                     Baseline                                                                                                      Baseline
+                                                                                                                                               80                                                                                                            80
+                                          0 0.25 0.5 0.75 1 1.25 1.5 1.75 2                                                                          0 0.25 0.5 0.75 1 1.25 1.5 1.75 2                                                                             0 0.25 0.5 0.75 1 1.25 1.5 1.75 2
+                                                   Sensitivity Threshold                                                                                       Sensitivity Threshold                                                                                         Sensitivity Threshold
+                                                  (a) FashionMNIST                                                                                               (b) LOCATION                                                                                                  (c) PURCHASE
+
+
+Figure 2: Impact of Retraining on Membership Privacy Risk: Retraining the pruned model shows a higher privacy risk than
+unpruned (baseline) model due to higher memorization of information per parameter.
+
+5     PRIVACY ANALYSIS                                                                                                                                                              we observe that the membership inference attack accuracy is much
+In this section, we address research question RQ1 by evaluating                                                                                                                     higher than the original unpruned baseline model (Figure 2). This
+the privacy leakage from membership inference attacks for model                                                                                                                     indicates that the overall model compression algorithm (pruning +
+compression (Section 5.1), off-the-shelf architectures (Section 5.2),                                                                                                               retraining) in turn increases the overall membership privacy leak-
+and quantization (Section 5.3).                                                                                                                                                     age. This can be attributed to the lower number of parameters which
+                                                                                                                                                                                    are forced to learn the same amount of information stored previ-
+5.1    Model Compression                                                                                                                                                            ously in the unpruned model with larger number of parameters. In
+                                                                                                                                                                                    other words, the same amount of information is now captured by
+We evaluate the privacy leakage on compressing a model by prun-
+                                                                                                                                                                                    less number of parameters resulting in higher information stored
+ing the connections (i.e., parameters corresponding to synapses
+                                                                                                                                                                                    per parameter [5]. However, on aggressive pruning and retraining,
+between the nodes of two adjacent layers). Here, pruning is achieved
+                                                                                                                                                                                    the train and test accuracy also decreases resulting in a decrease
+by replacing some of the parameters with “0” value. As described
+                                                                                                                                                                                    in the information per parameter. This is empirically indicated by
+in the original paper [11, 12], pruning is followed by retraining the
+                                                                                                                                                                                    a decrease in membership inference attack accuracy after 1.5-1.75
+model to restore the model’s original accuracy with the reduced
+                                                                                                                                                                                    sensitivity threshold of pruning (see Figure 2).
+connections. We evaluate and validate the impact on membership
+privacy on compressing the model trained on three datasets: Fash-
+ionMNIST, LOCATION and PURCHASE.                                                                                                                                                       Summary: Reducing model capacity by aggressively pruning
+Impact of Pruning Parameters. As the compression rate increases,                                                                                                                       parameters lowers the membership privacy risk but at the cost of
+the generalization error decreases (owing to a decrease in both train                                                                                                                  test accuracy. Retraining the model to restore accuracy results in
+and test accuracy) which results in a decrease in membership attack                                                                                                                    a higher membership privacy leakage compared to the baseline
+accuracy (Figure 1). This is expected as the model parameters are                                                                                                                      uncompressed model, making it a poor candidate for privacy
+responsible for memorizing the training data information [3, 23, 31]                                                                                                                   sensitive applications.
+and pruning the parameters lowers the memorization capacity of
+the model as well as the adversary’s attack success. Hence, lowering
+the model capacity via compression indeed lowers the privacy risk
+to membership inference attacks at the cost of test accuracy.                                                                                                                       5.2           Off-the-Shelf Efficient Architectures
+Impact of Retraining Pruned Model. Interestingly, on retrain-                                                                                                                       We now evaluate two popular state-of-the-art architectures, SqueezeNet
+ing the pruned model for the initial sensitivity threshold values,                                                                                                                  and MobileNet, designed for low power systems trained on CIFAR10
+                                                                                                                                                                             5
+dataset. This evaluation is done only on CIFAR10 dataset (i.e., gath-         Summary: Lowering the model capacity using aggressive quan-
+ering a collection of images) as these state-of-the-art architectures         tization (binarization of parameters and activation) along with
+are specialized for bigger datasets and not adapted for the smaller           XNOR computation provides strong resistance against inference
+datasets. As seen in Table 1, the SqueezeNet and MobileNet models             attacks at the cost of accuracy.
+show lower membership inference attack accuracy of 53.07% and
+55.57% compared to larger models which have higher membership
+                                                                             5.4    Summary of Comparison
+privacy risks.
+                                                                             We summarize the properties satisfied by each of the approaches
+                                                                             in terms of privacy, computation, memory and energy efficiency
+Table 1: Model capacity influences membership privacy                        (Table 3) based on the observations in Section 4 and 5. Note that the
+risks.                                                                       privacy analysis and corresponding conclusions of each of the three
+                                 CIFAR10
+                                                                             embedded deep learning techniques is independent of the dataset
+                                                                             allowing us to understand their trade-offs and compare them based
+      Architecture   Memory         Train        Test     Inference
+                                                                             on the trends observed. Here, we mark the attributes which are
+                     Footprint    Accuracy     Accuracy   Accuracy
+                                                                             satisfied with , require additional hardware optimization as G     #
+    SqueezeNet        5 MB         88.21%       81.92%     53.07%
+                                                                             and do not satisfy the property with #.
+    MobileNetV2       14 MB        97.50%       87.24%     55.57%
+        AlexNet       240 MB       97.86%       80.34%     60.40%            Table 3: Only quantization satisfies all the efficiency and pri-
+        VGG11         507 MB       99.13%       86.43%     58.04%            vacy requirements but suffers from accuracy degradation.
+        VGG16         528 MB       99.58%       88.95%     58.70%
+        VGG19         549 MB       99.09%       88.18%     57.85%             Requirements              Compression    Off-the-shelf   Quantization
+                                                                              Computation Efficiency    #
+                                                                                                        G              #
+                                                                              Memory Efficiency         #
+                                                                                                        G
+ Summary: Lowering the model capacity by reducing the mem-                    Energy Efficiency         #
+                                                                                                        G              #
+ ory footprint indeed lowers privacy risk as privacy risks for off-           Privacy                   #
+ the-shelf architectures compared to large capacity models.                   Accuracy                                                 #
+                                                                                                                                       G
+
+
+                                                                                In order to design NNs for embedded devices, quantization (bi-
+5.3     Quantization                                                         narization with XNOR computation) is an attractive design choice
+We now evaluate the technique of reducing the precision of both              which not only satisfies the computation, memory and energy
+model’s parameters and intermediate activations. We consider the             efficiency but also provides high resistance against membership
+extreme and the most optimized case of binarizing the parameters             inference attacks. On the other hand, model compression leaks
+and activations. As a motivating example, we evaluate on Fashion-            more training data membership details making it more vulnerable
+MNIST dataset for two model architectures with convolutional and             to membership inference attacks. Additionally, it requires hardware
+fully connected layers as seen in Table 2.                                   support and optimization to achieve better efficiency. Off-the-shelf
+                                                                             architectures, while provide decent privacy, do not satisfy all aspects
+                                                                             of efficiency. Hence, we choose quantization as a NN design choice
+Table 2: Reducing the model precision decreases the infer-                   for Gecko to provide a good three dimensional trade-off between
+ence attack but at the cost of test accuracy.                                privacy-accuracy-efficiency. We observe an accuracy degradation
+                                                                             on using quantization and propose an approach as part of Gecko to
+                              FashionMNIST                                   address it.
+      Architecture   Memory         Train        Test     Inference
+                     Accuracy     Footprint    Accuracy   Accuracy           6 GECKO: DESIGN OVERVIEW
+                              Architecture 1                                 Based on the comparative analysis described in the previous sec-
+   Full Precision    38.39 MB        100%       92.35%      57.46%           tion, we propose Gecko which answers the research question RQ2.
+    BinaryNet        1.62 MB        88.68%      86.90%      55.45%           Gecko is a training methodology to construct NNs dedicated to
+    XNOR-Net         1.62 MB        87.19%      85.68%      51.05%           embedded systems (e.g., IoT, wearable) with efficiency, accuracy,
+                              Architecture 2                                 and privacy as main requirements:
+   Full Precision    29.83 MB       99.34%      89.88%      54.86%           • Privacy. The model should preserve the membership privacy of
+    BinaryNet        0.93 MB        97.61%      89.60%      54.30%              an individual’s data record in the training set of the model.
+    XNOR-Net         0.93 MB        92.67%      86.68%      51.74%           • Efficiency. The model should consume low energy, memory, and
+                                                                                computation capacity for deployment to embedded devices.
+   In both architectures, the computation on binarized values re-            • Accuracy. The model should have high test accuracy.
+duces the membership privacy risk. However, on replacing the MAC                We address the above three requirements and reconcile the trade-
+operations with XNOR operations the membership privacy risk de-              offs in Gecko in two phases: In Phase I (Section 6.1), the quantized
+creases close to random guess, but at the cost of prediction accuracy.       NN is generated by binarizing the parameters and activations to
+The corresponding results for CIFAR10 are shown in Table 4.                  ensure efficiency and privacy and replacing MAC operations with
+                                                                         6
+XNOR computations. However, we obtain efficiency and privacy at               6.2    Phase II
+the cost of accuracy. In Phase II (Section 6.2), we account for the           While we optimize for both privacy and efficiency in Phase I (at the
+accuracy and improve it by optimizing the model obtained from                 cost of significantly reduced accuracy shown in Section 5.3), we re-
+Phase I. We use knowledge distillation by using a state-of-the-art            store the accuracy in Phase II such that it is close to the original full
+full precision model’s predictions as target labels for training the          precision accuracy by using knowledge distillation [14]. Here, we
+quantized model.                                                              consider a pre-trained teacher model 𝑓𝑡𝑒𝑎𝑐ℎ𝑒𝑟 with state-of-the-art
+                                                                              accuracy on the classification task and use it to guide the training of
+6.1    Phase I                                                                the quantized classifier from Phase-I. During training of the quan-
+Based on our privacy-centric design space exploration in Section 5,           tized model (student), we do not compute the loss between the true
+we first quantize the NN’s parameters and intermediate activations.           label 𝑦 and prediction vector 𝑓𝑠𝑡𝑢𝑑𝑒𝑛𝑡 (𝑥). We instead estimate the
+Specifically, we binarize the (parameter) values and intermediate             cross entropy loss between the predicted label 𝑓𝑠𝑡𝑢𝑑𝑒𝑛𝑡 (𝑥) and the
+activations (outputs) from each layer, i.e., map them to {+1,-1}. This        prediction vector for the full precision teacher model 𝑓𝑡𝑒𝑎𝑐ℎ𝑒𝑟 (𝑥).
+operation (as seen in Section 5.3) results in high resistance to mem-            This ensures that the student model learns to map the decision
+bership inference attacks as well as satisfies the different efficiency       boundary of the teacher model and mimics the prediction behaviour
+requirements (Section 4). The NN achieves computation efficiency              for different inputs. Therefore, the accuracy of the student model
+by replacing the expensive matrix-vector multiplications with sim-            increases compared to the original baseline of standalone training
+ple Boolean arithmetic operations, i.e., XNOR computations. Al-               without the teacher model. We use the same training data for the
+ternatively, instead of using multiplication and addition circuits            quantized model and the full precision model.
+in the hardware, we leverage XNOR logic on the inputs followed
+by a bitcount operation (counting the number of high bits “1” in
+a binary output sequence). The equation can be represented as                 7     EVALUATION OF GECKO
+follows: x · 𝜃 = 𝑁 − 2 × bitcount(xnor(x, 𝜃 ))
+   In terms of memory efficiency, binarization results in a direct            In this section, we present an extensive evaluation of Gecko on
+reduction of the model size as well as intermediate output memory             CIFAR10 dataset for Phase I (Section 7.1) and Phase II (Section 7.2).
+requirements by 32x to 64x. Lowering the precision also reduces the           We focus our evaluation of Gecko on CIFAR10 to enable compar-
+number of memory access by 32x to 64x resulting in a significant              ison with prior defences against membership inference attacks
+decrease in the energy consumption. This is due to the packing of             which are mainly evaluated on CIFAR10, e.g., differential privacy,
+32x or 64x more number of single bit values for a single iteration            which currently does not scale to larger datasets. Note that the
+of reading or writing in the memory compared to one value of 32               proposed approach of using quantization followed by knowledge
+bit or 64 bit floating point values.                                          distillation is independent of the dataset and can be extended to
+                                                                              larger datasets [14].
+
+
+Algorithm 1 Inference stage of binary Neural Network with XNOR
+operations where 𝑊𝑘𝑏 are the binarized weights (𝑊𝑘 ) and 𝑎𝑘 is the            7.1    Evaluating Phase I
+activation of the 𝑘 𝑡ℎ layer                                                  On quantization and replacing the MACs with cheap XNOR opera-
+  for 𝑘 = 1 to 𝐿 do                                                           tions, we observe that the membership inference attack accuracy
+     𝑊𝑘𝑏 ← Binarize (𝑊𝑘 )                                                     decreases significantly for all the three architecture close to random
+     𝑎𝑘 ← 𝑁 − 2 × bitcount ( xnor ( ab      b
+                                     k−1 , Wk ))                              guess (∼50%) (Table 4 for CIFAR10 and Table 2 for FashionMNIST).
+     if 𝑘 < 𝐿 then
+         𝑎𝑏𝑘 ← Binarize (𝑎𝑘 )                                                 Specifically for CIFAR10, the membership inference accuracy de-
+     end if                                                                   creases from 56.69% to 51.76% for NiN, 60.40% to 51.40% for AlexNet
+  end for                                                                     and 58.70% to 52.65% for VGGNet. However, since Phase I only op-
+                                                                              timizes the network for privacy and efficiency, the resultant model
+                                                                              shows poor accuracy. We observe a significant loss in test accuracy
+   The complete inference stage of the binarized NN with XNOR                 for all the three models: around 8% accuracy drop from 86.16%
+computation is given in Algorithm 1. The matrix multiplication is             to 78.74% for NiN; 14% accuracy drop from 80.34% to 66.8% for
+done between the previous layer activation 𝑎𝑘−1 and the current               AlexNet; 14% for VGG model from 88.95% to 74.64%. In order to
+layer’s weights with the bitcount of XNOR operation’s output.                 restore the accuracy, we use knowledge distillation as described in
+Binarize() uses a threshold to map the input values to {-1,+1}. In            Phase II of the Gecko training methodology.
+addition to the above design, we use optimizations for XNOR-Net                  The privacy provided by quantized NN is due to the decrease
+to avoid a significant loss in accuracy. It is well documented that it        in overfitting, empirically measured as the difference between the
+is difficult to converge a binarized model during training in case of         train and test accuracy. Furthermore, Gecko models have a lower
+incompatible hyperparameter settings and to this extent, we use               model capacity on quantizing the parameters which lowers the
+the first and last layer of the model as full precision [36]. These           memorization of training data by the parameters. Further, the quan-
+additional optimizations have been used previously for XNOR based             tization acts as a noise to strongly regularize the model [16]. At the
+networks and provide higher accuracy and model convergence at a               same time, this optimization provides high degree of efficiency to
+smaller memory and energy consumption overhead [24, 35].                      be executed on low powered embedded devices.
+                                                                          7
+Table 4: Reducing precision lowers membership privacy risk                     for NiN with an increase of 2% in membership inference attack.
+at the cost of accuracy.                                                       Similarly, there is an increase of 7% test accuracy for AlexNet with
+                                   CIFAR10                                     a very small membership privacy leakage increase of 0.45%; and
+            Architecture              Train         Test     Inference
+                                                                               increase of 7% test accuracy at the cost of 2% membership inference
+                                                                               attack accuracy for VGGNet.
+                                     Accuracy     Accuracy   Accuracy
+                                                                               Heterogeneous distillation combines different architectures, e.g.,
+                Full Precision        98.16%       86.16%     56.69%
+      NiN                                                                      DenseNet169 and ResNet50, with the quantized models from Phase
+               Binary Precision       81.93%       78.74%     51.76%
+                                                                               I. We see that the increase in test accuracy is only minimally higher
+                  Full Precision      97.86%       80.34%     60.40%
+   AlexNet                                                                     than the homogeneous models for NiN and AlexNet but shows a
+               Binary Precision       68.62%       66.8%      51.40%
+                                                                               higher increase in the membership inference attack accuracy. How-
+                  Full Precision      99.58%       88.95%     58.70%
+   VGG13                                                                       ever, in case of VGGNet, we observe an increase of 4% additional
+               Binary Precision       79.67%       74.64%     52.65%           test accuracy compared to homogeneous knowledge distillation
+                                                                               with a small decrease in the membership inference test accuracy.
+7.2     Evaluating Phase II                                                    In Phase II, increase in test accuracy is accompanied with a small
+The objective of Phase II of Gecko is to enhance the accuracy of               but acceptable increase in the inference attack accuracy indicating
+the quantized model with XNOR computations which depicts high                  a privacy-utility trade-off. Compared to the full precision coun-
+membership inference attack resistance and efficiency. In Phase                terparts, we observe that the distilled models show an accuracy
+II, we use the teacher-student model (described in Section 6) to               degradation of only 3% for NiN (86.66% to 83.77%), 4% for AlexNet
+train the quantized student model. The quantized model training                (80.34% to 76.23%) and 2% for VGGNet (88.95% to 86.52%).
+is supervised using the output predictions of the full precision                          Summary: Compared to heterogeneous distillation, homoge-
+teacher model. Here, Phase II is heterogeneous, i.e., we are flexi-                       neous distillation results in higher improvement in test accuracy
+ble to choose any full precision teacher model which can provide                          but small gain in privacy. In view of this privacy-accuracy trade-
+high accuracy on the considered CIFAR10 dataset (Table 5). For the                        off, the choice of using homogeneous or heterogeneous knowl-
+teacher models, we consider pre-trained state-of-the-art architec-                        edge distillation is specific to the architecture and the acceptable
+tures4 : DenseNet169 and ResNet50, along with the full precision                          privacy-accuracy requirements of the application.
+versions of NiN, Alexnet and VGGNet. The standalone test accu-
+racy of the DenseNet169 and ResNet50 architectures are 92.84% and               Explaining the privacy gain. The Gecko framework results in
+92.12% respectively with membership inference attack accuracy                   models which make the output confidence of the train and test data
+of 55%. The full precision test and attack accuracy for NiN, AlexNet            records similar reducing the inference attack accuracy (Figure 3).
+and VGGNet are given in Table 4.
+
+                                                                                                     1.0                                Member
+Table 5: Phase II of Gecko improves the accuracy of the                                                                                                                      0.30                               Member
+                                                                                                                                        Non-Member                                                              Non-Member
+                                                                             Prediction Confidence
+
+
+
+
+private-efficient model from Phase I (CIFAR10).                                                      0.8                                                                     0.25
+                                                                                                                                                     Prediction Confidence
+
+                                                                                                     0.6                                                                     0.20
+         Teacher           Student       Train     Test Inference
+                                        Accuracy Accuracy Accuracy                                                                                                           0.15
+                                                                                                     0.4
+                            Standalone Models                                                                                                                                0.10
+                                                                                                     0.2
+        Binary NiN            -          81.93%     78.74%   51.76%                                                                                                          0.05
+
+      Binary AlexNet          -          68.62%     66.8%    51.40%                                  0.0                                                                     0.00
+                                                                                                            1   2   3   4   5   6   7    8   9 10                                   1   2   3   4   5   6   7    8   9 10
+      Binary VGG13            -          79.67%     74.64%   52.65%                                                     Output Class                                                            Output Class
+                  Homogeneous Architecture Distillation                                                         (a) Without Gecko                                                       (b) With Gecko
+
+            NiN          Binary NiN      90.49%     83.52%   53.90%
+         AlexNet       Binary AlexNet    76.79%     73.5%    51.85%             Figure 3: (a) Distinguishable predictions between train and
+         VGG13         Binary VGG13      89.45%     81.58%   54.98%             test data records in undefended models makes them vulnera-
+                  Heterogeneous Architecture Distillation
+                                                                                ble to membership inference attacks, (b) Gecko models have
+                                                                                indistinguishable confidence scores (CIFAR10).
+       DenseNet169           NiN         92.84%     83.71%   54.95%
+       DenseNet169         AlexNet       81.87%     76.23%   53.51%
+       DenseNet169         VGG13         93.45%     85.8%    54.17%                Further, knowledge distillation in Phase II enables to lower the
+        ResNet50             NiN         91.74%     83.77%   54.53%             model’s loss compared to Phase I resulting in higher test accuracy
+        ResNet50           AlexNet       80.12%     74.92%   53.12%             as shown in Figure 4. However, this loss function is still higher
+        ResNet50           VGG13         94.23%     86.52%   54.46%
+                                                                                than the full precision version indicating the small test accuracy
+                                                                                degradation for some privacy gain.
+Homogeneous distillation transfers knowledge from the same
+full precision model architectures to their quantized versions, e.g.,           8                          COMPARISON WITH PRIOR DEFENCES
+full precision NiN with Binarized NiN. Here, we see that there is 5%
+                                                                               The privacy defences proposed in literature can be categorized
+increase in test accuracy (from 78.74% reported Table 4 to 83.52%)
+                                                                               into (a) modification of training algorithm (e.g., adversarial regu-
+4 https://github.com/huyvnphan/PyTorch_CIFAR10                                 larization (AR) and differential privacy (DP)) and (b) post-training
+                                                                         8
+                                             Full Precision                                   100
+
+                                             Binarized                                         90
+
+               2.0                           Distillation
+                                                                                               80
+
+
+
+
+                                                                                 Accuracy %
+                                                                                               70
+                                                                                               60
+
+               1.5                                                                             50
+        Loss
+
+
+                                                                                               40
+                                                                                               30
+
+               1.0                                                                             20
+                                                                                               10
+                                                                                                0
+                                                                                                       FP   AR DP Gecko     FP   AR DP Gecko      FP   AR DP Gecko
+               0.5                                                                                           NiN                 AlexNet               VGG
+                                                                                                    Train Accuracy        Test Accuracy        Inference Accuracy
+                     0   50   100 150 200 250 300 350
+                                  Epochs                                     Figure 5: Gecko models are comparable to prior state-of-the-
+                                                                             art privacy defences in terms of test accuracy and inference
+Figure 4: Loss functions in Phase I (Binarized) are higher                   accuracy while additionally ensuring efficiency (CIFAR10).
+than Phase II (Distilled Binarized) indicating the improve-
+ment in accuracy (CIFAR10).
+                                                                              Summary: Gecko has comparable accuracy and privacy to prior
+                                                                              defences against prediction confidence based membership infer-
+techniques (e.g., MemGuard). Gecko training methodology is part
+                                                                              ence attack. Unlike other defences, Gecko is efficient for deploy-
+of category (a) where we modify the training of the ML model in
+                                                                              ment to embedded systems.
+order to provide acceptable levels of privacy and accuracy.
+MemGuard [19] adds carefully crafted noise to the target model’s
+output observations to ensure the misclassification of the adver-
+                                                                             9            RELATED WORK
+sary’s attack model). MemGuard has been shown to be ineffective
+against the membership inference attack considered in this work,             Embedded Deep Learning. Several works have explored opti-
+i.e., prediction confidence attack [32]. Hence, we consider AR and           mization of NNs via quantization to different precision [16, 17,
+DP as baselines for comparison.                                              20, 24] and the challenges in training them [36]. Further, specially
+Adversarial Regularization (AR) [22]. The problem of defend-                 designed NNs with low memory footprint (e.g., SqueezeNet and Mo-
+ing against membership inference attack is modelled as a mini-               bileNet) have been deployed for low powered devices such as mobile
+max game between two NNs: classifier model and attacker model.               phones and micro-controllers [18, 28]. In addition to traditional
+The two models are trained alternatively with conflicting objec-             model compression techniques considered in this work [10–12],
+tives: first, the attacker model is trained to distinguish between the       recent work prune the model with specific objective functions (e.g.,
+training data members and non-members followed by training the               efficiency) [38]. Alternatively, hardware accelerators are designed
+classifier model to minimize the loss as well as fool the attacker           to reuse weights and intermediate computation which enable sig-
+model.                                                                       nificant performance improvement [9] and optimized specifically
+Differential privacy (DP) [1]. We consider DP-SGD which adds                 for low precision NNs [37] while skipping computations to improve
+carefully crafted noise to the gradients during backpropagation in           performance for compressed models [6]. However, none of these
+stochastic gradient descent algorithm. The noise is sampled from             work consider privacy as a design choice and address the efficiency,
+a Laplacian or Gaussian distribution proportional to the model’s             accuracy, and privacy trade-off.
+sensitivity which is then added to the gradients during backprop-            Privacy in Deep Learning. Privacy risks in ML models have been
+agation. This provides provable bound on the information leaked              extensively studied via inference attacks such as membership in-
+about an individual data record in the dataset and ensures that the          ference in a blackbox setting [27, 30] or in the context of white-
+presence or absence of a data record does not change the model’s             box setting [23]. Further, membership privacy risks have been
+output, hence defending against membership inference attacks.                shown for generative models [13], graph models [7] and feder-
+Results. The comparison of models trained using Gecko is shown               ated learning [21, 23]. Other than membership inference attacks,
+in Figure 5 (FP stands for Full Privacy and reports results without          attribute/property inference attacks enable an adversary to infer
+defence). Models trained using Gecko are comparable in test accu-            sensitive attributes from the training dataset [8, 21]. However, none
+racy and resisting membership inference leakage to AR and DP. The            of the prior work consider the privacy risks in the context of em-
+inference accuracy for NiN is 52.90% (Gecko) compared to 54.09%              bedded deep learning.
+(DP) and 51.92% (AR) and test accuracy of 83.52% (Gecko) compared
+to 85.11% (DP) and 83.66% (AR). For AlexNet, the inference accuracy          10               CONCLUSIONS
+is 51.85% (Gecko) compared to 52.81% (DP) and 51.83% (AR) and                We perform a privacy-centred design space exploration of state-
+test accuracy of 73.5% (Gecko) compared to 79.27% (DP) and 71.02%            of-the-art algorithms for improving efficiency in NNs: model com-
+(AR). For VGGNet, the inference accuracy is 53.17% (Gecko) com-              pression, quantization and efficient off-the-shelf architectures. We
+pared to 52.90% (DP) and 53.33% (AR) and test accuracy of 85.8%              identify quantization as a design choice which shows high resis-
+(Gecko) compared to 84.91% (DP) and 85.19% (AR).                             tance against membership inference attacks while satisfying all
+                                                                             the efficiency requirements. Model compression, after retraining to
+                                                                         9
+restore accuracy, leaks more membership information compared                                  [26] Alexandre Sablayrolles, Matthijs Douze, Cordelia Schmid, Yann Ollivier, and
+to the original uncompressed model while off-the-shelf architec-                                   Herve Jegou. 2019. White-box vs Black-box: Bayes Optimal Strategies for Mem-
+                                                                                                   bership Inference (PMLR), Vol. 97. 5558–5567.
+tures do not provide the best efficiency guarantees. Based on our                             [27] Ahmed Salem, Yang Zhang, Mathias Humbert, Mario Fritz, and Michael Backes.
+observation, we propose a two phase Gecko training framework to                                    2018. ML-Leaks: Model and Data Independent Membership Inference Attacks
+                                                                                                   and Defenses on Machine Learning Models. In NDSS.
+design private, efficient and accurate NNs for deployment to low                              [28] Mark Sandler, Andrew G. Howard, Menglong Zhu, Andrey Zhmoginov, and Liang-
+powered embedded devices.                                                                          Chieh Chen. 2018. MobileNetV2: Inverted Residuals and Linear Bottlenecks. In
+                                                                                                   CVPR. 4510–4520.
+                                                                                              [29] Virat Shejwalkar and Amir Houmansadr. 2021. Membership Privacy for Machine
+                                                                                                   Learning Models Through Knowledge Transfer. AAAI (2021).
+                                                                                              [30] Reza Shokri, Marco Stronati, Congzheng Song, and Vitaly Shmatikov. 2017. Mem-
+REFERENCES                                                                                         bership inference attacks against machine learning models. In SP.
+ [1] Martin Abadi, Andy Chu, Ian Goodfellow, H. Brendan McMahan, Ilya Mironov,                [31] Congzheng Song, Thomas Ristenpart, and Vitaly Shmatikov. 2017. Machine
+     Kunal Talwar, and Li Zhang. 2016. Deep Learning with Differential Privacy. In                 Learning Models That Remember Too Much. In CCS. 587–601.
+     CCS. 308–318.                                                                            [32] Liwei Song and Prateek Mittal. 2020. Systematic Evaluation of Privacy Risks of
+ [2] Alfredo Canziani, Adam Paszke, and Eugenio Culurciello. 2016. An Analysis of                  Machine Learning Models. In arXiv 2003.10595.
+     Deep Neural Network Models for Practical Applications. (05 2016).                        [33] Liwei Song, Reza Shokri, and Prateek Mittal. 2019. Privacy Risks of Securing
+ [3] Nicholas Carlini, Chang Liu, Úlfar Erlingsson, Jernej Kos, and Dawn Song. 2019.               Machine Learning Models against Adversarial Examples. In CCS. New York, NY,
+     The Secret Sharer: Evaluating and Testing Unintended Memorization in Neural                   USA, 241–257. https://doi.org/10.1145/3319535.3354211
+     Networks. In USENIX Security. 267–284.                                                   [34] V. Sze. 2017. Designing Hardware for Machine Learning: The Important Role
+ [4] Andrea Cavallaro, Mohammad Malekzadeh, and Ali Shahin Shamsabadi. 2020.                       Played by Circuit Designers. IEEE Solid-State Circuits Magazine (2017), 46–54.
+     Deep Learning for Privacy in Multimedia. In MM. 4777–4778.                               [35] V. Sze, Y. Chen, T. Yang, and J. S. Emer. 2017. Efficient Processing of Deep Neural
+ [5] Jasmine Collins, Jascha Sohl-Dickstein, and David Sussillo. 2017. Capacity and                Networks: A Tutorial and Survey. Proc. IEEE (2017), 2295–2329.
+     Trainability in Recurrent Neural Networks. (2017). arXiv:stat.ML/1611.09913              [36] Wei Tang, Gang Hua, and Liang Wang. 2017. How to Train a Compact Binary
+ [6] Lei Deng, Guoqi Li, Song Han, Luping Shi, and Yuan Xie. 2020. Model Compres-                  Neural Network with High Accuracy?
+     sion and Hardware Acceleration for Neural Networks: A Comprehensive Survey.              [37] Yaman Umuroglu, Nicholas J. Fraser, Giulio Gambardella, Michaela Blott, Philip
+     Proc. IEEE 108, 4 (2020), 485–532. https://doi.org/10.1109/JPROC.2020.2976475                 Heng Wai Leong, Magnus Jahre, and Kees A. Vissers. 2017. FINN: A Framework
+ [7] Vasisht Duddu, Antoine Boutet, and Virat Shejwalkar. 2020. Quantifying Privacy                for Fast, Scalable Binarized Neural Network Inference. In FPGA.
+     Leakage in Graph Embedding. In Mobiquitous.                                              [38] Tien-Ju Yang, Yu-Hsin Chen, and Vivienne Sze. 2017. Designing Energy-Efficient
+ [8] Karan Ganju, Qi Wang, Wei Yang, Carl A. Gunter, and Nikita Borisov. 2018. Prop-               Convolutional Neural Networks using Energy-Aware Pruning. (2017).
+     erty Inference Attacks on Fully Connected Neural Networks Using Permutation              [39] S. Yeom, I. Giacomelli, M. Fredrikson, and S. Jha. 2018. Privacy Risk in Machine
+     Invariant Representations. In CCS. 619–633.                                                   Learning: Analyzing the Connection to Overfitting. In CSF. 268–282.
+ [9] Song Han, Xingyu Liu, Huizi Mao, Jing Pu, Ardavan Pedram, Mark A. Horowitz,
+     and William J. Dally. 2016. EIE: Efficient Inference Engine on Compressed Deep
+     Neural Network. In ISCA. 243–254.
+[10] Song Han, Huizi Mao, and William J. Dally. 2016. Deep Compression: Compress-
+     ing Deep Neural Network with Pruning, Trained Quantization and Huffman
+     Coding. In ICLR.
+[11] Song Han, Jeff Pool, Sharan Narang, Huizi Mao, Enhao Gong, Shijian Tang, Erich
+     Elsen, Peter Vajda, Manohar Paluri, John Tran, Bryan Catanzaro, and William J.
+     Dally. 2017. DSD: Dense-Sparse-Dense Training for Deep Neural Networks. ICLR
+     (2017).
+[12] Song Han, Jeff Pool, John Tran, and William J. Dally. 2015. Learning Both Weights
+     and Connections for Efficient Neural Networks. In NIPS. 1135–1143.
+[13] Jamie Hayes, Luca Melis, George Danezis, and Emiliano De Cristofaro. 2019.
+     LOGAN: Membership Inference Attacks Against Generative Models. PETS 1
+     (2019), 133 – 152.
+[14] Geoffrey Hinton, Oriol Vinyals, and Jeffrey Dean. 2015. Distilling the Knowl-
+     edge in a Neural Network. In NIPS Deep Learning and Representation Learning
+     Workshop.
+[15] M. Horowitz. 2014. Computing’s energy problem (and what we can do about it).
+     In ISSCC. 10–14.
+[16] Itay Hubara, Matthieu Courbariaux, Daniel Soudry, Ran El-Yaniv, and Yoshua
+     Bengio. 2016. Binarized Neural Networks. In NIPS. 4107–4115.
+[17] Itay Hubara, Matthieu Courbariaux, Daniel Soudry, Ran El-Yaniv, and Yoshua
+     Bengio. 2017. Quantized Neural Networks: Training Neural Networks with Low
+     Precision Weights and Activations. J. Mach. Learn. Res. 18 (2017), 6869–6898.
+[18] Forrest N. Iandola, Matthew W. Moskewicz, Khalid Ashraf, Song Han, William J.
+     Dally, and Kurt Keutzer. 2016. SqueezeNet: AlexNet-level accuracy with 50x
+     fewer parameters and <1MB model size. CoRR abs/1602.07360 (2016).
+[19] Jinyuan Jia, Ahmed Salem, Michael Backes, Yang Zhang, and Neil Zhenqiang
+     Gong. 2019. MemGuard: Defending against Black-Box Membership Inference
+     Attacks via Adversarial Examples. In CCS. 259–274.
+[20] Fengfu Li and Bin Liu. 2017. Ternary Weight Networks. In ICLR.
+[21] Luca Melis, Congzheng Song, Emiliano De Cristofaro, and Vitaly Shmatikov.
+     2019. Exploiting unintended feature leakage in collaborative learning. In SP.
+[22] Milad Nasr, Reza Shokri, and Amir Houmansadr. 2018. Machine Learning with
+     Membership Privacy using Adversarial Regularization. In CCS. 634–646.
+[23] Milad Nasr, Reza Shokri, and Amir Houmansadr. 2019. Comprehensive Privacy
+     Analysis of Deep Learning: Stand-alone and Federated Learning under Passive
+     and Active White-box Inference Attacks. SP (2019).
+[24] Mohammad Rastegari, Vicente Ordonez, Joseph Redmon, and Ali Farhadi. 2016.
+     XNOR-Net: ImageNet Classification Using Binary Convolutional Neural Net-
+     works. In ECCV.
+[25] M. Sadegh Riazi, Mohammad Samragh, Hao Chen, Kim Laine, Kristin Lauter, and
+     Farinaz Koushanfar. 2019. XONN: XNOR-based Oblivious Deep Neural Network
+     Inference. In USENIX Security.
+                                                                                         10
+

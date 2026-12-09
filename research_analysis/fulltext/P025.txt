@@ -1,0 +1,785 @@
+          The Discrete Gaussian for Differential Privacy
+
+
+        Clément L. Canonne                  Gautam Kamath                   Thomas Steinke
+       IBM Research, Almaden              University of Waterloo         IBM Research, Almaden
+    ccanonne@cs.columbia.edu               g@csail.mit.edu            dgauss@thomas-steinke.net
+
+
+
+                                                Abstract
+            A key tool for building differentially private systems is adding Gaussian noise to
+            the output of a function evaluated on a sensitive dataset. Unfortunately, using a
+            continuous distribution presents several practical challenges. First and foremost,
+            finite computers cannot exactly represent samples from continuous distributions,
+            and previous work has demonstrated that seemingly innocuous numerical errors
+            can entirely destroy privacy. Moreover, when the underlying data is itself dis-
+            crete (e.g., population counts), adding continuous noise makes the result less
+            interpretable.
+            With these shortcomings in mind, we introduce and analyze the discrete Gaussian in
+            the context of differential privacy. Specifically, we theoretically and experimentally
+            show that adding discrete Gaussian noise provides essentially the same privacy and
+            accuracy guarantees as the addition of continuous Gaussian noise. We also present
+            an simple and efficient algorithm for exact sampling from this distribution. This
+            demonstrates its applicability for privately answering counting queries, or more
+            generally, low-sensitivity integer-valued queries.
+
+
+1       Introduction
+Differential Privacy [DMNS06] provides a rigorous standard for ensuring that the output of an
+algorithm does not leak the private details of individuals contained in its input. A standard technique
+for ensuring differential privacy is to evaluate a function on the input and then add a small amount of
+random noise to the result before releasing it. Specifically, it is common to add noise drawn from a
+Laplace or Gaussian distribution, which is scaled according to the sensitivity of the function – i.e.,
+how much one person’s data can change the function value. These are two of the most fundamental
+algorithms in differential privacy, which are used as subroutines in almost all differentially private
+systems. For example, differentially private algorithms for convex empirical risk minimization and
+deep learning are based on adding noise to gradients [BST14; ACGMMTZ16].
+However, the Laplace and Gaussian distributions are both continuous over the real numbers. As
+such, it is not possible to even represent a sample from them on a finite computer, much less produce
+such a sample. One might suppose that such issues are purely of theoretical interest, and that they
+can be resolved in practice by simply using standard floating-point arithmetic and representations.
+Unfortunately, this is not the case: Mironov [Mir12] demonstrated that the naïve use of finite-precision
+approximations can result in catastrophic failures of privacy. In particular, by examining the low-order
+bits of the noisy output, the noiseless value can often be determined. Mironov showed that this
+information can allow the entire input dataset to be rapidly reconstructed, while only a negligible
+privacy loss is recorded by the system. Despite this demonstration, the flawed methods continue to
+appear in open source implementations of differentially private mechanisms [Cen18; Dif19; Goo20;
+Whi20]. This demonstrates a real need for us to provide safe and practical solutions to enable the
+deployment of differentially private systems in real-world privacy-critical settings. In this work, we
+    0
+        Alphabetical authorship. Full version available at https://arxiv.org/abs/2004.00010
+
+
+34th Conference on Neural Information Processing Systems (NeurIPS 2020), Vancouver, Canada.
+carefully consider how to securely implement these basic differentially private methods on finite
+computers that cannot faithfully represent real numbers.
+One solution is to instead sample from a discrete distribution that can be sampled on a finite computer.
+For many natural queries, the output of the function to be computed is naturally discrete – e.g.,
+counting how many records in a dataset satisfy some predicate – and hence there is no loss in accuracy
+when adding discrete noise to it. Otherwise, the function value must be rounded before adding noise.
+The discrete Laplace distribution (a.k.a. two-sided geometric distribution) [GRS12] is the natural
+discrete analogue of the continuous Laplace distribution. That is, instead of a probability density
+                                                           ε
+of 2ε · e−ε|x| at x ∈ R we have a probability mass of eeε −1 +1 · e
+                                                                    −ε|x|
+                                                                          at x ∈ Z. Like its continuous
+counterpart, the discrete Laplace distribution provides pure (ε, 0)-differential privacy and has many
+other desirable properties. Notably, the discrete Laplace distribution is used in the TopDown algorithm
+being developed to protect the data collected in the 2020 US Census [KCKHM18; Abo18; Cen18].
+The (continuous) Gaussian distribution has many advantages over the (continuous) Laplace distribu-
+tion (and also some disadvantages), making it better suited for many applications. For example, the
+Gaussian distribution has lighter tails than the Laplace distribution. In settings with a high degree of
+composition – i.e., answering many queries with independent noise, rather than a single query – the
+scale (e.g., variance) of Gaussian noise is also lower than the scale of Laplace noise required for a
+comparable privacy guarantee. The privacy analysis under composition of Gaussian noise addition
+is typically simpler and sharper; in particular, these privacy guarantees can be cleanly expressed in
+terms of concentrated differential privacy (CDP) [DR16; BS16] and related variants of differential
+privacy [Mir17; BDRS18; DRS19]. (See Section 3.1 for further discussion.)
+Thus, it is natural to wonder whether a discretization of the Gaussian distribution retains the privacy
+and utility properties of the continuous Gaussian distribution, as is the case for the Laplace distribution.
+In this paper, we show that this is indeed the case.
+Definition 1 (Discrete Gaussian). Let µ, σ ∈ R with σ > 0. The discrete Gaussian distribution
+with location µ and scale σ is denoted NZ µ, σ 2 . It is a probability distribution supported on the
+                                                                 −(x−µ)2 /2σ 2
+integers and defined by ∀x ∈ Z,         P       [X = x] = P e          −(y−µ)2 /2σ 2
+                                                                                       .
+                                   X←NZ (µ,σ )2                y∈Z e
+
+
+
+Note that we exclusively consider µ ∈ Z; in this case, the distribution is symmetric and centered
+                                                                                          √       at
+µ. This is the natural discrete analogue of the continuous Gaussian (which has density (1/ 2πσ 2 ) ·
+        2    2
+e−(x−µ) /2σ at x ∈ R), and it arises in lattice-based cryptography (in a multivariate form, which is
+believed to be hard to sample from) [GPV08; Reg09; Pei10; Ste17, etc.].
+
+1.1   Overview of Our Results
+
+Our investigations focus on three aspects of the discrete Gaussian: privacy, utility, and sampling. In
+summary, we demonstrate that the discrete Gaussian provides the same level of privacy and utility as
+the continuous Gaussian. We also show that it can be efficiently sampled on a finite computer, thus
+addressing the shortcomings of continuous distributions discussed earlier.
+§2 Privacy. The discrete Gaussian enjoys privacy guarantees which are almost identical to those
+of the continuous Gaussian. More precisely, in Theorem 4, we show that adding noise drawn
+from NZ 0, 1/ε2 to an integer-valued sensitivity-1 query (e.g., a counting query) provides 12 ε2 -
+concentrated differential privacy. This is exactly the same guarantee attained by adding a draw
+from N (0, 1/ε2 ). Furthermore, in Theorem 6, we provide tight bounds on the discrete Gaussian’s
+approximate differential privacy guarantees. For large scales σ, the discrete and continuous Gaussian
+have virtually the same privacy guarantee. Along the way, we develop new tools for converting
+concentrated differential privacy guarantees into approximate differential privacy guarantees, which
+are not specific to the discrete Gaussian and are of independent interest.
+§3 Utility. The accuracy attained by the discrete Gaussian is the same as (or slightly better than) the
+analogous continuous Gaussian. Specifically, Corollary 9 shows that the variance of NZ 0, σ 2 is
+at most σ 2 , and that it also satisfies sub-Gaussian tail bounds comparable to N (0, σ 2 ). We show
+numerically that the discrete Gaussian is better than rounding the continuous Gaussian to an integral
+value. We also provide a thorough comparison between the discrete Gaussian and the discrete Laplace
+distribution in Section 3.1, with a particular focus on performance under composition.
+
+
+                                                     2
+§4 Sampling.
+                We present a practical, simple, and efficient procedure for exact sampling from
+NZ 0, σ 2 that only requires access to uniformly random bits and does not involve any real-arithmetic
+operations or non-trivial function evaluations (Algorithm 1). As there are prior efficient meth-
+ods [Kar16], we do not consider this to be one of our primary contributions. Nonetheless, we include
+these results for completeness and because they are arguably simpler than prior work.
+On a technical note, while the takeaway of many of our conclusions is that the discrete and continuous
+Gaussian are qualitatively similar, we comment that such statements are non-trivial to prove, relying
+upon methods such as the Poisson summation formula and Fourier analysis. For instance, even
+basic statements on the stability property of Gaussians under linear combinations do not hold for the
+discrete counterpart, with approximate versions being highly involved to establish (see, e.g., [AR16]).
+
+1.2       Related Work
+
+As originally observed and demonstrated by Mironov [Mir12], naïve implementations of the Laplace
+mechanism with floating-point arithmetic blatantly fail to ensure differential privacy, or any form
+of privacy at all. As a remedy, Mironov introduced the snapping mechanism. The snapping mech-
+anism performs rounding and truncation on top of the floating-point arithmetic implementation of
+Laplace noise. However, properly implementing and analyzing the snapping mechanism can be
+involved [Cov19], due to the idiosyncrasies of floating-point arithmetic. Furthermore, the snapping
+mechanism requires a compromise on privacy and accuracy, relative to what is theoretically achiev-
+able. Our methods avoid floating-point arithmetic entirely and do not compromise the privacy or
+accuracy guarantees. Gazeau, Miller, and Palamidessi [GMP16] gave an alternate and more general
+analysis of Mironov’s approach of rounding the output of an inexact sampling procedure.
+Ghosh, Roughgarden, and Sundararajan [GRS12] proposed and analyzed a discrete version of the
+Laplace mechanism, which is also private on finite computers. However, this has heavier tails than
+the Gaussian and requires the addition of more noise (i.e., higher variance) than the Gaussian in
+settings with a high degree of composition (i.e., many queries). We provide a detailed discussion
+in Section 3.1. The US Census Bureau intends to use discrete Laplace noise for the 2020 Census
+[KCKHM18; Abo18]. However, their prototype [Cen18] does not use an exact sampling procedure.
+Perhaps the closest distribution to the discrete Gaussian that has been considered for privacy is the
+Binomial distribution. Dwork, Kenthapadi, McSherry, Mironov, and Naor [DKMMN06] gave a
+differential privacy analysis of Binomial noise addition, which was improved by Agarwal, Suresh,
+Yu, Kumar, and McMahan [ASYKM18].1 The advantage of the Binomial is that it is amenable
+to distributed generation – i.e., a sum of Binomials with the same bias parameter is also Binomial.
+The disadvantage of Binomial noise addition, however, is that its privacy analysis is quite involved.
+One inherent reason for this is that the analysis must compare the Binomial to a shifted Binomial,
+and these distributions have different supports. If the observed output y is in the support of M (x)
+but not of M (x0 ) (i.e., P [M (x0 ) = y] = 0), then the privacy loss is infinite; this failure probability
+must be accounted for by the δ parameter of approximate (ε, δ)-differential privacy. In other words,
+the Binomial mechanism is inherently an approximate differential privacy one (versus the stronger
+concentrated differential privacy of the discrete Gaussian). For large values of n, Binomial(n, p)
+provides guarantees comparable to N (0, np(1 − p)) or NZ (0, np(1 − p)). This matches the intuition,
+since Binomial(n, p) converges to a Gaussian as n → ∞ by the central limit theorem.
+A concurrent and independent work [Goo20] analyzed what is, effectively, a truncated version of the
+discrete Gaussian. That work provides an almost identical sampling procedure, but a very different
+privacy analysis. In particular, it shows that the truncated discrete Gaussian is close to a Binomial
+distribution, which is, in turn, close to a rounded Gaussian. And the privacy analysis is based on this
+closeness. Our analysis is more direct.
+Going beyond noise addition, it has been shown that private histograms [BV17] and selection (i.e.,
+the exponential mechanism) [Ilv19] can be implemented on finite computers. (Both of these results
+are for pure (ε, 0)-differential privacy.) We remark that our noise addition methods can also form the
+basis of an implementation of these methods. For example, instead of the exponential mechanism,
+we can implement the “Report Noisy Max” algorithm [DR14], which uses Laplace or Exponential or
+Gumbel [Ada13] noise to perform the same task of selection.
+      1
+     Dinur and Nissim [DN03] also analyzed the privacy properties of Binomial noise addition, but this predates
+the definition of differential privacy, so they work with a different definition.
+
+
+                                                      3
+To the best of our knowledge, there has been no work on implementing an analogue of Gaussian noise
+addition on finite computers. An obvious approach would be to round the output of some inexact
+sampling procedure. Properly analyzing this may be difficult since the underlying inexact Gaussian
+sampling procedure will be more complex than the equivalent for Laplace. Furthermore, in Section 3,
+we show empirically that our approach yields better utility than rounding.
+In Proposition 7, we give a conversion from Rényi and concentrated differential privacy to approximate
+differential privacy. Asoodeh, Liao, Calmon, Kosut, and Sankar [ALCKS20] provide an optimal
+conversion from Rényi differential privacy to approximate differential privacy as well as some
+approximations that subsume ours. Their optimal result is, by definition, tighter than ours (but only
+slightly) at the expense of being more complicated and less numerically stable. See Section 2.3.
+Another of our secondary contributions is a simple and efficient method for sampling from a discrete
+Gaussian or discrete Laplace; see Section 4. Karney [Kar16] and Du, Fan, and Wei [DFW20] also
+provide such algorithms. We consider our method to be simpler. In particular, our method keeps all
+arithmetic within the integers or the rational numbers, where exact arithmetic is possible. In contrast,
+Karney’s method still involves representing real numbers, but this can be carefully implemented
+on a finite computer using a flexible level of precision and lazy evaluation – that is, although a
+uniform sample from [0, 1] requires an infinite number of bits to represent, only a finite (but a priori
+unbounded) number of these bits are actually needed and these can be sampled when needed. There
+are also methods for approximate sampling [ZSS19], but our interest is in exact sampling.
+Finally, we remark that (a multivariate version of) the discrete Gaussian has been extensively studied
+in the context of lattice-based cryptography [GPV08; Reg09; Pei10; Ste17, etc.].
+
+
+2         Privacy
+
+For completeness, we state the definitions of differential privacy [DMNS06; DKMMN06] and
+concentrated differential privacy [DR16; BS16]. We will then show that the discrete and continuous
+Gaussians provide nearly identical guarantees under both definitions.
+Definition 2 (Pure/Approximate Differential Privacy). A randomized algorithm M : X n → Y
+satisfies (ε, δ)-differential privacy if, for all x, x0 ∈ X n differing on a single element and all events
+E ⊂ Y, we have P [M (x) ∈ E] ≤ eε · P [M (x0 ) ∈ E] + δ.
+
+The special case of (ε, 0)-differential privacy is referred to as pure or pointwise ε-differential privacy,
+whereas, for δ > 0, (ε, δ)-differential privacy is referred to as approximate differential privacy.
+Definition 3 (Concentrated Differential Privacy). A randomized algorithm M : X n → Y satisfies
+ 1 2                                                    0   n
+ 2 ε -concentrated differential privacy if, for all x, x ∈ X differing on a single element and all α ∈
+                                    0       1 2                         1
+                                                                            log y∈Y P (y)α Q(y)1−α
+                                                                                P
+(1, ∞), we have Dα (M (x)kM (x )) ≤ 2 ε α, where Dα (P kQ) = α−1
+is the Rényi divergence of order α of the distribution P from the distribution Q.2
+                                             1 2
+        (ε, 0)-differential
+Note that
+                   p                implies 2 ε -concentrated differential privacy, which, in turn,
+                             privacy
+implies 12 ε2 + ε · 2 log(1/δ), δ -differential privacy for all δ > 0 [BS16].
+
+
+2.1        Concentrated Differential Privacy
+
+Theorem 4 (Discrete Gaussian Satisfies Concentrated Differential Privacy). Let ∆, ε > 0. Let
+q : X n → Z satisfy |q(x) − q(x0 )| ≤ ∆ for all x, x0 ∈ X n differing on a single entry.
+                                                                                       Define a
+randomized algorithm M : X n → Z by M (x) = q(x) + Y where Y ← NZ 0, ∆2 /ε2 . Then M
+satisfies 21 ε2 -concentrated differential privacy.
+
+The continuous Gaussian satisfies exactly the same concentrated differential privacy bound. To prove
+Theorem 4, we use the following well-known (e.g., [Reg09]) technical lemma.
+                                                          2    2                2   2
+Lemma 5. Let µ, σ ∈ R with σ > 0. Then x∈Z e−(x−µ) /2σ ≤ x∈Z e−x /2σ .
+                                            P                       P
+
+      2
+          We take log to be the natural logarithm – i.e., base e ≈ 2.718.
+
+
+                                                            4
+ Figure 1: Comparison of approximate (ε, δ)-differential privacy guarantees (δ as a function of ε).
+                                                    2   2
+Proof. Let f : R → R be  √
+                            defined by√f (x) = e−x /2σ . Define its Fourier transform fˆ: R → R
+                                                    2 2 2
+by fˆ(y) = R f (x)e−2π −1xy dx = 2πσ 2 · e−2π σ y . By the Poisson summation formula [Poi;
+            R
+                                                                       √
+Wei], for every t ∈ R, we have x∈Z f (x + t) = y∈Z fˆ(y) · e2π −1yt . (This is the Fourier
+                                   P                   P
+                                                                                             2    2
+series representation of the 1-periodic function g : R → R given by g(t) = x∈Z e−(x+t) /2σ .)
+                                                                                P
+
+In particular, f (x) > 0 and fˆ(x) > 0 for all x ∈ R. From this and the triangle inequality,
+                                                                                           √
+                                                                                                 we
+             −(x−µ)/2σ 2                                                         ˆ     −2π −1yµ
+    P                        P                    P                     P
+get x∈Z e                 =        f (x − µ) = | x∈Z f (x − µ)| = | y∈Z f (y)e                  | ≤
+P        ˆ
+                  √
+               −2π −1yµ
+                             Px∈Z ˆ        P              P      −x2 /2σ 2
+   y∈Z |f (y)e           |=        f (y) =
+                                   y∈Z            f (x) =
+                                                      x∈Z      e     x∈Z   , proving the lemma.
+
+
+Proof of Theorem 4. For all µ ∈ Z and α ∈ (1, ∞) and σ 2 > 0, we have
+                     2         2
+    e(α−1)Dα (NZ (µ,σ )kNZ (0,σ )) =
+                                     X                     α                                      1−α
+                                            P 2 [X = x] ·          P                       [X = x]
+                                                   X←NZ (µ,σ )             X←NZ (0,σ 2 )
+                                            x∈Z
+                          2    2     α  e−x2 /2σ2                                −x2 +2αµx−αµ2
+                                                                                                 
+                 e−(x−µ) /2σ
+                                                                         P
+                                                                          x∈Z exp
+         X                                                       1−α
+                                                                                           2σ 2
+      =      P         −(y−µ)2 /2σ 2
+                                        · P            −y 2 /2σ 2
+                                                                       =     P        −y 2 /2σ 2
+        x∈Z     y∈Z e                            y∈Z e                          y∈Z e
+                                             2    2
+                                 e−(x−αµ) /2σ
+                         P
+         α(α−1)µ2 /2σ 2                                            2   2
+      =e                · x∈Z
+                            P         −y 2 /2σ 2    ≤ eα(α−1)µ /2σ ,
+                               y∈Z e
+
+where the final inequality follows from Lemma 5; the inequality is an equality when αµ ∈ Z. Thus
+                                                                            2
+Dα NZ µ, σ 2 NZ ν, σ 2 = Dα NZ µ − ν, σ2 NZ 0, σ 2 ≤ (µ−ν)
+                                                            
+                                                                        2σ 2 · α, which implies the
+result by Definition 3, since M (x) ∼ NZ q(x), σ 2 .
+
+2.2   Approximate Differential Privacy
+
+In the full version, we prove the following tight approximate differential privacy bound.
+Theorem 6 (Discrete Gaussian Satisfies Approximate Differential Privacy). Let ∆, σ, ε > 0. Let
+q : X n → Z satisfy |q(x) − q(x0 )| ≤ ∆ for all x, x0 ∈ X n differing on a single entry. Define a
+randomized algorithm M : X n → Z by M (x) =  h q(x)+Y   where
+                                                            i  Y  ←  N Z  0, σ 2
+                                                                                  . hThen M satisfies
+                                                                                                    i
+                                                                 2                                      2
+(ε, δ)-differential privacy for δ =            P          Y > εσ   ∆   ε
+                                                               ∆ − 2 −e ·             P          Y > εσ   ∆
+                                                                                                      ∆ + 2 .
+                                         Y ←NZ (0,σ 2 )                         Y ←NZ (0,σ 2 )
+Furthermore, this is the smallest possible value of δ for which this is true.
+
+If we replace all occurrences of the discrete Gaussian with the continuous Gaussian above, then the
+same result holds [BW18, Thm. 8]. Empirically, these guarantees are very close. In Figure 1, we
+empirically compare the optimal δ (given by Theorem 6) to the bound attained by the corresponding
+continuous Gaussian, as well as upper bounds entailed by concentrated differential privacy – the
+standard upper bound [BS16, Prop. 1.3] and our improved bound (Proposition 7). We see that
+our upper bound is reasonably tight. The discrete and continuous Gaussian attain almost identical
+guarantees for large σ, but discretization effects become apparent for small σ.
+
+
+                                                            5
+Figure 2: Comparison of tail bounds and variance for continuous, discrete, and rounded Gaussians.
+2.3   Converting Concentrated Differential Privacy to Approximate Differential Privacy
+
+We have stated guarantees for both concentrated differential privacy and approximate differential
+privacy. Now we show how to convert from the former to the latter. This is useful if the discrete
+Gaussian is being used repeatedly and we want to provide a privacy guarantee for the composition –
+concentrated differential privacy has cleaner composition guarantees than approximate differential
+privacy. We include this result for completeness; similar results are known [ALCKS20]. The proof
+can be found in the full version.
+Proposition 7. Let M : X n → Y be a randomized algorithm satisfying ρ-concentrated differential
+privacy. Then M is (ε, δ)-differentially private for any ε ≥ 0 and
+                                                          α
+       δ=        inf   (α − 1)−1 e(α−1)(αρ−ε) · (1 − 1/α) ≤      inf     (α − 1)−1 e(α−1)(αρ−ε)−1 .    (1)
+            α∈(1,∞)                                            α∈(1,∞)
+
+
+Proposition 7 should be contrasted with the standard bound [DRV10; DR16; BS16; Mir17] of
+                                      2
+δ = inf α∈(1,∞) e(α−1)(αρ−ε) = e−(ε−ρ) /4ρ , which holds
+                                                      h when ε ≥
+                                                               i ρ > 0. Bun and Steinke [BS16]
+                                    √    ε                 ε+ρ
+prove an intermediate bound of δ = 2 πρ·e ·     P      X > √2ρ . Asoodeh, Liao, Calmon, Kosut,
+                                                X←N (0,1)
+and Sankar [ALCKS20] provide an optimal conversion from Rényi differential privacy [Mir17] to ap-
+                    n privacy. Taking the infimum over the divergence parameter α, their bound yields
+proximate differential                                                                                o
+δ =inf α∈(1,∞) inf δ̂ ∈ [0, 1] : ∀p ∈ (δ̂, 1) pα (p− δ̂)1−α+(1 − p)α (eε −p+ δ̂)1−α ≤ e(α−1)(αρ−ε) .
+Clearly, the expression in Proposition 7 is simpler than this. Moreover, this expression is numerically
+unstable for small values of δ. We implemented both methods and found that they yield very similar
+results for the parameter regime of interest, but numerical stability was a significant practical issue.
+Efficient computation of δ. We can efficiently compute the bound of Proposition 7: the inequality
+in the guarantee has an analytic minimizer, while the equality is equivalent to
+    δ=     inf     eg(α)    where    g(α) = (α − 1)(αρ − ε) + α · log(1 − 1/α) − log(α − 1). (2)
+         α∈(1,∞)
+
+Since g is a smooth convex function, it has a unique minimizer, which can be found by binary search.
+
+3     Utility
+We now consider how much noise the discrete Gaussian adds. As a comparison point, we consider
+both the continuous Gaussian and, in the interest of a fair comparison, the rounded Gaussian – i.e., a
+sample from the continuous Gaussian rounded to the nearest integral value. In Figure 2, we show how
+these compare numerically. We see that the tail of the rounded Gaussian stochastically dominates
+that of the discrete Gaussian. In other words, the utility of the discrete Gaussian is strictly better than
+the rounded Gaussian (although not by much for reasonable values of σ).
+To obtain analytic bounds, we begin by bounding the moment generating function:
+
+
+                                                    6
+                                                                          tX      2 2
+Lemma 8. Let t, σ ∈ R with σ > 0. Then                      E             e     ≤ et σ /2 .
+                                                      X←NZ    (0,σ 2 )
+
+The proof readily follows from Lemma 5. For comparison,
+                                                  tX  recall   that the continuous Gaussian
+                                                           t2 σ 2 /2
+satisfies the same bound, but with equality: E 2 e     =e            for all t, σ ∈ R with σ > 0.
+                                                       X←N (0,σ )
+The bound on the moment generating function shows that the discrete Gaussian is subgaussian
+[Riv12]. Standard facts about subgaussian random variables yield bounds on the variance and tails:
+                                                                            2    2
+Corollary 9. Let X ← NZ 0, σ 2 . Then Var [X] ≤ σ 2 and P [X ≥ λ] ≤ e−λ /2σ for all λ ≥ 0.
+                                 
+
+Thus the variance of the discrete Gaussian is at most that of the corresponding continuous Gaussian
+and we also have subgaussian tail bounds. In fact, it is possible to obtain slightly tighter bounds,
+showing that the variance of the discrete Gaussian is strictly less than that of the continuous Gaussian.
+We elaborate on this in the full version. However, these improvements are most pronounced for small
+σ, which is not the typical regime of interest for differential privacy.
+
+3.1        Discrete Laplace
+
+We now compare the discrete Gaussian with the most obvious alternative – the discrete Laplace.
+We first give a formal definition and some relevant facts. The discrete Laplace (also known as the
+two-sided geometric) was introduced into the differential privacy literature by Ghosh, Roughgarden,
+and Sundararajan [GRS12], who showed that it satisfies strong optimality properties.
+Definition 10 (Discrete Laplace). Let t > 0. The discrete Laplace distribution with scale parameter
+t is denoted LapZ (t). It is a probability distribution supported on the integers and defined by
+                        1/t
+     P     [X = x] = ee1/t −1
+                            +1
+                               · e−|x|/t for all x ∈ Z.
+X←LapZ (t)
+Lemma 11 (Discrete Laplace Privacy). Let ∆, ε > 0. Let q : X n → Z satisfy |q(x) − q(x0 )| ≤ ∆
+for all x, x0 ∈ X n differing on a single entry. Define a randomized algorithm M : X n → Z by
+M (x) = q(x) + Y where Y ← LapZ (∆/ε). Then M satisfies (ε, 0)-differential privacy.
+Lemma 12 (Discrete Laplace Utility). Let ε > 0 and let Y ← LapZ (1/ε). The           distribution    is
+                                                                 ε                                  ε
+symmetric; in particular, E [Y ] = 0. We have E [|Y |] = e2·e                              = (eε2·e
+                                                                                       2
+                                                                                         
+                                                              2ε −1 and Var [Y ] = E Y           −1)2 .
+                                                                                           e−ε(m−1)
+                  λ|Y |  eε −1 eε−λ +1
+For all λ < ε, E e        = eε +1 · eε−λ −1 . For all m ∈ N, P [Y ≥ m] = P [Y ≤ −m] = eε +1 .
+
+We remark that the discrete Laplace can also be efficiently sampled; see the full version.
+There are two immediate qualitative differences between the discrete Laplace and the discrete
+Gaussian.3 In terms of utility, the discrete Laplace has subexponential tails (i.e., decaying as e−εm ),
+                                                                             2  2
+whereas the discrete Gaussian has subgaussian tails (i.e., decaying as e−ε m /2 ). In terms of privacy,
+the discrete Gaussian satisfies concentrated differential privacy, whereas the discrete Laplace satisfies
+pure differential privacy; pure differential privacy is a qualitatively stronger privacy condition. Thus
+neither distribution universally dominates the other. They offer different privacy-utility tradeoffs.
+We now consider a quantitative comparison. To quantify utility, we focus on the variance of the
+distribution. (An alternative would be to consider the width of a confidence interval.) For now, we
+will quantify privacy by concentrated differential privacy. Pure (ε, 0)-differential privacy implies
+1 2
+2 ε -concentrated differential privacy; thus both distributions can be evaluated on this scale.
+
+Consider a small ε > 0 and a counting query. We can attain 12 ε2 -concentrated differential privacy by
+adding noise from either NZ 0, 1/ε2 or LapZ (1/ε). We have
+ 1                                  1      1 − o(1)                                   2 · eε     2 ± o(1)
+  2
+    ≥      Var        [YG ] ≥     2    =         2
+                                                        and       Var       [YL ] =   ε      2
+                                                                                               =          .
+ε                  2
+      YG ←NZ (0,1/ε )           ε
+                              e −1             ε             YL ←LapZ (1/ε)         (e − 1)         ε2
+Thus, asymptotically (i.e., for small ε), the discrete Gaussian has half as much variance as the discrete
+Laplace for the same level of privacy. In this comparison, our approach is clearly better.
+However, the above quantitative comparison is potentially unfair. Quantifying differential privacy
+by concentrated differential privacy may favour the Gaussian. If instead we demand pure (ε, 0)-
+differential privacy or approximate (ε, δ)-differential privacy, then the comparison may yield the
+opposite conclusion. It is fundamentally difficult to compare different versions of differential privacy.
+      3
+          The entire discussion in this section applies equally well to the continuous analogues of these distributions.
+
+
+                                                             7
+Figure 3: Comparison of discrete Gaussian and discrete Laplace noise addition. Left: Utility is
+fixed (i.e., answer k = 100 counting queries each with variance 502 ) and we consider the curve of
+achievable (ε, δ)-differential privacy guarantees. Right: Privacy is fixed (i.e., (1, 10−6 )-differential
+privacy) and we consider the utility (i.e., variance) as we vary the number of queries to be answered.
+There is another factor to consider: A practical differentially private system will answer many queries
+via independent noise addition. Thus the real object of interest is the privacy and utility of the
+composition of many applications of noise addition.
+For the rest of this section, we consider the task of answering k counting queries (or sensitivity-
+1 queries) by adding either discrete Gaussian or discrete Laplace noise. We measure privacy by
+approximate (ε, δ)-differential privacy over a range of parameters. Results are in Figure 3.
+Concentrated differential privacy has an especially clean composition theorem [BS16]: The k-fold
+composition of 12 ε2 -concentrated differential privacy satisfies 12 kε2 -concentrated differential privacy.
+Thus, to attain 12 ε2 -concentrated differential privacy for k counting queries, it suffices to add noise
+from NZ 0, k/ε2 to each value independently. We convert this guarantee into approximate (ε0 , δ 0 )-
+differential privacy using Proposition 7. In contrast, the composition of multiple additions of discrete
+Laplace noise is not as clean. We use an optimal composition result provided by Kairouz, Oh,
+and Viswanath [KOV17; MV16]: The k-fold composition of (ε, δ)-differential privacy satisfies
+                                                                                 0
+                                                                                                     1−δ 0
+                                                          Pk
+(ε0 , δ 0 )-differential privacy if and only if (1+e1 ε )k `=0 k` max 0, e`ε − eε +(k−`)ε ≤ 1 − (1−δ)
+                                                                    
+                                                                                                           k.
+
+
+Figure 3 shows that the discrete Gaussian provides a better privacy-utility tradeoff than the discrete
+Laplace, except in two narrow parameter regimes: Either a small number of queries (k ≤ 10 on
+the right) or if we demand minuscule δ (δ < 10−45 on the left). We only compare variances; if we
+compare confidence interval sizes, then this would further advantage the lighter-tailed Gaussian.
+
+
+4    Sampling
+
+In Algorithm 1, we present a method to efficiently sample exactly from a discrete Gaussian on a finite
+computer given access only to uniformly random bits. This satisfies the guarantee in Theorem 13.
+For simplicity, we focus our discussion of runtime only on the expected number of arithmetic
+operations; each such operation will take time polylogarithmic in the bit complexity of the parameters
+(e.g., in the representation of σ 2 as a rational number). High probability bounds can also be obtained:
+to generate k draws from a discrete Gaussian, our algorithm requires O(k + log(1/δ)) arithmetic
+operations except with probability δ. See the full version for further discussion of the runtime.
+Theorem 13. On input σ 2 ∈ Q, the procedure described in Algorithm 1 outputs one sample from
+NZ 0, σ 2 and requires only a constant number of operations in expectation.
+
+The idea behind the algorithm is to first sample from a discrete Laplace distribution and then “convert”
+this into a discrete Gaussian by rejection sampling. Discrete Laplace is simply a geometric random
+variable with a random sign (and a rejection step to avoid double counting zero). To generate a
+geometric random variable, we separately sample the high order bits (by repeatedly flipping a coin
+
+
+                                                     8
+until we see a 0) and the low order bits (by rejection sampling). If σ 2 is rational, then all operations
+are over rational numbers. Python code for Algorithm 1 (and our Figures) is available online [Dga].
+
+Algorithm 1 Algorithm for Sampling a Discrete Gaussian
+                                                                    
+  Input: Parameter σ 2 > 0. Output: One sample from NZ 0, σ 2 .
+  Set t ← bσc + 1
+  loop                                                                     . Repeat until successful.
+      Sample U ∈ {0, 1, 2, · · · , t − 1} uniformly at random.
+      Sample D ← Bernoulli(exp(−U/t)).                                            . Use Algorithm 2.
+      If D = 0, then reject and restart.
+      Initialize V ← 0.
+      loop                                                  . Generate V from Geometric(1 − e−1 ).
+          Sample A ← Bernoulli(exp(−1)).
+          If A = 0, then break the inner loop. Else set V ← V + 1 and continue.
+      end loop                                                 . U + t · V is Geometric(1 − e−1/t ).
+      Sample B ← Bernoulli(1/2).
+      If B = 1 and U = 0 and V = 0, then reject and restart.
+      Set Z ← (1 − 2B) · (U + t · V ).                                . Now Z is a discrete Laplace.
+      Sample C ← Bernoulli(exp(−(|Z| − σ 2 /t)2 /2σ 2 ))).
+      If C = 0, then reject and restart. Else return Z as output. . Success; Z is a discrete Gaussian.
+  end loop
+
+
+
+Algorithm 2 Algorithm for Sampling Bernoulli(exp(−γ)).
+  Input: Parameter γ ≥ 0. Output: One sample from Bernoulli(exp(−γ)).
+  if γ ∈ [0, 1] then
+      Set K ← 1.
+      loop
+          Sample A ← Bernoulli(γ/K).
+          If A = 0, then break the loop.
+          If A = 1, then set K ← K + 1 and continue the loop.
+      end loop
+      If K is odd, then return 1.
+      If K is even, then return 0.
+  else
+      for k = 1 to bγc do
+          Sample B ← Bernoulli(exp(−1))                                         . Recursive call.
+          If B = 0, then break the loop and return 0.
+      end for
+      Sample C ← Bernoulli(exp(bγc − γ))                      . Recursive call. γ − bγc ∈ [0, 1].
+      return C.
+  end if
+
+
+Algorithm 1 requires sampling from Bernoulli(exp(−γ)) as a subroutine; we show how to do this
+in Algorithm 2. We reduce the task of sampling from Bernoulli(exp(−γ)) to that of sampling from
+Bernoulli(γ/k) for various integers k ≥ 1. This procedure is based on a technique of von Neumann
+[VN51; For72]. This procedure avoids complex operations, such as computing the exponential
+function. Thus, for a rational γ, this can be implemented on a finite computer. Specifically, for
+n, d ∈ N, to sample Bernoulli(n/d) it suffices to draw D ∈ {1, 2, . . . , d} uniformly at random and
+output 1 if D ≤ n and output 0 if D > n. (To sample D ∈ {1, 2, · · · , d} we can again use rejection
+sampling – that is, we uniformly sample D ∈ {1, 2, · · · , 2dlog2 de } and reject and retry if D > d.)
+Algorithm 2 attains the following guarantee. (We take sampling Bernoulli(n/d) given n, d ∈ N to
+require a constant number of arithmetic operations in expectation.)
+Proposition 14. On input (rational) γ ≥ 0, the procedure described in Algorithm 2 outputs on
+sample from Bernoulli(exp(−γ)), and requires a constant number of operations in expectation.
+
+
+                                                   9
+Broader Impact
+
+We have provided a thorough analysis of the privacy and utility properties of the discrete Gaussian
+and the practicality of sampling it. The impact of this work is that it makes the real-world deployment
+of differential privacy more practical and secure. In particular, we bridge the gap between the theory
+(which considers continuous distributions) and the practice (where precision is finite and numerical
+errors can cause a dramatic privacy failures). We hope that the discrete Gaussian will be used in
+practice and, further, that our work is critical to enabling these real-world deployments.
+The positive impact of this work is clear: Differential privacy provides a principled and quantitative
+way to balance rigorous privacy guarantees and statistical utility in data analysis. If this technology
+is adopted, it can provide untrusted third parties controlled access to data (e.g., to enable scientific
+research), while affording the data subjects (i.e., the general public) an adequate level of privacy
+protection. In any case, our methods are better than using flawed methods (i.e., naïve floating-point
+implementations of continuous distributions) that inject noise without actually protecting privacy or
+using methods (such as rounding or discrete Laplace) that offer a worse privacy-utility tradeoff.
+The negative impact of this work is less clear. All technologies can be misused. For example, an
+organization may be able to deceptively claim that their system protects privacy on the basis that
+it is differentially private, when, in reality, it is not private at all, because their privacy parameter
+is enormous (e.g., ε = 106 ). One needs to be careful and critical about promises made by such
+companies, and educate the general audience about what differential privacy does provide, what it
+does not, and when guarantees end up being meaningless.
+However, we must acknowledge that there is a small – but vocal – group of people who do not
+want differential privacy to be deployed in practice. In particular, the US Census Bureau’s planned
+adoption of differential privacy for the 2020 US Census has met staunch opposition from some social
+scientists. We cannot speak for the opponents of differential privacy; many of their objections do not
+make sense to us and thus it would be inappropriate for us to try summarizing them. However, there
+is a salient point that needs to be discussed:
+Differential privacy provides a principled and quantitative way to balance rigorous privacy guarantees
+and statistical utility in data analysis. This is good, in theory, but, in practice, privacy versus utility is
+a heated and muddy debate. On one hand, data users (such as social scientists) want unfettered access
+to the raw data. On the other hand, privacy advocates want the data locked up or never collected in
+the first place. The technology of differential privacy offers a vehicle for compromise. Yet, some
+parties are not interested in compromise. In particular, users of census data users are accustomed to
+largely unrestricted data access. From a privacy perspective, this is unsustainable – the development
+of reconstruction attacks and the availability of large auxiliary datasets for linking/re-identification
+has shown that census data needs more robust protections. Understandably, those who rely on census
+data are deeply concerned about anything that may compromise their ability to conduct research. The
+adoption of differential privacy has prompted uncomfortable (but necessary) discussions about the
+value of providing data access relative to the privacy cost. In particular, it is necessary to decide how
+to allocate the privacy budget – which statistics are most important to release accurately?
+Another dimension of the privacy-versus-utility debate is how it affects small communities, such as
+racial/ethnic minorities or rural populations. Smaller populations inherently suffer a harsher privacy-
+utility tradeoff. Differential privacy is almost always defined so that it provides every person with
+an equal level of privacy. Consequently, differentially private statistics for smaller populations (e.g.,
+Native Americans in a small settlement) will be less accurate than for larger populations (e.g., Whites
+in a large US city). More precisely, noise addition methods like ours offer the same absolute accuracy
+on all populations, but the relative accuracy will be worse when the denominator (i.e., population
+size) is smaller. The only alternative is to offer small communities weaker privacy protections. We
+stress that this issue is not specific to differential privacy. For example, if we rely on anonymity or
+de-identification, then we must grapple with the fact that minorities are more easily re-identified,
+since, by definition, minorities are more unique. This is a fundamental tradeoff that needs to be
+carefully considered with input from the minorities and communities concerned.
+Ultimately, computer scientists can only provide tools and it is up to policymakers in government
+and other organizations to decide how to use them. This work, along with the broader literature on
+differential privacy, provides such tools. However, the research community also has a responsibility
+to provide instructions for how these tools should and should not be used.
+
+
+                                                     10
+Acknowledgments and Disclosure of Funding
+We thank Shahab Asoodeh, Damien Desfontaines, Peter Kairouz, and Ananda Theertha Suresh for
+making us aware of several related works.
+GK was supported by an NSERC Discovery grant, a Compute Canada RRG grant, and a University
+of Waterloo startup grant. CC and TS were directly supported by IBM. TS is now at Google.
+
+References
+[Abo18]     J. M. Abowd. Disclosure Avoidance for Block Level Data and Protection of
+            Confidentiality in Public Tabulations. https://www2.census.gov/cac/sac/
+            meetings/2018-12/abowd-disclosure-avoidance.pdf. 2018.
+[ACGMMTZ16] M. Abadi, A. Chu, I. Goodfellow, H. B. McMahan, I. Mironov, K. Talwar, and
+            L. Zhang. “Deep learning with differential privacy”. In: Proceedings of the 2016
+            ACM SIGSAC Conference on Computer and Communications Security. 2016,
+            pp. 308–318.
+[Ada13]     R. Adams. The Gumbel-Max Trick for Discrete Distributions. https : / /
+            lips . cs . princeton . edu / the - gumbel - max - trick - for - discrete -
+            distributions/. 2013.
+[ALCKS20]   S. Asoodeh, J. Liao, F. P. Calmon, O. Kosut, and L. Sankar. “A Better Bound
+            Gives a Hundred Rounds: Enhanced Privacy Guarantees via f -Divergences”. In:
+            arXiv preprint arXiv:2001.05990 (2020).
+[AR16]      D. Aggarwal and O. Regev. “A note on discrete Gaussian combinations of lattice
+            vectors”. In: Chic. J. Theoret. Comput. Sci. (2016), Art. 7, 11. URL: https :
+            //doi.org/10.4086/cjtcs.2016.007.
+[ASYKM18]   N. Agarwal, A. T. Suresh, F. X. X. Yu, S. Kumar, and B. McMahan. “cpSGD:
+            Communication-efficient and differentially-private distributed SGD”. In: Ad-
+            vances in Neural Information Processing Systems. 2018, pp. 7564–7575.
+[BDRS18]    M. Bun, C. Dwork, G. N. Rothblum, and T. Steinke. “Composable and versatile
+            privacy via truncated CDP”. In: Proceedings of the 50th Annual ACM SIGACT
+            Symposium on Theory of Computing. 2018, pp. 74–86.
+[BS16]      M. Bun and T. Steinke. “Concentrated differential privacy: Simplifications, ex-
+            tensions, and lower bounds”. In: Theory of Cryptography Conference. Springer.
+            2016, pp. 635–658.
+[BST14]     R. Bassily, A. Smith, and A. Thakurta. “Private empirical risk minimization: Effi-
+            cient algorithms and tight error bounds”. In: 2014 IEEE 55th Annual Symposium
+            on Foundations of Computer Science. IEEE. 2014, pp. 464–473.
+[BV17]      V. Balcer and S. Vadhan. “Differential privacy on finite computers”. In: arXiv
+            preprint arXiv:1709.05396 (2017).
+[BW18]      B. Balle and Y.-X. Wang. Improving the Gaussian Mechanism for Differential
+            Privacy: Analytical Calibration and Optimal Denoising. 2018. arXiv: 1805 .
+            06530 [cs.LG].
+[Cen18]     Census. https://github.com/uscensusbureau/census2020-das-e2e/
+            blob/master/programs/engine/primitives.py. 2018.
+[Cov19]     C. Covington. “Snapping Mechanism Notes”. In: (2019). https://github.
+            com / ctcovington / floating _ point / blob / master / snapping _
+            mechanism/notes/snapping_implementation_notes.pdf.
+[DFW20]     Y. Du, B. Fan, and B. Wei. “An Improved Exact Sampling Algorithm for the
+            Standard Normal Distribution”. In: arXiv preprint arXiv:2008.03855 (2020).
+[Dga]       https : / / github . com / IBM / discrete - gaussian - differential -
+            privacy. 2020.
+[Dif19]     DiffPrivLib. https : / / github . com / IBM / differential - privacy -
+            library/blob/master/diffprivlib/mechanisms/laplace.py. 2019.
+
+
+
+
+                                             11
+[DKMMN06]   C. Dwork, K. Kenthapadi, F. McSherry, I. Mironov, and M. Naor. “Our data,
+            ourselves: Privacy via distributed noise generation”. In: Annual International Con-
+            ference on the Theory and Applications of Cryptographic Techniques. Springer.
+            2006, pp. 486–503.
+[DMNS06]    C. Dwork, F. McSherry, K. Nissim, and A. Smith. “Calibrating Noise to Sensitivity
+            in Private Data Analysis”. In: Proceedings of the Third Conference on Theory
+            of Cryptography. TCC’06. New York, NY: Springer-Verlag, 2006, pp. 265–284.
+            ISBN : 3-540-32731-2, 978-3-540-32731-8. URL : http://dx.doi.org/10.
+            1007/11681878_14.
+[DN03]      I. Dinur and K. Nissim. “Revealing information while preserving privacy”. In:
+            Proceedings of the twenty-second ACM SIGMOD-SIGACT-SIGART symposium
+            on Principles of database systems. 2003, pp. 202–210.
+[DR14]      C. Dwork and A. Roth. “The algorithmic foundations of differential privacy.” In:
+            Foundations and Trends in Theoretical Computer Science 9.3-4 (2014), pp. 211–
+            407.
+[DR16]      C. Dwork and G. N. Rothblum. “Concentrated differential privacy”. In: arXiv
+            preprint arXiv:1603.01887 (2016).
+[DRS19]     J. Dong, A. Roth, and W. J. Su. Gaussian Differential Privacy. 2019. arXiv:
+            1905.02383 [cs.LG].
+[DRV10]     C. Dwork, G. N. Rothblum, and S. Vadhan. “Boosting and differential privacy”.
+            In: 2010 IEEE 51st Annual Symposium on Foundations of Computer Science.
+            IEEE. 2010, pp. 51–60.
+[For72]     G. E. Forsythe. “Von Neumann’s comparison method for random sampling from
+            the normal and other distributions”. In: Mathematics of Computation 26.120
+            (1972), pp. 817–826.
+[GMP16]     I. Gazeau, D. Miller, and C. Palamidessi. “Preserving differential privacy under
+            finite-precision semantics”. In: Theoretical Computer Science 655 (2016), pp. 92–
+            108.
+[Goo20]     Google. https://github.com/google/differential- privacy/blob/
+            master/differential_privacy/algorithms/distributions.cc. 2020.
+[Goo20]     Google Differential Privacy Team. Secure Noise Generation. https://github.
+            com / google / differential - privacy / blob / master / common _ docs /
+            Secure_Noise_Generation.pdf. 2020.
+[GPV08]     C. Gentry, C. Peikert, and V. Vaikuntanathan. “Trapdoors for hard lattices and
+            new cryptographic constructions”. In: STOC. ACM, 2008, pp. 197–206.
+[GRS12]     A. Ghosh, T. Roughgarden, and M. Sundararajan. “Universally utility-maximizing
+            privacy mechanisms”. In: SIAM Journal on Computing 41.6 (2012), pp. 1673–
+            1693.
+[Ilv19]     C. Ilvento. “Implementing the Exponential Mechanism with Base-2 Differential
+            Privacy”. In: arXiv preprint arXiv:1912.04222 (2019).
+[Kar16]     C. F. Karney. “Sampling exactly from the normal distribution”. In: ACM Transac-
+            tions on Mathematical Software (TOMS) 42.1 (2016), pp. 1–14.
+[KCKHM18]   Y.-H. Kuo, C.-C. Chiu, D. Kifer, M. Hay, and A. Machanavajjhala. “Differentially
+            private hierarchical count-of-counts histograms”. In: Proceedings of the VLDB
+            Endowment 11.11 (2018), pp. 1509–1521.
+[KOV17]     P. Kairouz, S. Oh, and P. Viswanath. “The composition theorem for differential
+            privacy”. In: IEEE Transactions on Information Theory 63.6 (2017), pp. 4037–
+            4049.
+[Mir12]     I. Mironov. “On Significance of the Least Significant Bits for Differential Privacy”.
+            In: Proceedings of the 2012 ACM Conference on Computer and Communications
+            Security. CCS ’12. Raleigh, North Carolina, USA: Association for Computing
+            Machinery, 2012, 650–661. ISBN: 9781450316514. URL: https://doi.org/
+            10.1145/2382196.2382264.
+[Mir17]     I. Mironov. “Rényi differential privacy”. In: 2017 IEEE 30th Computer Security
+            Foundations Symposium (CSF). IEEE. 2017, pp. 263–275.
+
+
+
+                                          12
+[MV16]    J. Murtagh and S. Vadhan. “The complexity of computing the optimal composition
+          of differential privacy”. In: Theory of Cryptography Conference. Springer. 2016,
+          pp. 157–175.
+[Pei10]   C. Peikert. “An efficient and parallel Gaussian sampler for lattices”. In: Advances
+          in cryptology—CRYPTO 2010. Vol. 6223. Lecture Notes in Comput. Sci. Springer,
+          Berlin, 2010, pp. 80–97. URL: https://doi.org/10.1007/978- 3- 642-
+          14623-7_5.
+[Poi]     Poisson Summation Formula. Proof Wiki. URL: https://proofwiki.org/
+          wiki/Poisson_Summation_Formula.
+[Reg09]   O. Regev. “On lattices, learning with errors, random linear codes, and cryptogra-
+          phy”. In: Journal of the ACM (JACM) 56.6 (2009), pp. 1–40.
+[Riv12]   O. Rivasplata. “Subgaussian random variables: An expository note”. In: (2012).
+          http://www.stat.cmu.edu/~arinaldo/36788/subgaussians.pdf.
+[Ste17]   N. Stephens-Davidowitz. “On the Gaussian measure over lattices”. PhD Thesis.
+          New York University, 2017.
+[VN51]    J. Von Neumann. “13. various techniques used in connection with random digits”.
+          In: Appl. Math Ser 12.36-38 (1951), p. 5.
+[Wei]     E. W. Weisstein. Poisson Sum Formula. MathWorld–A Wolfram Web Resource.
+          URL : https://mathworld.wolfram.com/PoissonSumFormula.html.
+[Whi20]   WhiteNoise. https : / / github . com / opendifferentialprivacy /
+          whitenoise-core/issues/242. 2020.
+[ZSS19]   R. K. Zhao, R. Steinfeld, and A. Sakzad. COSAC: COmpact and Scalable
+          Arbitrary-Centered Discrete Gaussian Sampling over Integers. Cryptology ePrint
+          Archive, Report 2019/1011. https://eprint.iacr.org/2019/1011. 2019.
+
+
+
+
+                                        13
+

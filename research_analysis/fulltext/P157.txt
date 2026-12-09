@@ -1,0 +1,459 @@
+                                          TernaryLM: Memory-Efficient Language Modeling
+                                            via Native 1.5-Bit Quantization with Adaptive
+                                                          Layer-wise Scaling
+                                                                                    Nisharg Nargund1 and Priyesh Shukla2
+                                                                          1 KIIT Bhubaneshwar, India and 2 IIIT Hyderabad, India
+
+
+
+                                            Abstract—Large language models (LLMs) achieve remarkable        for autoregressive language modeling where error accumulates
+                                         performance but demand substantial computational resources,        across generation steps.
+                                         limiting deployment on edge devices and resource-constrained          Key Research Question: Can language models be trained
+arXiv:2602.07374v2 [cs.CL] 27 Mar 2026
+
+
+
+
+                                         environments. We present TernaryLM, a 132M-parameter trans-
+                                         former trained natively with ternary quantization {−1, 0, +1}      natively with ternary (1.58-bit) precision while preserving
+                                         (log2 (3) ≈ 1.58)-bit effective precision), achieving signifi-     the representational capacity necessary for coherent language
+                                         cant memory reduction without sacrificing language modeling        understanding, and what layer-wise patterns govern successful
+                                         capability. Unlike post-training quantization approaches that      quantization?
+                                         quantize pre-trained full-precision models, TernaryLM learns          We address this question by introducing TernaryLM, a
+                                         quantization-aware representations from scratch using straight-
+                                         through estimators and adaptive per-layer scaling factors. Our
+                                                                                                            decoder-only transformer trained from scratch with ternary
+                                         experiments demonstrate: (1) validation perplexity of 58.42 on     weights {−1, 0, +1} across all projection matrices. Unlike
+                                         TinyStories with a cross-seed standard deviation of ±0.17 PPL,     prior approaches that apply quantization as a compression
+                                         confirming stable optimization; (2) strong downstream transfer     technique post-training, TernaryLM learns quantization-aware
+                                         with 82.47% F1 on MRPC, surpassing DistilBERT despite using        representations during optimization, allowing the network to
+                                         55× less pretraining data; (3) 2.4× memory reduction (498
+                                         MB vs 1,197 MB for an FP32 model of identical architecture)
+                                                                                                            adapt its internal structure to the discrete weight constraint.
+                                         with latency parity; and (4) an implicit regularization effect        Our contributions are:
+                                         whereby the ternary constraint yields a train/val ratio of 1.05×     1) Empirical study of native ternary training: Against an
+                                         versus 3.51× for the FP32 baseline, demonstrating that discrete         FP32 baseline of identical architecture trained on iden-
+                                         weights prevent overfitting on small corpora. We provide layer-         tical data, TernaryLM achieves 58.42 val PPL (train/val
+                                         wise sparsity analysis revealing that middle transformer layers
+                                         (L5–L9) achieve 60–62% quantization sparsity versus 45–55%              ratio 1.05×) versus 28.25 val PPL (train/val ratio 3.51×)
+                                         for boundary layers, establishing an actionable design princi-          for FP32, demonstrating that ternary quantization acts as
+                                         ple for non-uniform precision allocation. Our implementation            an implicit regularizer that prevents overfitting on small
+                                         and trained models are publicly available at https://github.com/        corpora. Cross-seed standard deviation is ±0.17 PPL
+                                         1nisharg/TernaryLM-Memory-Efficient-Language-Modeling.                  (seeds 42, 123), confirming stable optimization.
+                                            Index Terms—neural network quantization, 1-bit neural net-
+                                         works, language models, efficient deep learning, ternary quanti-     2) Downstream task transfer: Frozen-backbone fine-
+                                         zation, transformers.                                                   tuning on GLUE yields 82.47% F1 on MRPC surpassing
+                                                                                                                 DistilBERT (82.31%) despite TernaryLM using 55× less
+                                                               I. I NTRODUCTION                                  pretraining data and 88.92% accuracy on SST-2. This
+                                         The advent of large language models (LLMs) has revolu-                  demonstrates that 1.58-bit representations transfer effec-
+                                         tionized natural language processing, achieving unprecedented           tively to downstream tasks.
+                                         performance across tasks ranging from question answering to          3) Practical efficiency gains: Compared to the FP32
+                                         code generation [1], [2]. However, these advances come at               TernaryLM baseline of identical architecture, the 1.58-
+                                         substantial computational cost: a 7-billion parameter model             bit model achieves 2.4× memory reduction (498 MB
+                                         requires over 14GB of memory in half-precision (FP16) for-              vs 1,197 MB) and 4.0× storage reduction (132 MB vs
+                                         mat, while inference latency can exceed 100ms per token on              528 MB) with latency parity (9.41 ms vs 9.52 ms per
+                                         consumer hardware [3].                                                  token).
+                                            This computational barrier constrains deployment on edge          4) Layer-wise sparsity analysis: Per-layer profiling reveals
+                                         devices and embedded systems, while cloud deployment faces              that middle layers (L5–L9) achieve 60–62% weight spar-
+                                         economic pressure as inference costs scale with demand.                 sity under ternary quantization versus 48–55% for early
+                                            Quantization offers a principled solution by reducing numer-         layers and 45–52% for late layers. This non-uniform
+                                         ical precision of model weights and activations. Post-training          pattern provides an actionable design principle: boundary
+                                         quantization (PTQ) methods successfully compress models                 layers are more quantization-sensitive and benefit from
+                                         to 8-bit [3] or 4-bit [4], [5] representations with minimal             higher precision in mixed-precision architectures.
+                                         quality degradation. However, pushing quantization below 4           5) Cross-corpus training stability: Loss converges
+                                         bits typically causes severe performance collapse, particularly         smoothly across TinyStories, WritingPrompts, and
+     Shakespeare over 15 epochs, demonstrating that ternary       TABLE I: Comparison of TernaryLM with related quantization
+     STE optimization is robust to corpus entropy and             approaches. TernaryLM differs from BitNet b1.58 in threshold
+     vocabulary distribution.                                     strategy (τ = 0.5 · std(W ) vs. absmean), normalization (RM-
+                                                                  SNorm vs. SubLN), and training regime (single T4, 12.9M
+   The remainder of this paper is organized as follows: Sec-
+                                                                  tokens vs. thousand-GPU clusters, trillions of tokens).
+tion II reviews related work on neural network quantiza-
+tion and efficient language models. Section III details the       Method              Bits   Scale   Training   Threshold     Hardware
+TernaryLM architecture and training protocol. Section IV          GPTQ [4]              4    7–70B     PTQ         OBC        Multi-GPU
+presents experimental results including pre-training, fine-       AWQ [5]               4    7–70B     PTQ      Activ-aware   Multi-GPU
+tuning, and efficiency analysis. Section V provides in-depth      OneBit [15]           1      7B     Native       Sign       Multi-GPU
+analysis of quantization dynamics. Section VI concludes with      BitNet b1.58 [11]   1.58   3–70B    Native     Absmean      Multi-GPU
+discussion and future directions.                                 TernaryLM (Ours)    1.58   132M     Native    0.5·std(W)    Single T4
+                    II. R ELATED W ORK
+A. Post-Training Quantization
+Post-training quantization (PTQ) compresses pre-trained mod-      effective precision, training models up to 70B parameters on
+els by reducing weight and activation precision without re-       trillions of tokens.
+training. Early work established 8-bit integer quantization          These works demonstrate the possibility of 1-bit language
+as a practical compression technique with minimal accuracy        modeling at scale but leave several questions unanswered:
+loss [6]. For language models, LLM.int8() [3] introduced          Can 1-bit models succeed under resource constraints (single
+mixed-precision decomposition to handle outlier activations       GPU, moderate data)? Do quantized representations transfer
+that otherwise degrade quantized model quality.                   effectively to downstream tasks? What layer-wise patterns
+   Pushing to 4-bit precision, GPTQ [4] employs layer-wise        characterize successful quantization?
+optimal brain compression with second-order information,          D. Efficient Small Language Models
+while AWQ [5] identifies activation-aware scaling factors that    Complementary to quantization, research on small language
+protect salient weights from quantization error. These methods    models explores whether compact architectures can acquire
+achieve impressive compression ratios (4× over FP16) while        meaningful linguistic capabilities. TinyStories [12] demon-
+maintaining task performance on instruction-following bench-      strated that models under 50M parameters trained on synthetic
+marks.                                                            children’s stories exhibit coherent narrative generation, provid-
+   However, PTQ approaches struggle below 4 bits. The fun-        ing a controlled testbed for studying language acquisition.
+damental limitation is that quantization is applied after the        TinyLLaMA [13] scaled this to 1.1B parameters with op-
+model has learned representations optimized for full-precision    timized training recipes, while Phi-1.5 [14] emphasized data
+computation—forcing discrete approximation onto continuous        quality over quantity with carefully curated training corpora.
+learned weights introduces irreducible error that compounds       Our work combines insights from both quantization and effi-
+during autoregressive generation.                                 cient model design, applying native 1-bit training to the small
+B. Quantization-Aware Training                                    model regime.
+Quantization-aware training (QAT) addresses PTQ limitations       E. Comparison with Prior Work
+by incorporating quantization into the training process itself.
+                                                                  Table I positions TernaryLM relative to related approaches.
+The key challenge is gradient propagation through discrete
+                                                                  Unlike BitNet b1.58 which targets billion-scale models with
+operations. The straight-through estimator (STE) [7] approx-
+                                                                  massive compute, we focus on resource-constrained training
+imates gradients by treating the quantization function as
+                                                                  (single T4 GPU). Unlike PTQ methods, we train natively with
+identity during backpropagation, enabling optimization despite
+                                                                  quantization rather than approximating pre-trained weights.
+non-differentiable forward passes.
+   For computer vision, BinaryConnect [8] demonstrated that
+{−1, +1} weights suffice for image classification on CIFAR-                            III. M ETHODOLOGY
+10. XNOR-Net [9] extended this to ImageNet-scale classifi-        A. Architecture Overview
+cation by binarizing both weights and activations. However,       TernaryLM is a decoder-only transformer following the GPT
+these approaches relied on convolutional architectures and did    architecture family with modifications for stable quantized
+not address sequential modeling challenges.                       training. Table II summarizes the architectural configuration,
+C. 1-Bit Language Models                                          and Fig. 1 illustrates the end-to-end pipeline and transformer
+Recent work has begun exploring extreme quantization for          block internals.
+transformers. BitNet [10] introduced learnable scaling factors       Design rationale: We adopt Rotary Position Embeddings
+for 1-bit transformer training, demonstrating that {−1, +1}       (RoPE) [16] for improved length generalization. RMSNorm
+binary weights could achieve competitive perplexity on            [17] provides more stable gradients than LayerNorm for quan-
+moderate-scale language modeling. BitNet b1.58 [11] ex-           tized training by avoiding mean computation. We use mixed
+tended this to ternary {−1, 0, +1} quantization with 1.58-bit     activation functions (SiLU in attention projections, GELU in
+      TABLE II: TernaryLM architecture configuration.                Algorithm 1 TernaryLM Training Protocol
+      Component                        Configuration                 Require: Dataset D, epochs T , learning rate η
+                                                                      1: Initialize weights {W(ℓ) }L                 (ℓ) L
+                                                                                                     ℓ=1 , scales {α }ℓ=1
+      Transformer layers                       12
+      Hidden dimension dmodel                 768                     2: for t = 1 to T do
+      Attention heads                12 (head dim = 64)               3:    for each minibatch {xi }B i=1 ∼ D do
+      MLP expansion              2.67× (intermediate = 2048)          4:       // Ternary weight quantization
+      Position encoding           Rotary (RoPE, θ = 10000)            5:       for ℓ = 1 to L do
+      Normalization                 RMSNorm (ϵ = 10−6 )               6:
+                                                                                     (ℓ)
+                                                                                  Wq ← α(ℓ) · sign(W(ℓ) )
+      Activations               SiLU (attention), GELU (MLP)
+                                                                      7:       end for
+      Vocabulary                30,522 tokens (BERT uncased)
+      Context length                      512 tokens
+                                                                      8:       // Forward pass with quantized weights
+                                                                                                                    (ℓ)
+                                                                      9:       {zi }B
+                                                                                    i=1 ← Transformer({xi }; {Wq })
+      Total parameters                  132,021,378
+                                                                     10:       // ComputePBlanguage modeling loss
+                                                                     11:       L ← − B1 i=1 log Pθ (xi |x<i )
+                                                                     12:       // Backward pass with STE
+MLP) based on preliminary experiments showing improved
+                                                                     13:       Compute ∇W(ℓ) L ≈ ∇W(ℓ) L
+training dynamics.                                                                                         q
+                                                                     14:       // Update parameters
+B. Ternary Quantization                                              15:       Update (W(ℓ) , α(ℓ) ) with AdamW
+All linear projection matrices (query, key, value, output, and       16:    end for
+MLP layers) employ ternary quantization with learnable per-          17: end for
+layer scaling:                                                       18: return Trained model θ = {W(ℓ) , α(ℓ) }L     ℓ=1
+
+        Wq = α · sign(W),        sign(x) ∈ {−1, 0, +1}         (1)
+   where α ∈ R+ is a learnable scaling factor per layer, and           Training configuration:
+the sign function implements ternary quantization:                   • Batch size: 64 sequences × 512 tokens = 32K tokens/batch
+                                                                    • Gradient clipping: 1.0 max norm
+
+                          +1 if x > τ
+                                                                    • Label smoothing: 0.1
+                 sign(x) = 0      if |x| ≤ τ              (2)        • Epochs: 15 (full dataset coverage)
+                                                                     • Hardware: Single NVIDIA T4 GPU (16GB VRAM)
+                          
+                            −1 if x < −τ
+                          
+                                                                       Loss function: Standard autoregressive cross-entropy with
+  with threshold τ = 0.5 · std(W) computed per-layer. This
+                                                                     causal masking:
+adaptive threshold balances weight magnitude distribution
+                                                                                               N
+with sparsity induction.                                                                       X
+  Forward pass uses quantized weights:                                                  L=−          log Pθ (xi |x<i )            (5)
+                                                                                               i=1
+                  y = Wq x = α · sign(W)x                      (3)       Algorithm 1 details the complete training procedure.
+  Backward pass employs the straight-through estimator                                   IV. E XPERIMENTS
+(STE):                                                               A. Pre-training Results
+                   ∂L      ∂L
+                       ≈                           (4)               We evaluate language modeling quality using validation per-
+                  ∂W      ∂Wq
+                                                                     plexity:
+   This approximation treats ∇W sign(W) as identity, enabling                                   N
+                                                                                                                      !
+gradient flow through the quantization operation despite its                                 1 X
+                                                                                PPL = exp          − log P (xi |x<i )        (6)
+zero derivatives almost everywhere.                                                          N i=1
+   Exception layers: Embedding and output projection layers             Table III compares 1.58-bit TernaryLM against its FP32
+remain in full precision (FP32) to preserve lexical semantics.       counterpart — an architecturally identical model trained under
+Quantizing embeddings caused severe vocabulary collapse in           identical conditions, isolating the effect of quantization from
+preliminary experiments.                                             all other variables. The FP32 model achieves lower validation
+C. Training Protocol                                                 PPL (28.25) but exhibits severe overfitting: its training PPL
+Dataset: We use TinyStories [12], a synthetic corpus of              reaches 8.1 by epoch 15 while validation PPL is 28.25, a
+60M tokens comprising simple children’s narratives designed          train/val ratio of 3.51×. This overfitting is expected given that
+to probe basic grammar and compositional semantics. This             a 132M-parameter FP32 model trained on only 12.9M tokens
+controlled setting isolates quantization effects from data com-      is approximately 10× overparameterized. TernaryLM achieves
+plexity.                                                             a train/val ratio of 1.05× (train PPL 55.7, val PPL 58.42
+   Optimization: We employ AdamW [18] with β1 = 0.9,                 ±0.17), outperforming TinyStories-33M (62.40 PPL) despite
+β2 = 0.95, and weight decay λ = 10−5 . Learning rate follows         4× fewer parameters, with cross-seed std ±0.17 confirming
+a cosine schedule from 10−3 peak after 1000 warmup steps.            stable optimization.
+                                                               Fig. 1: TernaryLM model architecture
+
+TABLE III: Pre-training results on TinyStories validation
+set. The primary baseline is FP32 TernaryLM - identical
+architecture, identical data, identical hyperparameters; only the
+precision differs. Train PPL shown at epoch 15 to illustrate
+overfitting.
+    Model                               Params   Precision   Train PPL    Val PPL ↓
+    FP32 TernaryLM (primary baseline)   132M      FP32          8.1          28.25
+    TernaryLM (1.58-bit, Ours)          132M     1.58-bit      55.7      58.42 ±0.17†
+    GPT-2 Small                         124M       FP32         —           52.31
+    TinyLLaMA-100M                      100M       FP16         —           54.12
+    TinyStories-33M                      33M       FP16         —           62.40
+
+†
+  Cross-seed std from seeds 42 and 123 (5-epoch runs); full 15-epoch run achieves
+58.42.
+Note: FP32 TernaryLM overfits severely (train/val ratio 3.51×) due to ∼10×
+overparameterization. Ternary model train/val ratio 1.05×, consistent with discrete
+weights acting as an implicit regularizer.
+                                                                                        Fig. 2: Training loss convergence for TernaryLM across three
+                                                                                        different datasets (TinyStories, WritingPrompts and Shake-
+                                                                                        speare), demonstrating stable optimization under 1-bit ternary
+   Figure 2 shows training dynamics. Loss decreases monoton-                            quantization.
+ically from 7.35 to 4.02 over 15 epochs without divergence
+or oscillation, confirming that our STE-based optimization                              all three corpora. WritingPrompts and Shakespeare converge
+with RMSNorm achieves stable convergence despite discrete                               more slowly due to higher entropy, but optimization remains
+weight constraints.                                                                     stable throughout all 15 epochs, confirming that our training
+B. Training Stability Across Datasets                                                   protocol generalizes across varied linguistic domains.
+To verify that stable optimization is not specific to the low-                          C. Downstream Fine-tuning
+entropy TinyStories corpus, we train TernaryLM on two ad-                               We evaluate downstream transfer by fine-tuning on GLUE
+ditional datasets with distinct linguistic characteristics: Writ-                       benchmark tasks [20]. For all experiments, we freeze the
+ingPrompts [19], a dataset of longer creative narratives with                           quantized backbone and train only a task-specific classifier
+higher lexical and structural diversity and and Shakespeare,                            head (768-dim hidden layer with Tanh activation).
+a classical literary corpus featuring archaic vocabulary and                               MRPC (Paraphrase Detection): TernaryLM achieves
+poetic structure.                                                                       82.47% F1, surpassing DistilBERT (82.31%) and exceeding
+   Figure 2 shows smooth, monotonic loss decrease across                                TinyBERT (80.45%) despite using 55× less pretraining data
+TABLE IV: Fine-tuning results on GLUE benchmark tasks
+(frozen-backbone protocol). TernaryLM is pretrained on
+TinyStories (12.9M tokens); DistilBERT and TinyBERT are
+pretrained on BookCorpus + Wikipedia (3.3B tokens, 55×
+more data). Performance gaps reflect both quantization and
+pretraining data quantity and cannot be attributed to quantiza-
+tion alone. BERT-Base is listed as an upper bound only.
+    Model                              MRPC F1              SST-2 Acc      CoLA MCC          Avg         Pretrain Data
+    TernaryLM (1.58-bit, Ours)              82.47             88.92             47.23       72.87        12.9M tokens
+    DistilBERT†                             82.31             91.12             51.32       74.92        3.3B tokens      Fig. 3: Memory and latency comparison between TernaryLM
+    TinyBERT†                               80.45             89.67             48.91       73.01        3.3B tokens
+    BERT-Base†‡                             84.98             92.43             56.78       78.06        3.3B tokens
+                                                                                                                          and full-precision baselines.
+†
+  These models use 55× more pretraining data; comparison isolates efficiency, not
+quantization effect alone.
+‡
+  BERT-Base is an encoder model included as an upper bound reference, not a direct
+baseline.
+Key result: TernaryLM achieves 82.47% MRPC F1, surpassing DistilBERT (82.31%)
+despite 55× less pretraining data.
+
+
+
+TABLE V: Efficiency comparison on NVIDIA T4 GPU (batch
+size 1, sequence length 512). All models share the identical
+132M decoder-only TernaryLM architecture; only precision
+differs. This isolates the efficiency effect of quantization from
+architecture differences.
+    Model                       Precision    Memory (MB)        Latency (ms/tok)    Throughput (tok/s)     Storage (MB)
+    FP32 TernaryLM (baseline)    FP32               1,197               9.52              105.0                528
+    1.58-bit TernaryLM (Ours)   1.58-bit             498                9.41              106.3                132
+    Reduction                      —                2.4×              ∼parity            ∼parity               4.0×
+                                                                                                                          Fig. 4: Per-layer sparsity scores across transformer depth.
+Note: Latency parity is expected because our implementation uses standard CUDA
+kernels. Specialized ternary XNOR+popcount kernels would yield further speedups and
+                                                                                                                          Middle layers (L5-L9) exhibit highest quantization friendliness
+are a natural hardware-level next step [11].                                                                              with 60-62% sparsity, while early/late layers show moderate
+                                                                                                                          45-55% sparsity.
+
+than either model. Relative to our FP32 TernaryLM baseline
+                                                                                                                          full-precision is infeasible.
+trained on identical data, this result demonstrates that ternary
+                                                                                                                             Latency: Per-token latency is 9.41 ms for the 1.58-bit
+(1.58-bit) representations preserve the semantic similarity in-
+                                                                                                                          TernaryLM versus 9.52 ms for the FP32 baseline, achiev-
+formation required for paraphrase detection. The gap to BERT-
+                                                                                                                          ing near-parity. Latency parity is expected: our implemen-
+Base (84.98%) conflates quantization and data quantity effects
+                                                                                                                          tation uses standard CUDA matrix multiply kernels rather
+and is not an appropriate measure of quantization cost.
+                                                                                                                          than specialized XNOR+popcount ternary kernels. Hardware-
+   SST-2 (Sentiment Analysis): TernaryLM achieves 88.92%
+                                                                                                                          optimized ternary arithmetic remains an open engineering
+accuracy, within 0.75 points of TinyBERT (89.67%) despite
+                                                                                                                          challenge and is identified as a key future direction.
+using 55× less pretraining data. Binary sentiment classification
+                                                                                                                             Storage: Weights drop from 528 MB to 132 MB (4.0×
+proves relatively robust to ternary quantization.
+                                                                                                                          reduction), enabling efficient on-device distribution.
+   CoLA (Linguistic Acceptability): The largest gap appears
+on CoLA (47.23% vs 56.78% MCC), suggesting that fine-                                                                                     V. Q UANTIZATION A NALYSIS
+grained grammaticality judgments are more sensitive to quanti-                                                            A. Layer-wise Sparsity Patterns
+zation noise. This aligns with the intuition that subtle syntactic
+features require higher precision representations.                                                                        To understand how quantization affects different network
+                                                                                                                          components, we analyze per-layer sparsity—the fraction of
+   Overall, 1.58-bit representations transfer effectively to
+                                                                                                                          weights quantized to zero. Figure 4 visualizes these patterns.
+downstream tasks. A fair quantization cost assessment re-
+                                                                                                                             Some of the major findings were: Middle layers (L5–L9)
+quires the FP32 TernaryLM baseline on identical data, which
+                                                                                                                          achieve 60–62% sparsity (abstract semantic features tolerating
+confirms a modest downstream penalty alongside substantial
+                                                                                                                          discrete representation), early layers (L1–L4) show 48–55%
+memory savings.
+                                                                                                                          (syntactic processing), late layers (L10–L12) show 45–52%
+D. Efficiency Analysis                                                                                                    (output-adjacent precision sensitivity), and the embedding
+Table V presents runtime efficiency measurements on an                                                                    layer shows 35% (motivating full-precision retention)
+NVIDIA T4 GPU. Key findings:                                                                                                 These patterns directly inform a mixed-precision design
+  Memory: The 1.58-bit model requires 498 MB versus 1,197                                                                 principle: apply ternary precision to high-sparsity middle lay-
+MB for FP32—a 2.4× reduction enabling deployment where                                                                    ers and FP16 to sensitive boundary layers, preserving 60% of
+               Weight Distribution Evolution During Training                         severely degrades quality (72.18 PPL). The zero value provides
+                                                                                     essential representational flexibility.
+                         Epoch 1                              Epoch 5                   Quantized embeddings: The most severe degradation
+          20                                                                         (89.54 PPL) confirms that vocabulary semantics require full
+          15                                    20                                   precision to avoid token collapse.
+Density
+
+
+
+
+          10                                                                         D. Generation Quality Analysis
+                                                10
+           5                                                                         We evaluate generation quality using nucleus sampling (p =
+           0                                     0                                   0.9, temperature = 0.8) across corpora of increasing linguis-
+                0.050 0.025 0.000 0.025 0.050        0.050 0.025 0.000 0.025 0.050   tic complexity, reporting results honestly including observed
+                         Epoch 10                             Epoch 15               failure modes.
+          30                                    40                                    TinyStories — Fluent (in-domain)
+                                                30
+Density
+
+
+
+
+          20                                                                          “Once upon a time, there was a little girl named Lily. She
+                                                20                                    liked to play in the garden with her dog Max. One day, Lily
+          10                                    10                                    found a beautiful flower. She picked it and showed it to her
+           0                                     0                                    mom. Her mom smiled and said it was very pretty.”
+                0.050 0.025 0.000 0.025 0.050        0.050 0.025 0.000 0.025 0.050
+                       Weight Value                         Weight Value             On TinyStories prompts, TernaryLM produces fluent, gram-
+Fig. 5: Evolution of weight distributions during training at                         matically correct narratives. This is consistent with the model’s
+epochs 1, 5, 10, and 15, showing convergence toward ternary                          training domain and its near-zero overfitting (train/val ratio
+clustering.                                                                          1.05×).
+                                                                                      WritingPrompts — Degraded (out-of-domain)
+ TABLE VI: Ablation study on TernaryLM design choices.                                “She never imagined that today would change her life. There
+                   Configuration                            Val PPL ↓
+                                                                                      was the first time to be heard the only one. We had to take
+                                                                                      the day of the sun through the front door.”
+                   TernaryLM (full)                            58.42
+                                                                                     On WritingPrompts, quality degrades measurably. The sec-
+                     w/o learnable α                           67.31
+                     w/o RMSNorm (use LayerNorm)               63.85                 ond and third sentences above are semantically incoherent—
+                     w/o label smoothing                       61.23                 we acknowledge this directly. This degradation is consistent
+                     w/ binary {−1, +1} only                   72.18                 with the sparsity analysis: output-adjacent layers (L10–L12)
+                     w/ quantized embeddings                   89.54                 show lower quantization compatibility (45–52%), and higher-
+                                                                                     entropy open-ended narratives expose the limits of 1.58-bit
+                                                                                     weight resolution.
+memory savings while improving high-entropy generation —
+                                                                                      Shakespeare — Surface cues only (out-of-domain)
+the strongest avenue for follow-on work.
+                                                                                      “O Romeo, Romeo! Why the duke commands, and yet I
+B. Weight Distribution Evolution                                                      would— What! The king, ‘tis so decreed. My lord, I pray
+Figure 5 shows how weight distributions evolve during train-                          thee, stake my life; For what in thee I know, I must.”
+ing. Initially, weights follow standard initialization (near-
+                                                                                     On Shakespeare, the model produces surface-level stylistic
+Gaussian). As training progresses, the distribution develops
+                                                                                     cues (archaic vocabulary, iambic fragments) but chains clauses
+three distinct modes corresponding to {−1, 0, +1} quantiza-
+                                                                                     inconsistently. This is pastiche rather than coherent verse, and
+tion targets. By epoch 15, weights cluster tightly around these
+                                                                                     we report it as such.
+ternary values with minimal intermediate values.
+   This organic clustering confirms the network genuinely                            In summary, TernaryLM suits low-entropy structured domains;
+adapts to the discrete constraint.                                                   degradation on open-ended generation is an expected, bounded
+C. Ablation Studies                                                                  limitation of extreme weight compression.
+Table VI presents ablation results:                                                                         VI. C ONCLUSION
+   Learnable scaling (α): Removing per-layer scaling factors                         We presented TernaryLM, a 132M-parameter transformer na-
+degrades PPL by 8.89 points. Adaptive scaling is crucial for                         tively trained with ternary (1.58-bit) quantization as an empir-
+accommodating layer-wise activation magnitude differences.                           ical study of resource-constrained low-bit training. Against an
+   RMSNorm: Switching to LayerNorm increases PPL by                                  identical FP32 baseline, TernaryLM achieves 58.42 val PPL
+5.43 points. RMSNorm’s simpler normalization (no mean sub-                           (train/val ratio 1.05× vs 3.51× for FP32), 82.47% MRPC F1
+traction) provides more stable gradients for discrete weights.                       surpassing DistilBERT despite 55× less data, and 2.4×/4.0×
+   Label smoothing: Mild degradation (2.81 points) without                           inference memory/storage reduction.
+smoothing, which helps prevent overconfident predictions that                           Layer-wise sparsity analysis reveals non-uniform quanti-
+amplify quantization error.                                                          zation sensitivity: middle layers (L5–L9) achieve 60–62%
+   Binary vs ternary: Restricting to {−1, +1} (no zeros)                             weight sparsity under ternary quantization versus 45–55% for
+boundary layers. This is not merely descriptive—it directly                      [4] E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh, “Gptq: Accurate
+informs a mixed-precision design principle: apply ternary                            post-training quantization for generative pre-trained transformers,” arXiv
+                                                                                     preprint arXiv:2210.17323, 2023.
+precision to high-sparsity middle layers and higher precision                    [5] J. Lin, J. Tang, H. Tang, S. Yang, X. Dang, and S. Han, “Awq:
+to sensitive boundary layers. We identify this as the most                           Activation-aware weight quantization for llm compression and accel-
+impactful direction for follow-on work, capable of narrowing                         eration,” arXiv preprint arXiv:2306.00978, 2023.
+                                                                                 [6] B. Jacob, S. Kligys, B. Chen, M. Zhu, M. Tang, A. Howard, H. Adam,
+the train/val PPL gap while retaining most efficiency gains.                         and D. Kalenichenko, “Quantization and training of neural networks
+   Limitations: Our study focuses on a controlled setting                            for efficient integer-arithmetic-only inference,” Proceedings of the IEEE
+(TinyStories, 12.9M training tokens, 132M parameters). The                           conference on computer vision and pattern recognition, pp. 2704–2713,
+                                                                                     2018.
+TinyStories corpus is low-entropy synthetic text; zero-shot                      [7] Y. Bengio, N. Léonard, and A. Courville, “Estimating or propagating
+transfer to higher-entropy domains such as WikiText-103                              gradients through stochastic neurons for conditional computation,” arXiv
+yields substantially higher perplexity for both ternary and                          preprint arXiv:1308.3432, 2013.
+                                                                                 [8] M. Courbariaux, Y. Bengio, and J.-P. David, “Binaryconnect: Training
+FP32 models due to domain mismatch, confirming that the                              deep neural networks with binary weights during propagations,” in
+reported PPL numbers should be interpreted within the TinyS-                         Advances in neural information processing systems, 2015, pp. 3123–
+tories evaluation setting. Scaling to larger models and more                         3131.
+                                                                                 [9] M. Rastegari, V. Ordonez, J. Redmon, and A. Farhadi, “Xnor-net:
+diverse training corpora remains an important open direction.                        Imagenet classification using binary convolutional neural networks,” in
+Our implementation uses standard CUDA kernels; specialized                           European conference on computer vision. Springer, 2016, pp. 525–542.
+XNOR+popcount ternary kernels would yield further latency                       [10] H. Wang, S. Ma, L. Dong, S. Huang, H. Wang, L. Ma, F. Yang, R. Wang,
+                                                                                     Y. Wu, and F. Wei, “Bitnet: Scaling 1-bit transformers for large language
+improvements.                                                                        models,” arXiv preprint arXiv:2310.11453, 2023.
+   Future directions: (1) Implementing the mixed-precision                      [11] S. Ma, H. Wang, L. Ma, L. Wang, W. Wang, S. Huang, L. Dong,
+                                                                                     R. Wang, J. Xue, and F. Wei, “The era of 1-bit llms: All large language
+architecture (FP16 boundary layers, ternary middle layers);                          models are in 1.58 bits,” arXiv preprint arXiv:2402.17764, 2024.
+(2) scaling to larger models and diverse corpora; (3) devel-                    [12] R. Eldan and Y. Li, “Tinystories: How small can language models be and
+oping XNOR+popcount ternary kernels for latency gains; (4)                           still speak coherent english?” arXiv preprint arXiv:2305.07759, 2023.
+                                                                                [13] P. Zhang, G. Liu, J. Lu, Z. Zhang, and W. Shen, “Tinyllama: An open-
+extending to vision and multimodal architectures.                                    source small language model,” arXiv preprint arXiv:2401.02385, 2024.
+   Our results establish native 1.58-bit ternary quantization as                [14] Y. Li, S. Bubeck, R. Eldan, A. Del Giorno, S. Gunasekar, and Y. T. Lee,
+a practical paradigm for efficient language modeling under                           “Textbooks are all you need,” arXiv preprint arXiv:2306.11644, 2023.
+                                                                                [15] Y. Xu, X. Han, Z. Yang, S. Wang, Q. Zhu, Z. Liu, W. Liu, and
+resource constraints, with clear empirical evidence that the                         M. Sun, “OneBit: Towards extremely low-bit large language models,”
+precision budget can be allocated non-uniformly across trans-                        in Advances in Neural Information Processing Systems, 2024.
+former depth in a principled, data-driven manner.                               [16] J. Su, Y. Lu, S. Pan, A. Murtadha, B. Wen, and Y. Liu, “Roformer: En-
+                                                                                     hanced transformer with rotary position embedding,” Neurocomputing,
+                             R EFERENCES                                             vol. 568, p. 127063, 2024.
+                                                                                [17] B. Zhang and R. Sennrich, “Root mean square layer normalization,”
+ [1] T. Brown, B. Mann, N. Ryder, M. Subbiah, J. D. Kaplan, P. Dhariwal,
+                                                                                     Advances in Neural Information Processing Systems, vol. 32, 2019.
+     A. Neelakantan, P. Shyam, G. Sastry, A. Askell et al., “Language mod-
+                                                                                [18] I. Loshchilov and F. Hutter, “Decoupled weight decay regularization,”
+     els are few-shot learners,” Advances in neural information processing
+                                                                                     arXiv preprint arXiv:1711.05101, 2017.
+     systems, vol. 33, pp. 1877–1901, 2020.
+                                                                                [19] A. Fan, M. Lewis, and Y. Dauphin, “Hierarchical neural story genera-
+ [2] H. Touvron, T. Lavril, G. Izacard, X. Martinet, M.-A. Lachaux,
+                                                                                     tion,” in Proceedings of the 56th Annual Meeting of the Association for
+     T. Lacroix, B. Rozière, N. Goyal, E. Hambro, F. Azhar et al.,
+                                                                                     Computational Linguistics (Volume 1: Long Papers), 2018, pp. 889–898.
+     “Llama: Open and efficient foundation language models,” arXiv preprint
+                                                                                [20] A. Wang, A. Singh, J. Michael, F. Hill, O. Levy, and S. R. Bowman,
+     arXiv:2302.13971, 2023.
+                                                                                     “Glue: A multi-task benchmark and analysis platform for natural lan-
+ [3] T. Dettmers, M. Lewis, Y. Belkada, and L. Zettlemoyer, “Llm.int8(): 8-
+                                                                                     guage understanding,” in Proceedings of the 2018 EMNLP Workshop
+     bit matrix multiplication for transformers at scale,” Advances in Neural
+                                                                                     BlackboxNLP: Analyzing and Interpreting Neural Networks for NLP,
+     Information Processing Systems, vol. 35, pp. 30 318–30 332, 2022.
+                                                                                     2018, pp. 353–355.
+

@@ -1,0 +1,1623 @@
+                                                                                     The Skellam Mechanism for
+                                                                              Differentially Private Federated Learning
+                                                                                       Naman Agarwal∗                                  Peter Kairouz†                              Ziyu Liu‡
+
+
+                                                                                                                                      Abstract
+arXiv:2110.04995v2 [cs.LG] 29 Oct 2021
+
+
+
+
+                                                      We introduce the multi-dimensional Skellam mechanism, a discrete differential privacy mechanism
+                                                  based on the difference of two independent Poisson random variables. To quantify its privacy guarantees,
+                                                  we analyze the privacy loss distribution via a numerical evaluation and provide a sharp bound on the Rényi
+                                                  divergence between two shifted Skellam distributions. While useful in both centralized and distributed
+                                                  privacy applications, we investigate how it can be applied in the context of federated learning with
+                                                  secure aggregation under communication constraints. Our theoretical findings and extensive experimental
+                                                  evaluations demonstrate that the Skellam mechanism provides the same privacy-accuracy trade-offs as
+                                                  the continuous Gaussian mechanism, even when the precision is low. More importantly, Skellam is closed
+                                                  under summation and sampling from it only requires sampling from a Poisson distribution – an efficient
+                                                  routine that ships with all machine learning and data analysis software packages. These features, along
+                                                  with its discrete nature and competitive privacy-accuracy trade-offs, make it an attractive practical
+                                                  alternative to the newly introduced discrete Gaussian mechanism.
+
+
+                                         1        Introduction
+                                         The Gaussian mechanism is the workhorse for a multitude of differentially private learning algorithms
+                                         [46, 10, 1]. While simple enough for mathematical reasoning and privacy accounting analyses, its continuous
+                                         nature presents a number of challenges in practice. For example, it cannot be exactly represented on finite
+                                         computers, making it prone to numerical errors that can break its privacy guarantees [35]. Moreover, it cannot
+                                         be used in distributed learning settings with cryptographic multi-party computation primitives involving
+                                         modular arithmetic, such as secure aggregation [12, 11]. To address these shortcomings, the binomial and
+                                         (distributed) discrete Gaussian mechanisms were recently introduced [19, 2, 15, 25]. Unfortunately, both
+                                         have their own drawbacks: the privacy loss for the binomial mechanism can be infinite with a non-zero
+                                         probability, and the discrete Gaussian: (a) is not closed under summation (i.e. sum of discrete Gaussians is
+                                         not a discrete Gaussian), complicating analysis in distributed settings and leading to a performance worse
+                                         than continuous Gaussian in the highly distributed, low-noise regime [25]; (b) requires a sampling algorithm
+                                         that is not shipped with mainstream machine learning or data analysis software packages, making it difficult
+                                         for engineers to use it in production settings (naïve implementations may lead to catastrophic privacy errors).
+                                             Our contributions To overcome these limitations, we introduce and analyze the multi-dimensional
+                                         Skellam mechanism, a mechanism based on adding noise distributed according to the difference of two
+                                         independent Poisson random variables. The Skellam noise is closed under summation (i.e. sums of Skellam
+                                         random variables is again Skellam distributed) and can be sampled from easily – efficient Poisson samplers
+                                         are widely available in numerical software packages. Being discrete in nature also means that it can mesh
+                                         well cryptographic protocols and can lead to communication savings.
+                                             To analyze the privacy guarantees of the Skellam mechanism and compare it with other mechanisms, we
+                                             ∗ Google Research   . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . namanagarwal@google.com
+                                             † Google Research  . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . kairouz@google.com
+                                             ‡ Carnegie Mellon University. Work done while at Google Research. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ziyuliu@cs.cmu.edu
+
+                                               Alphabetical authorship. Published at the 35th Conference on Neural Information Processing Systems (NeurIPS 2021).
+
+
+
+                                                                                                                                             1
+provide a numerical evaluation of the privacy loss random variable and prove a sharp bound on the Rényi
+divergence between two shifted Skellam distributions. Our careful analysis shows that for a multi-dimensional
+query function with `1 sensitivity ∆1 and `2 sensitivity ∆2 , the Skellam mechanism with variance
+                                                                                                  µ achieves
+                                                               α∆2          (2α−1)∆2 +6∆1 3∆1
+(α, ε(α)) Rényi differential privacy (RDP) [36] for ε(α) ≤ 2µ + min              4µ2     , 2µ (see Theorem
+3.5). This implies that the RDP guarantees are at most 1 + O (1/µ) times worse than those of the Gaussian
+mechanism.
+    To analyze the performance of the Skellam mechanism in practice, we consider a differentially private
+and communication constrained federated learning (FL) setting [26] where the noise is added locally to the
+d-dimensional discretized client updates that are then summed securely via a cryptographic protocol, such as
+secure aggregation (SecAgg) [11, 12]. We provide an end-to-end algorithm that appropriately discretizes the
+data and applies the Skellam mechanism along with modular arithmetic to bound the range of the data and
+communication costs before applying SecAgg.
+    We show on distributed mean estimation and two benchmark FL datasets, Federated EMNIST [14] and
+Stack Overflow [8], that our method can match the performance of the continuous Gaussian baseline under
+tight privacy and communication budgets, despite using generic RDP amplification via sampling [51] for
+our approach and the precise RDP analysis for the subsampled Gaussian mechanism [37]. Our method is
+implemented in TensorFlow Privacy [32] and TensorFlow Federated [24] and will be open-sourced.1 While we
+mostly focus on FL applications, the Skellam mechanism can also be applied in other contexts of learning
+and analytics, including centralized settings.
+    Related work The Skellam mechanism was first introduced in the context of computational differential
+privacy from lattice-based cryptography [49] and private Bayesian inference [45]. However, the privacy
+analyses in the prior work do not readily extend to the multi-dimensional case, and they give direct bounds
+for pure or approximate DP which makes only advanced composition theorems [28, 22] directly applicable in
+learning settings where the mechanism is applied many times. For example, the guarantees from [49] lead to
+poor accuracy-privacy trade-offs as demonstrated in Fig. 1. Moreover, we show in Section 3.1 that extending
+the direct privacy analysis to the multi-dimensional setting is non-trivial because the worst-case neighboring
+dataset pair is unknown in this case. For these reasons, our tight privacy analysis via a sharp RDP bound
+makes the Skellam mechanism practical for learning applications for the first time. These guarantees (almost)
+match those of the Gaussian mechanism and allow us to use generic RDP amplification via subsampling
+methods [51].
+    The closest mechanisms to Skellam are the binomial [2, 19] and the discrete Gaussian mechanisms [15, 25].
+The binomial mechanism can (asymptotically) match the continuous Gaussian mechanism (when properly
+scaled). However, it does not achieve Rényi or zero-concentrated DP [36, 13] and has a privacy loss that can be
+infinite with a non-zero probability, leading to catastrophic privacy failures. The discrete Gaussian mechanism
+yields Rényi DP and can be applied to distributed settings [25], but it requires a sampling algorithm that is
+not yet available in data analysis software packages despite being explored in the lattice-based cryptography
+community (e.g., [43, 18, 38]). The discrete Gaussian is also not closed under summation and the divergence
+can be large in highly distributed low-noise settings (e.g. quantile estimation [6] and federated analytics [42]),
+which causes privacy degradation. See the end of Section 4 for more discussion.
+
+
+2      Preliminaries
+We begin by providing a formal definition for (ε, δ)-differential privacy (DP) [20].
+Definition 2.1 (Differential Privacy). For ε, δ ≥ 0, a randomized mechanism M satisfies (ε, δ)-DP if for all
+neighboring datasets D, D0 and all S in the range of M , we have that
+
+                                    P (M (D) ∈ S) ≤ eε P (M (D0 ) ∈ S) + δ,
+
+where D and D0 are neighboring pairs if they can be obtained from each other by adding or removing all the
+    1 https://github.com/google-research/federated/tree/master/distributed_dp
+
+
+
+
+                                                        2
+records that belong to a particular user.
+   In our experiments we consider user-level differential privacy – i.e., D and D0 are neighboring pairs if
+one of them can be obtained from the other by adding or removing all the records associated with a single
+user [33]. This is stronger than the commonly-used notion of item level privacy where, if a user contributes
+multiple records, only the addition or removal of one record is protected.
+   We also make use of Rényi differential privacy (RDP) [36] which allows for tight privacy accounting.
+Definition 2.2 (Rényi Differential Privacy). A mechanism M satisfies (α, ε)-RDP if for any two neighboring
+datasets D, D0 , we have that Dα (M (D), M (D0 )) ≤ ε where Dα (P, Q) is the Rényi divergence between P and
+Q and is given by
+                                                 α                      "       α−1 #!
+                            1                P (x)            1                  P (x)
+             Dα (P, Q) ,       log Ex∼Q                   =        log Ex∼P                    .
+                          α−1                Q(x)           α−1                  Q(x)
+
+    A closely related privacy notion is zero-concentrated DP (zCDP) [21, 13]. In fact, 12 ε2 -zCDP is equivalent
+to simultaneously satisfying an infinite family of RDP guarantees, namely (α, 21 ε2 α)-Rényi differential privacy
+for all α ∈ (1, ∞). The following conversion lemma from [13, 15, 7] relates RDP to (ε, δ)-DP.
+Lemma 2.3. If M satisfies (α, ε)-RDP, then, for any δ > 0, M satisfies (εDP (δ), δ)-DP, where
+
+                                                          log(1/αδ)
+                                     εDP (δ) = inf ε +              + log(1 − 1/α).
+                                                 α>1        α−1
+   For any query function f , we define the ∆p sensitivity as maxD,D0 kf (D) − f (D0 )kp , where D and D0 are
+neighboring pairs differing by adding or removing all the records from a particular user. We also include
+the RDP guarantees of the discrete Gaussian mechanism (same RDP guarantees as the continuous Gaussian
+mechanism) to which we compare our method.
+Definition 2.4 (The Discrete Gaussian Mechanism [15]). Given an integer-valued query f (D) ∈ Zd and
+noise variance µ, the Discrete Gaussian (DGaussian) Mechanism is given by
+
+                                            f (D) + Z, where Z ∼ NZ (0, µ),
+
+and NZ (0, µ) denotes the discrete Gaussian distribution defined in Equation (1) of [15]. The discrete Gaussian
+                         α∆2
+mechanism achieves (α, 2µ2 )-Rényi DP.
+
+
+3     The Skellam Mechanism
+We begin by presenting the definition of the Skellam distribution, which is the basis of the Skellam Mechanism
+for releasing integer ranged multi-dimensional queries.
+Definition 3.1 (Skellam Distribution). The multidimensional Skellam distribution Sk∆,µ over Zd with mean
+∆ ∈ Zd and variance µ is given with each coordinate Xi distributed independently as
+
+                                    Xi ∼ Sk∆i ,µ with P (Xi = k) = e−µ Ik−∆i (µ),
+
+    for k ∈ Z. Here, Iν (x) is the modified Bessel function of the first kind. A key property of Skellam random
+variables which motivates their use in DP is that they are closed under summation, i.e. let X1 ∼ Sk∆1 ,µ1 and
+X2 ∼ Sk∆2 ,µ2 then X1 + X2 ∼ Sk∆1 +∆2 ,µ1 +µ2 . This follows from the fact that a Skellam random variable X
+can be obtained by taking the difference between two independent Poisson random variables with means µ.2
+We are now ready to introduce the Skellam Mechanism.
+   2 We only consider the symmetric version of Skellam, but it is often more generally defined as the difference of independent
+
+Poisson random variables with different variances.
+
+
+                                                              3
+Definition 3.2 (The Skellam Mechanism). Given an integer-valued query f (D) ∈ Zd , we define the Skellam
+Mechanism as
+                                 Sk0,µ (f (D)) = f (D) + Z, where Z ∼ Sk0,µ ,
+                                                                                 
+and the total `2 error of the mechanism is bounded by E k Sk0,µ (f (D)) − f (D)k22 ≤ dµ.
+    The Skellam mechanism was first introduced in [49] for the scalar case. As our goal is to apply the
+Skellam mechanism in the learning context, we have to address the following challenges. (1) Tight privacy
+compositions: Learning algorithms are iterative in nature and require the application of the DP mechanism
+many times (often > 1000). The current direct approximate DP analysis in [49] can be combined with
+advanced composition (AC) theorems [28, 22] but that leads to poor privacy-accuracy trade-offs (see Fig. 1).
+(2) Privacy analysis for multi-dimensional queries: In learning algorithms, the differentially private queries
+are multi-dimensional (where the dimension equals the number of model parameters, typically ≥ 106 ).
+Using composition theorems lead to poor accuracy-privacy trade-offs and a direct extension of approximate
+DP guarantee [49] for the multi-dimensional case leads to a strong dependence on `1 sensitivity which is
+prohibitively large in high dimensions. (3) Data discretization: The gradients are naturally continuous vectors
+but we would like to apply an integer based mechanism. This requires properly discretizing the data while
+making sure that the norm of the vectors (sensitivity of the query) is preserved. We will tackle challenges (1)
+and (2) in the remainder of this section and leave (3) for the next section.
+
+3.1     Tight Numerical Accounting via Privacy Loss Distributions
+We begin by defining the notion of privacy loss
+distributions (PLDs).                                                               d = 1, 2 = 1, 2 = 100
+                                                                                                              Gaussian (AC)
+Definition 3.3 (Privacy Loss Distribution).                                                                   Gaussian (RDP)
+                                                                       102
+                                                   Privacy ( = 10 6)
+
+
+
+
+For a multi-dimensional discrete privacy mech-                                                                Gaussian (PLD)
+anism M and neighboring datasets D, D0 ,                                                                      DGaussian (AC)
+for  any x ∈ Zd , we define f (x) =                                  101                                    DGaussian (RDP)
+      P (M (D)=x)                                                                                             DGaussian (PLD)
+log   P (M (D 0 )=x)   . The privacy loss random                                                              Skellam (AC)
+variable of M at (D, D0 ) is ZD,D0 = f (M (D))                         100                                    Skellam (RDP)
+[22]. The privacy loss distribution (PLD) of                                                                  Skellam (PLD)
+M , denoted by PLDD,D0 , is the distribution of                              0    50    100 150 200 250 300
+ZD,D0 .                                                                                 Number of Steps T
+    The PLD of a mechanism M can be used Figure 1: Comparing privacy compositions across various
+to characterize its (ε, δ)-DP guarantees. mechanisms and accounting methods.
+Lemma 3.4. A mechanismM is (ε, δ)-DP     if
+and only if δ ≥ EZ∼PLDD,D0 1 − eε−Z + for all neighboring datasets D, D0 where [x]+ = max(0, x).
+                                   
+
+    When a mechanism M is applied T times on a dataset, the overall PLD of the composed mechanism at
+(D, D0 ) is the T -fold convolution of PLDD,D0 [22]. Since discrete convolutions can be computed efficiently
+using fast Fourier transforms (FFTs) and the expectation in Lemma 3.4 can be numerically approximated,
+PLDs are attractive for tight numerical accounting [30, 34, 17]. Applying the above to the Skellam mechanism,
+a direct calculation shows that with Xi are i.i.d. according to Sk0,µ ,
+                                                 d                                              
+                                                 X                           IXi −f (D)i (µ)
+                                       ZD,D0 =               log                                     .
+                                                 i=1
+                                                                             IXi −f (D0 )i (µ)
+
+When d = 1, it suffices to look at Z = log(IX−∆ (µ)/IX (µ)), where ∆ = maxD,D0 |f (D) − f (D0 )| and
+X ∼ Sk0,µ . Since X has a discrete and symmetric probability distribution and the log function is monotonic,
+the distribution of Z can be easily characterized. This gives us a tight numerical accountant for the Skellam
+
+
+                                                                         4
+mechanism in the scalar case, which we use to compare it with both the Gaussian and discrete Gaussian
+mechanisms. Fig. 1 shows this comparison, highlighting the competitiveness of the Skellam mechanism and
+the problem of combining the direct analysis of [49] with advanced composition (AC) theorems. When d > 1,
+there are combinatorially many ZD,D0 ’s that need to be considered, even when the `2 sensitivity of f (D) is
+bounded. The discrete Gaussian mechanism faces a similar issue (see Theorem 15 of [15]). To provide a tight
+privacy analysis in the multi-dimensional case, we prove a bound on the RDP guarantees of the Skellam
+mechanism in the next subsection. Fig. 1 and 2 show that our bound is tight and the competitiveness of the
+Skellam mechanism in high dimensions.
+
+3.2     Tight Accounting via Rényi Differential Privacy
+The following theorem states our main theoretical result, providing a relatively sharp bound on the RDP
+properties for the Skellam machanism.
+Theorem 3.5. For α ∈ Z, α > 1 and sensitivity ∆ ∈ Z, the Skellam Mechanism is (α, ε)-RDP with
+
+                                 α∆2            (2α − 1)∆2 + 6∆ 3∆
+                                                                     
+                          ε(α) ≤       + min                     ,      ,                                                (3.1)
+                                   2µ                  4µ2         2µ
+                                                                                                               2
+    To remind the reader in comparison, the Gaussian mechanism is (α, ε)-RDP with ε(α) = α∆   2µ . The bound
+we provide is at most 1 + O(1/µ) worse than the bound for the Gaussian, which is negligible for all practical
+choices of µ, especially as the privacy requirements increase.3 Next we show a simple corollary which follows
+via the independent composition of RDP across dimensions.
+Corollary 3.6. The multi-dimensional Skellam Mechanism is (α, ε)-RDP with
+
+                                  α∆22         (2α − 1)∆22 + 6∆1 3∆1
+                                                                     
+                           ε(α) ≤      + min                     ,      .                                                (3.2)
+                                   2µ                 4µ2          2µ
+where ∆1 and ∆2 are the `1 and `2 sensitivities respectively.
+
+3.2.1    Proof Overview for Theorem 3.5
+In this subsection, we provide the proof of Theorem 3.5 assuming a technical bound on the ratios of Bessel
+functions presented as Lemma 3.7, which is the core of our analysis and may be of independent interest. We
+provide a proof overview for Lemma 3.7, deferring the full proof to the appendix.
+    On a macroscopic level, our proof structure mimics the RDP proof for the Gaussian mechanism [36], and
+the main object of our interest is to bound the following quantity, defined for any X, ∆, α:
+                                                                      α−1 !
+                                                  IX−∆ (µ) IX−∆ (µ)
+                              ΦX,α,∆ (µ) , log                                 .                      (3.3)
+                                                 IX−α∆ (µ)    IX (µ)
+
+The following lemma states our main bound on this quantity.
+Lemma 3.7. For any X, α ∈ N, with α > 1 and ∆ ∈ Z, we have that for all µ ≥ 0
+
+                     α(α − 1)∆2          (2α − 1)(α − 1)∆2
+                                                                                    
+                                                             3(α − 1)|∆| 3(α − 1)|∆|
+        ΦX,α,∆ (µ) ≤             + min                     +              ,            .
+                         2µ                     4µ2               2µ2         2µ
+
+    Note that in contrast if we consider the analogous notion of Φ for the Gaussian mechanism (replacing
+                                       2                                      2
+IX (µ) with the Gaussian density e−X /2µ ), we readily get the bound α(α−1)∆
+                                                                           2µ   , which is the same as our
+bound up to lower order terms. We now provide the proof of Theorem 3.5.
+   3 The restriction that α needs to be an integer is a technical one owing to known bounds on Bessel functions. In practice as
+
+we show, this restriction has a negligible effect.
+
+
+                                                              5
+Proof of Theorem 3.5. By RDP definition (2.2), we need to bound the following for any ∆, α ≥ 1,
+                                                  ∞                          α−1 !
+                                         1        X
+                                                        −µ           IX−∆ (µ)
+                  Dα (Sk∆,µ , Sk0,µ ) =     log        e IX−∆ (µ)
+                                        α−1                            IX (µ)
+                                                          X=−∞
+
+Now consider the following calculations on the log term:
+                      ∞                         α−1 !        ∞
+                                                                                     !
+                      X    IX−∆ (µ) IX−∆ (µ)                  X   IX−α∆ (µ) ΦX,α,∆(µ)
+              log                                      = log               e
+                              eµ        IX (µ)                       eµ
+                    X=−∞                                     X=−∞
+                            ∞
+                                               !
+                            X
+                                  −µ
+                  ≤ log          e IX−α∆ (µ) + max ΦX,α,∆(µ)
+                                                           X∈Z
+                             X=−∞
+                                 2
+                                                (2α − 1)(α − 1)∆2
+                                                                                                       
+                        α(α − 1)∆                                   3(α − 1)|∆| 3(α − 1)|∆|
+                    ≤             + min                           +            ,                            ,
+                            2µ                         4µ2              2µ2         2µ
+where the inequality follows from Lemma 3.7.
+    We now provide an overview for the proof of Lemma 3.7 highlighting the crux of the argument. As a
+first step we collect some known facts regarding Bessel functions. It is known that for x ≥ 0 and ν ∈ Z,
+ν ≥ 0, Iν (x) is a decreasing function in ν, I−ν (x) = Iν (x) and Iν−1 (µ)
+                                                                   Iν (x) is an increasing function in ν [47].
+A succession of works consider bounding the ratio of successive Bessel functions Iν−1 (x)/Iν (x), which is a
+natural quantity to considering the objective in Lemma 3.7. We use the following very tight characterization
+for this recently proved in [44, Theorem 5].
+Lemma 3.8. For any ν ≥ 1/2, x ≥ 0 define the following function we have that
+
+                        arcsinh(δ0 (ν, x)) ≤ log(Iν−1 (x)) − log(Iν (x)) ≤ arcsinh(δ2 (ν, x))
+
+where δα (ν, x) is defined as δα (ν, x) , ν−1/2
+                                            x   +        √ ν+(α−1)/2 2      .
+                                                    2x    (ν+(α−1)/2) +x2
+
+   Standard bounds such as those appearing in [5, 49] lead to the following conclusion:
+
+                     arcsinh ((ν − 1/2)/x) ≤ log(Iν−1 (x)) − log(Iν (x)) ≤ arcsinh (ν/x)) .
+
+While the above bound is significantly easier to work with, it leads to an RDP guarantee of Gaussian RDP +
+                                                 ∆1
+O( ∆
+   µ ). In high dimensions this manifests as O( µ ) and overall leads to a constant multiplicative factor over
+the Gaussian. On the other hand we prove a Gaussian RDP + oµ (1) bound. Our proof of Lemma 3.7 splits
+into various cases depending on the signs of the quantities involved. We show the derivation for a single case
+below and defer the full proof to the appendix.
+Proof of Lemma 3.7 in the case X ≥ α∆, ∆ ≥ 0. Replacing Y = X − αδ we get that
+                                                                 α−1 !
+                                 IY +(α−1)∆ (µ) IY +(α−1)∆ (µ)
+              ΦX,α,∆ (µ) = log
+                                      IY (µ)          IY +α∆ (µ)
+                                                                                            
+                            X Y +j∆+∆
+                            α−2      X        
+                                                     Ii−1+(α−1−j) (µ)
+                                                                              
+                                                                                 Ii−1 (µ)
+                                                                                          
+                          =                   log                      − log                
+                            j=0
+                                                      Ii+(α−1−j)∆ (µ)             Ii (µ)
+                                  i=Y +j∆+1
+                                                                                   
+                            X Y +j∆+∆
+                            α−2      X                                            
+                          ≤                  δ2 (i + (α − 1 − j)∆, µ) − δ0 (i, µ) 
+                                j=0   i=Y +j∆+1
+
+                               α(α − 1)∆2                 α(α − 1)∆2 + 2(α − 1)∆ (α − 1)∆
+                                                                                               
+                             ≤            + min                                 ,                   ,
+                                   2µ                              4µ2              2µ
+
+                                                            6
+                                     d = 1, 2 = 1, n = 100, T = 1                                            d = 1, 2 = 1, n = 100, T = 1
+                    10                                                                               1.0
+                                                         Skellam (RDP, s=1)                                                         Skellam (RDP, s=1)
+                                                         Skellam (RDP, s=2)                                                         Skellam (RDP, s=2)
+                    8                                    Skellam (RDP, s=22)                         0.8                            DDGauss (RDP, s=2)
+Privacy ( =1e-06)
+
+
+
+
+                                                                                 Privacy ( =1e-06)
+                                                         DDGauss (RDP, s=22)                                                        Gaussian (RDP)
+                                                         Gaussian (RDP)                              0.6                            Gaussian (Analytic)
+                    6                                    Gaussian (Analytic)                                                        Gaussian (PLD)
+                                                         Gaussian (PLD)                                                             DGaussian (PLD)
+                                                         DGaussian (PLD)                             0.4                            Skellam (PLD)
+                    4                                    Skellam (PLD)                                                              Skellam (Direct)
+                                                         Skellam (Direct)
+                    2                                                                                0.2
+
+                         0.0   0.5   1.0 1.5 2.0 2.5 3.0             3.5   4.0                       0.00   20          40          60        80          100
+                                      Central noise multiplier / 2                                               Central noise multiplier / 2
+
+ Figure 2: Benchmarking Skellam on sensitivity-1 queries under various accounting methods. RDP: Rényi
+ DP. PLD: privacy loss distributions. Skellam (Direct): [49]. Gaussian (Analytic): [9]. DGaussian [15] /
+ DDGauss [25]: central / distributed discrete Gaussian. s is the scaling factor applied to both ∆ and σ. For
+ Skellam
+   √     and DDGauss [25], the central noise with std σ is split into n shares each applied locally with std
+ σ/ n; a large n and small σ can thus exacerbate the sum divergence term of DDGauss (left). Left: ε ≤ 10.
+ Right: ε ≤ 1.
+
+
+ where the first inequality follows from Lemma 3.8 and the fact that for all 0 ≤ x ≤ y, arcsinh(y)−arcsinh(x) ≤
+ y − x and the second inequality follows from Lemma A.1 (provided in the appendix):
+                                                                                        
+                                                        ν1 − ν2    1       ν1 − ν2 + 1
+                            δ2 (ν1 , x) − δ0 (ν2 , x) ≤         +    min               ,1 .
+                                                           x      2x            x
+
+
+ 4                       Applying the Skellam Mechanism to Federated Learning
+With a sharp RDP analysis for the multi-dimensional Skellam mechanism presented in the previous section,
+we are now ready to apply it to differentially private federated learning. We first outline the general problem
+setting and then describe our approach under central and distributed DP models.
+    Problem setting At a high-level, we consider the distributed mean estimation problem. There are
+n clients each holding a vector xi in Rd such that for all i, the vector norm is bounded as kxi k2 ≤ c for
+some c ≥ 0. We denote the set of vectors as X = {xi }ni=1 , and theP  aim is for each client to communicate the
+vectors xi to a central server which then aggregates them as x  b = n1 i xi for an external analyst. In federated
+learning, the client vectors xi are the model gradients or model deltas (typically d ≥ 106 ) after training on
+the clients’ local datasets, and this procedure can be repeated for many rounds (T > 1000). A large d and T
+thus necessitate accounting methods that provide tight privacy compositions for high-dimensional queries.
+    We are primarily concerned with three metrics for this procedure and their trade-offs: (1) Privacy: the
+mean x b should be differentially private with a reasonably small (ε, δ); (2) Error : we wish to minimize the
+expected `2 error; and (3) Communication: we wish to minimize the average number of bits communicated
+per coordinate. Characterizing this trade-off is an important research problem. For example, it has been
+recently shown [50] that without formal privacy guarantees, the client training data could still be revealed by
+the model updates xi ; on the other hand, applying differential privacy [48] to these updates can degrade the
+final utility.
+    Skellam for central DP The central DP model refers to adding Skellam noise onto the non-private
+aggregate x b before releasing it to the external analyst. One important consideration is that the model updates
+in FL are continuous in nature, while Skellam is a discrete probability distribution. One approach is to
+appropriately discretize the client updates, e.g., via uniform quantization (which involves scaling the inputs by
+
+
+
+
+                                                                                 7
+                            d = 100, 2 = 1, n = 100, q = 1, T = 1                                d = 220, 2 = 0.03, n = 100, q = n/N, T = 1500
+                    15.0                                                                    30
+                                                 Skellam (RDP, s=23)                                                        Skellam (RDP, s=214)
+                    12.5                         Skellam (RDP, s=24)                        25                              Skellam (RDP, s=216)
+Privacy ( =1e-06)
+
+
+
+
+                                                                          Privacy ( =1/N)
+                                                 Skellam (RDP, s=25)                                                        Skellam (RDP, s=218)
+                    10.0                         DDGauss (RDP, s=23)                        20                              DDGauss (RDP, s=214)
+                     7.5                         DDGauss (RDP, s=24)                        15                              DDGauss (RDP, s=216)
+                                                 DDGauss (RDP, s=25)                                                        DDGauss (RDP, s=218)
+                     5.0                         Gaussian (RDP)                             10                              Gaussian (RDP)
+                     2.5                                                                    5
+                     0.0   0.5   1.0 1.5 2.0 2.5 3.0 3.5            4.0                     0 0.5        1.0       1.5       2.0       2.5    3.0
+                                   Central noise multiplier / 2                                            Central noise multiplier / 2
+
+ Figure 3: Comparing Skellam and Distributed Discrete Gaussian (DDGauss) on multi-dimensional real-valued
+ queries, rounded to integers with β = e−0.5 (Prop. 4.2). s is the scaling applied to both σ and ∆2 ; a larger s
+ reduces the rounding error and norm inflation. q is the sampling rate. For Skellam
+                                                                                 √      and DDGauss [25], the
+ central noise with std σ is split into n shares each applied locally with std σ/ n; a large n and small σ can
+ exacerbate the sum divergence term of DDGauss. Left: Simple setting with ∆2 = 1. Right: FL-like setting
+ for training CNNs on Federated EMNIST.
+
+
+ a factor s ∼ 2b for some bit-width b followed by stochastic rounding4 for unbiased estimates), and the server
+ can convert the private aggregate back to real numbers at the end. Note that this allows us to re-parameterize
+ the variance of the added Skellam noise as s2 µ, giving the following simple corollary based on Cor. 3.6:
+ Corollary 4.1 (Scaled Skellam Mechanism). With a scaling factor s ∈ R, the multi-dimensional Skellam
+ Mechanism is (α, ε)-RDP with
+
+                                  α∆22         (2α − 1)∆22
+                                                                      
+                                                             3∆1 3∆1
+                           ε(α) ≤      + min               + 3 2,         .                      (4.1)
+                                   2µ             4s2 µ2    2s µ 2sµ
+
+    As s increases, the RDP of scaled Skellam rapidly approaches that of Gaussian as the second term
+ above approaches 0, suggesting that under practical regimes with moderate compression bit-width, Skellam
+ should perform competitively compared to Gaussian. Another aspect worth noting is that rounding vector
+ coordinates from reals to integers can inflate the `2 -sensitivity ∆2 , and thus more noise is required for the
+ same privacy. To this end, we leverage the conditional rounding procedure introduced in [25] to obtain a
+ bounded norm on the scaled and rounded client vector:
+ Proposition 4.2 (Norm of stochastically rounded vector [25]). Let x̃ be a stochastic rounding of vector
+ x ∈ Rd to the integer grid Zd . Then, for β ∈ (0, 1), we have
+                         h                      p                 √   i
+                       P kx̃k22 ≤ kxk22 + d/4 + 2 log(1/β) · kxk2 + d/2 ≥ 1 − β.                   (4.2)
+    Conditional rounding is thus defined as retrying the stochastic rounding on xi until kx̃i k22 is within the
+ probabilistic bound                                                  ˜ 2 ). We can then add Skellam noise to
+                     above (which also gives the inflated sensitivity ∆
+                P
+ the aggregate i x̃i according to ∆ ˜ 2 before undoing the quantization (unscaling). Note that a larger scaling
+ s before rounding reduces the norm inflation and the extra noise needed (Fig. 3 right).
+    Skellam for distributed DP with secure aggregation A stronger notion of privacy in FL can be
+ obtained via the distributed DP model [25] that leverages secure aggregation (SecAgg [12]). The fact that
+ the Skellam distribution is closed under summation allows us to easily extend from central DP to distributed
+ DP. Under this model, the client vectors are quantized as in central DP model, but the Skellam noise is
+ now added locally with variance µ/n. Then, the noisy client updates are summed via SecAgg (b bits per
+    4 Example of stochastic rounding: 42.3 has 0.7 and 0.3 probability to be rounded to 42 and 43, respectively. Other discretization
+
+ schemes are possible; we do not explore this direction further in this work.
+
+
+                                                                          8
+coordinate for field size 2b ) which only reveals the noisy aggregate to the server. While the local noise
+might be insufficient for local DP guarantees, the aggregated noise at the server provides privacy and utility
+comparable to the central DP model, thus removing trust away from the central aggregator. Note that the
+modulo operations introduced by SecAgg does not impact privacy as it can be viewed as a post-processing of
+an already differentially private query.
+     We remark on several properties of the distributed Skellam compared to the distributed discrete Gaussian
+(DDGauss [25]). (1) DDGauss is not closed under summation, and the divergence between discrete Gaussians
+can lead to notable privacy degradation in settings such as quantile estimation [6] and federated analytics [42]
+with sufficiently large number of clients and small local noises (see also the left side of Fig. 2 and Fig. 3).
+While scaling mitigates this issue, it also requires additional bit-width which makes Skellam attractive under
+tight communication constraints. (2) Sampling from Skellam only requires sampling from Poisson, for which
+efficient implementations are widely available in numerical software packages. While efficient discrete Gaussian
+sampling has also been explored in the lattice-based cryptography community (e.g., [43, 18, 38]), we believe
+the accessibility of Skellam samplers would help facilitate the deployment of DP to FL settings with mobile
+and edge devices. See Appendix D for more discussion. (3) In practice where s  1 (dictated by bit-width
+b), both Skellam (cf. Cor. 4.1) and DDGauss (with an exponentially small divergence) quickly approaches
+Gaussian under RDP, and any differences will be negligible (Fig. 3).
+
+
+5     Empirical Evaluation
+In this section, we empirically evaluate the Skellam mechanism on two sets of experiments: distributed mean
+estimation and federated learning. In both cases, we focus on the distributed DP model, but note that the
+Skellam mechanism can be easily adapted to the central DP setting as discussed in the earlier section. Unless
+otherwise stated, we use RDP accounting for all experiments due to the high-dimensional √         data and the
+ease of√composition (Section 3). To obtain ∆1 for Skellam RDP, we note that ∆1 ≤ ∆2 · min( d, ∆2 ) since
+∆1 ≤ d∆2 in general and ∆1 ≤ ∆22 for integers.
+     Under the distributed DP model, we also introduce a random orthogonal transformation [29, 2, 25] before
+discretizing and aggregating the client vectors (which can be reverted after the aggregation); this makes
+the vector coordinates sub-Gaussian and helps spread the magnitudes of the vector coordinates across all
+dimensions, thus reducing the errors from quantization and potential wrap-around from SecAgg modulo
+operations. Moreover, by approximating the sub-exponential tail of the Skellam distribution as sub-Gaussian,
+we can derive a heuristic for choosing s following [25] based on a bound on the variance σ̃ 2 of the aggregated
+signal, as σ̃ 2 ≤ c2 n2 /d + n/(4s2 ) + µ. We choose s such that 2kσ̃ are bounded within the SecAgg field size
+2b , where k is a small constant.
+     Algorithm 1 summarizes the aggregation procedure for the distributed Skellam mechanism via secure
+aggregation as well as the parameters used for the experiments. In summary, we have an `2 clip norm c > 0;
+per-coordinate bit-width b; target central noise variance µ > 0; number of clients n; signal bound multiplier
+k > 0; and rounding bias β ∈ [0, 1). We fix β = e−1/2 for all experiments. Note that the per-coordinate
+bit-width b is for the aggregated sum as it determines the field size of SecAgg. For federated learning, we also
+consider the number of rounds T and the total number of clients N (thus the uniform sampling ratio q = n/N
+at every round). Our experiments are implemented in Python, TensorFlow Privacy [32], and TensorFlow
+Federated [24]. See also Appendix for additional results and more details on the experimental setup.
+
+5.1    Distributed Mean Estimation (DME)
+We first consider DME as the generalization of (single round) FL. We randomly generate n client vectors    Pn
+X = {xi }ni=1 from the d-dimensional `2 sphere with radius c = 10, and compute the true mean x      b = n1 i xi .
+We then compute the private estimate of x      b with the distributed Skellam mechanism (Algorithm 1) as x̄. For
+a strong baseline, we use the analytic Gaussian mechanism [9] with tight accounting (see also Figure 2). In
+Figure 4, we plot the MSE as kb   x − x̄k22 /d with 95% confidence interval (small shaded region) over 10 dataset
+initializations across different values of b, d, and n. Results demonstrate that Skellam can match Gaussian
+
+
+                                                       9
+ Algorithm 1 Aggregation Procedure for the Distributed Skellam Mechanism
+                                             ¯
+      Inputs: Private vector xi ∈ Rd for each client i; `2 clip norm c > 0; Bit-width b; Target central noise
+      variance µ > 0; Number of clients n; Signal bound multiplier k > 0; Bias β ∈ [0, 1).
+      Shared randomness: d × d diagonal matrix D with uniformly random {−1, +1} values, where d ≥ d¯ is
+      the nearest power of 2.                                               p
+      Shared scale: Obtain scaling factor s such that 2b = 2kσ̃ = 2k c2 n2 /d + n/(4s2 ) + µ.
+      Procedure ClientProcedure(xi , s, D)
+        Clip and scale vector x̂i = s · min(1, c/kxi k2 ) · xi , and pad to d˜ dimensions with zeros.
+        Random rotation: x̌i = H̃d Dx̂i where H̃d = √1d Hd is the normalized d × d Hadamard matrix.
+        repeat {conditional stochastic rounding}
+           Stochastically round
+                              the coordinates   of of x̌i to the integer grid to produce   x̃i
+                                    √   2                  p                    √    
+        until kx̃i k22 ≤ min   sc + d , s2 c2 + d/4 + 2 log(1/β) · sc + d/2 .
+       Local noising: Sample noise vector yi ∈ Zd where each entry is sampled from Sk0,s2 µ/n .
+       return zi = x̃i + yi under the SecAgg protocol with modulo bit-width b.
+      Procedure ServerProcedure(z,      Ps, D) {z is the modular sum of zi under bit-width b}
+       return x̄ = 1s DH̃d> z, with x̄ ≈ i xi ∈ Rd .
+
+              n = 100, d = 250, k = 2                         n = 1000, d = 250, k = 2                            n = 10000, d = 2000, k = 2
+                         Skellam (b = 10)                                    Skellam (b = 10)              10 4               Skellam (b = 14)
+                         Skellam (b = 12)              10 2                  Skellam (b = 12)                                 Skellam (b = 16)
+                         Skellam (b = 14)                                    Skellam (b = 14)                                 Skellam (b = 18)
+      10 1               Skellam (b = 16)                                    Skellam (b = 16)                                 Skellam (b = 20)
+MSE
+
+
+
+
+                                                 MSE
+
+
+
+
+                                                                                                     MSE
+                         Analytic Gaussian             10 3                  Analytic Gaussian             10 5               Analytic Gaussian
+
+      10 2                                             10 4                                                10 6
+              1     2   3     4     5        6                1     2        3    4     5        6                 1     2   3     4     5        6
+                  Privacy ( = 10 5)                               Privacy ( = 10 5)                                    Privacy ( = 10 5)
+                   Figure 4: Distributed mean estimation with the distributed Skellam mechanism.
+
+ even with n = 10000 clients as long as the bit-width is sufficient. We emphasize that the communication cost
+ b depends logarithmically on n, and to put numbers into context, Google’s production next-word prediction
+ models [23, 39] use n ≤ 500 and the production DP language model [40] uses n = 20000.
+
+ 5.2         Federated Learning
+ Setup We evaluate on three public federated datasets with real-world characteristics: Federated EM-
+ NIST [16], Shakespeare [31, 14], and Stack Overflow next word prediction (SO-NWP [8]). EMNIST is
+ an image classification dataset for hand-written digits and letters; Shakespeare is a text dataset for next-
+ character-prediction based on the works of William Shakespeare; and SO-NWP is a large-scale text dataset
+ for next-word-prediction based on user questions/answers from stackoverflow.com. We emphasize that all
+ datasets have natural client heterogeneity that are representative of practical FL problems: the images in
+ EMNIST are grouped the writer of the handwritten digits, the lines in Shakespeare are grouped by the
+ speaking role, and the sentences in SO-NWP are grouped by the corresponding Stack Overflow user. We
+ train a small CNN with model size d¯ < 220 for EMNIST and use the recurrent models defined in [41] for
+ Shakespeare and SO-NWP. The hyperparameters for the experiments follow those from [25, 6, 27, 41] and
+ tuning is limited. For EMNIST, we follow [25] and fix c = 0.03, n = 100, T = 1500, client learning rate
+ ηclient = 0.32, server learning rate ηserver = 1, and client batch size m = 20. For Shakespeare, we follow [6]
+ and fix n = 100, T = 1200, ηclient = 1, ηserver = 0.32, and m = 4, and we sweep c ∈ {0.25, 0.5}. For SO-NWP,
+ we follow [27] and fix c = 0.3, n = 100, T = 1600, ηclient = 0.5, and m = 16, and we sweep ηserver ∈ {0.3, 1}
+ and limit max examples per client to 256. In all cases, clients train for 1 epoch on their local datasets, and
+
+
+                                                                        10
+                      d = 220, n = 100, T = 1500, k = 3                           d = 220, n = 100, T = 1200, k = 4                          d = 222, n = 100, T = 1600, k = 4
+                0.8                                                        0.52
+                                                                                                                                      0.18
+                0.7                                                                                                                                               DDGauss (b=12)
+Test Accuracy
+
+
+
+
+                                                           Test Accuracy
+
+
+
+
+                                                                                                                      Test Accuracy
+                                        DDGauss (b=12)                     0.50                   DDGauss (b=12)                                                  DDGauss (b=14)
+                                        DDGauss (b=14)                                            DDGauss (b=14)                      0.16                        DDGauss (b=16)
+                0.6                     DDGauss (b=16)                                            DDGauss (b=16)                                                  DDGauss (b=18)
+                                        Skellam (b=12)                     0.48                   Skellam (b=12)                                                  Skellam (b=12)
+                                        Skellam (b=14)                                            Skellam (b=14)                                                  Skellam (b=14)
+                0.5                     Skellam (b=16)                                            Skellam (b=16)                      0.14                        Skellam (b=16)
+                                                                           0.46                                                                                   Skellam (b=18)
+                                        Gaussian                                                  Gaussian                                                        Gaussian
+                0.4      5        10        15        20                              2         4        6                                       5        10       15         20
+                        EMNIST, User-level Privacy                                Shakespeare, User-level Privacy                              SO-NWP, User-level Privacy
+
+Figure 5: Federated learning with the distributed Skellam mechanism. DDGauss: Distributed Discrete
+Gaussian [25]. Left / Middle / Right: Test accuracies on EMNIST / Shakespeare / Stack Overflow NWP
+across different ε and b. δ is set to 1/N , 10−6 , 10−6 , respectively. For Shakespeare, privacy is reported with
+a hypothetical population size N = 106 .
+
+the client updates are weighted uniformly (as opposed to weighting by number of examples). See Appendix
+for more results and full details on datasets, models, and hyperparameters.
+    Results Figure 5 summarizes the FL experiments. For EMNIST and Shakespeare, we report the average
+test accuracy over the last 100 rounds. For SO-NWP, we report the top-1 accuracy (without padding,
+out-of-vocab, or begining/end-of-sentence tokens) on the test set. The results indicate that Skellam performs
+as good as Gaussian despite relying on generic RDP amplification via sampling [51] (cf. Fig. 3) and that
+Skellam matches DDG consistently under realistic regimes. This bears significant practical relevance given
+the advantages of Skellam over DDG in real-world deployments.
+
+
+6                     Conclusion
+We have introduced the multi-dimensional Skellam mechanism for federated learning. We analyzed the
+Skellam mechanism through the lens of approximate DP, privacy loss distributions, and Rényi divergences,
+and derived a sharp RDP bound that enables Skellam to match Gaussian and discrete Gaussian in practical
+settings as demonstrated by our large-scale experiments. Since Skellam is closed under summation and
+efficient samplers are widely available, it represents an attractive alternative to distributed discrete Gaussian
+as it easily extends from the central DP model to the distributed DP model. Being a discrete mechanism
+can also bring potential communication savings over continuous mechanisms and make Skellam less prone to
+attacks that exploit floating-point arithmetic on digital computers. Some interesting future work includes:
+(1) our scalar PLD analysis for Skellam suggests room for improvements on our multi-dimensional analysis
+via a complete PLD characterization, and (2) our results on FL may be further improved via a targeted
+analysis for RDP amplification via sampling akin to [37]. Overall, this work is situated within the active area
+of private machine learning and aims at making ML more trustworthy. One potential negative impact is that
+our method could be (deliberately or inadvertently) misused, such as sampling the wrong noise or using a
+minuscule scaling factor, to provide non-existent privacy guarantees for real users’ data. We nevertheless
+believe our results have positive impact as they facilitate the deployment of differential privacy in practice.
+
+
+
+
+                                                                                              11
+References
+ [1] Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan McMahan, Ilya Mironov, Kunal Talwar, and Li Zhang.
+     Deep learning with differential privacy. In Proceedings of the 2016 ACM SIGSAC conference on computer and
+     communications security, pages 308–318, 2016.
+
+ [2] Naman Agarwal, Ananda Theertha Suresh, Felix Xinnan X Yu, Sanjiv Kumar, and Brendan McMahan. cpSGD:
+     Communication-efficient and differentially-private distributed sgd. In Advances in Neural Information Processing
+     Systems, pages 7564–7575, 2018.
+
+ [3] Maruan Al-Shedivat, Jennifer Gillenwater, Eric Xing, and Afshin Rostamizadeh. Federated learning via posterior
+     averaging: A new perspective and practical algorithms. In ICLR, 2021.
+
+ [4] Martin R. Albrecht and Michael Walter. dgs, Discrete Gaussians over the Integers. Available at https:
+     //bitbucket.org/malb/dgs, 2018.
+
+ [5] Donald E Amos. Computation of modified bessel functions and their ratios. Mathematics of Computation,
+     28(125):239–251, 1974.
+
+ [6] Galen Andrew, Om Thakkar, H Brendan McMahan, and Swaroop Ramaswamy. Differentially private learning
+     with adaptive clipping. arXiv preprint arXiv:1905.03871, 2019.
+
+ [7] S. Asoodeh, J. Liao, F. P. Calmon, O. Kosut, and L. Sankar. A better bound gives a hundred rounds: Enhanced
+     privacy guarantees via f-divergences. In 2020 IEEE International Symposium on Information Theory (ISIT),
+     pages 920–925, 2020.
+
+ [8] The TensorFlow Federated Authors. Tensorflow federated stack overflow dataset, 2019.
+
+ [9] Borja Balle and Yu-Xiang Wang. Improving the gaussian mechanism for differential privacy: Analytical calibration
+     and optimal denoising. In International Conference on Machine Learning, pages 394–403. PMLR, 2018.
+
+[10] Raef Bassily, Adam Smith, and Abhradeep Thakurta. Private empirical risk minimization: Efficient algorithms
+     and tight error bounds. In 2014 IEEE 55th Annual Symposium on Foundations of Computer Science, pages
+     464–473. IEEE, 2014.
+
+[11] James Bell, K. A. Bonawitz, Adrià Gascón, Tancrède Lepoint, and Mariana Raykova. Secure single-server
+     aggregation with (poly)logarithmic overhead. Cryptology ePrint Archive, Report 2020/704, 2020. https:
+     //eprint.iacr.org/2020/704.
+
+[12] Keith Bonawitz, Vladimir Ivanov, Ben Kreuter, Antonio Marcedone, H Brendan McMahan, Sarvar Patel, Daniel
+     Ramage, Aaron Segal, and Karn Seth. Practical secure aggregation for privacy-preserving machine learning. In
+     proceedings of the 2017 ACM SIGSAC Conference on Computer and Communications Security, pages 1175–1191,
+     2017.
+
+[13] Mark Bun and Thomas Steinke. Concentrated differential privacy: Simplifications, extensions, and lower bounds.
+     In Theory of Cryptography Conference, pages 635–658. Springer, 2016.
+
+[14] Sebastian Caldas, Sai Meher Karthik Duddu, Peter Wu, Tian Li, Jakub Konečnỳ, H Brendan McMahan, Virginia
+     Smith, and Ameet Talwalkar. Leaf: A benchmark for federated settings. arXiv preprint arXiv:1812.01097, 2018.
+
+[15] Clément Canonne, Gautam Kamath, and Thomas Steinke. The discrete gaussian for differential privacy. In
+     NeurIPS, 2020.
+
+[16] Gregory Cohen, Saeed Afshar, Jonathan Tapson, and Andre Van Schaik. Emnist: Extending mnist to handwritten
+     letters. In 2017 International Joint Conference on Neural Networks (IJCNN), pages 2921–2926. IEEE, 2017.
+
+[17] Google Differential Privacy Team.      Privacy loss distributions.   https://github.com/google/
+     differential-privacy/blob/master/accounting/docs/Privacy_Loss_Distributions.pdf.2020.
+
+[18] Nagarjun C Dwarakanath and Steven D Galbraith. Sampling from discrete gaussians for lattice-based cryptography
+     on a constrained device. Applicable Algebra in Engineering, Communication and Computing, 25(3):159–180, 2014.
+
+
+                                                         12
+[19] Cynthia Dwork, Krishnaram Kenthapadi, Frank McSherry, Ilya Mironov, and Moni Naor. Our data, ourselves:
+     Privacy via distributed noise generation. In Annual International Conference on the Theory and Applications of
+     Cryptographic Techniques, pages 486–503. Springer, 2006.
+
+[20] Cynthia Dwork, Frank McSherry, Kobbi Nissim, and Adam Smith. Calibrating noise to sensitivity in private
+     data analysis. In Theory of cryptography conference, pages 265–284. Springer, 2006.
+
+[21] Cynthia Dwork and Guy N Rothblum. Concentrated differential privacy. arXiv preprint arXiv:1603.01887, 2016.
+
+[22] Cynthia Dwork, Guy N Rothblum, and Salil Vadhan. Boosting and differential privacy. In 2010 IEEE 51st
+     Annual Symposium on Foundations of Computer Science, pages 51–60. IEEE, 2010.
+
+[23] Andrew Hard, Kanishka Rao, Rajiv Mathews, Swaroop Ramaswamy, Françoise Beaufays, Sean Augenstein,
+     Hubert Eichner, Chloé Kiddon, and Daniel Ramage. Federated learning for mobile keyboard prediction. arXiv
+     preprint arXiv:1811.03604, 2018.
+
+[24] Alex Ingerman and Krzys Ostrowski. Introducing tensorflow federated, 2019.
+
+[25] Peter Kairouz, Ziyu Liu, and Thomas Steinke. The distributed discrete gaussian mechanism for federated learning
+     with secure aggregation. In International Conference on Machine Learning. PMLR, 2021.
+
+[26] Peter Kairouz, Brendan McMahan, et al. Advances and open problems in federated learning. arXiv preprint
+     arXiv:1912.04977, 2019.
+
+[27] Peter Kairouz, Brendan McMahan, Shuang Song, Om Thakkar, Abhradeep Thakurta, and Zheng Xu. Practical
+     and private (deep) learning without sampling or shuffling. arXiv preprint arXiv:2103.00039, 2021.
+
+[28] Peter Kairouz, Sewoong Oh, and Pramod Viswanath. The composition theorem for differential privacy. In
+     International conference on machine learning, pages 1376–1385. PMLR, 2015.
+
+[29] Jakub Konečnỳ, H Brendan McMahan, Felix X Yu, Peter Richtárik, Ananda Theertha Suresh, and Dave Bacon.
+     Federated learning: Strategies for improving communication efficiency. arXiv preprint arXiv:1610.05492, 2016.
+
+[30] Antti Koskela, Joonas Jälkö, and Antti Honkela. Computing tight differential privacy guarantees using fft. In
+     International Conference on Artificial Intelligence and Statistics, pages 2560–2569. PMLR, 2020.
+
+[31] Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and Blaise Aguera y Arcas. Communication-
+     efficient learning of deep networks from decentralized data. In Artificial Intelligence and Statistics, pages
+     1273–1282, 2017.
+
+[32] H Brendan McMahan, Galen Andrew, Ulfar Erlingsson, Steve Chien, Ilya Mironov, Nicolas Papernot, and Peter
+     Kairouz. A general approach to adding differential privacy to iterative training procedures. arXiv preprint
+     arXiv:1812.06210, 2018.
+
+[33] H Brendan McMahan, Daniel Ramage, Kunal Talwar, and Li Zhang. Learning differentially private recurrent
+     language models. In ICLR, 2018.
+
+[34] Sebastian Meiser and Esfandiar Mohammadi. Tight on budget? tight bounds for r-fold approximate differential
+     privacy. In Proceedings of the 2018 ACM SIGSAC Conference on Computer and Communications Security, pages
+     247–264, 2018.
+
+[35] Ilya Mironov. On significance of the least significant bits for differential privacy. In Proceedings of the 2012 ACM
+     conference on Computer and communications security, pages 650–661, 2012.
+
+[36] Ilya Mironov. Rényi differential privacy. In 2017 IEEE 30th Computer Security Foundations Symposium (CSF),
+     pages 263–275. IEEE, 2017.
+
+[37] Ilya Mironov, Kunal Talwar, and Li Zhang. Rényi differential privacy of the sampled gaussian mechanism. arXiv
+     preprint arXiv:1908.10530, 2019.
+
+[38] Thomas Prest, Thomas Ricosset, and Mélissa Rossi. Simple , fast and constant-time gaussian sampling over the
+     integers for falcon. In Second PQC Standardization Conference, 2019.
+
+
+                                                           13
+[39] Swaroop Ramaswamy, Rajiv Mathews, Kanishka Rao, and Françoise Beaufays. Federated learning for emoji
+     prediction in a mobile keyboard. arXiv preprint arXiv:1906.04329, 2019.
+
+[40] Swaroop Ramaswamy, Om Thakkar, Rajiv Mathews, Galen Andrew, H Brendan McMahan, and Françoise
+     Beaufays. Training production language models without memorizing user data. arXiv preprint arXiv:2009.10031,
+     2020.
+
+[41] Sashank Reddi, Zachary Charles, Manzil Zaheer, Zachary Garrett, Keith Rush, Jakub Konečnỳ, Sanjiv Kumar,
+     and H Brendan McMahan. Adaptive federated optimization. arXiv preprint arXiv:2003.00295, 2020.
+
+[42] Google Research. Federated analytics: Collaborative data science without data collection, May 2020.
+
+[43] Sujoy Sinha Roy, Frederik Vercauteren, and Ingrid Verbauwhede. High precision discrete gaussian sampling on
+     fpgas. In International Conference on Selected Areas in Cryptography, pages 383–401. Springer, 2013.
+
+[44] Diego Ruiz-Antolín and Javier Segura. A new type of sharp bounds for ratios of modified bessel functions.
+     Journal of Mathematical Analysis and Applications, 443(2):1232–1246, 2016.
+
+[45] Aaron Schein, Zhiwei Steven Wu, Alexandra Schofield, Mingyuan Zhou, and Hanna Wallach. Locally private
+     bayesian inference for count models. In International Conference on Machine Learning, pages 5638–5648. PMLR,
+     2019.
+
+[46] Shuang Song, Kamalika Chaudhuri, and Anand D Sarwate. Stochastic gradient descent with differentially private
+     updates. In 2013 IEEE Global Conference on Signal and Information Processing, pages 245–248. IEEE, 2013.
+
+[47] VR Thiruvenkatachar and TS Nanjundiah. Inequalities concerning bessel functions and orthogonal polynomials.
+     In Proceedings of the Indian Academy of Sciences-Section A, volume 33, page 373. Springer, 1951.
+
+[48] Florian Tramèr and Dan Boneh. Differentially private learning needs better features (or much more data). arXiv
+     preprint arXiv:2011.11660, 2020.
+
+[49] Filipp Valovich and Francesco Alda. Computational differential privacy from lattice-based cryptography. In
+     International Conference on Number-Theoretic Methods in Cryptology, pages 121–141. Springer, 2017.
+
+[50] Hongxu Yin, Arun Mallya, Arash Vahdat, Jose M Alvarez, Jan Kautz, and Pavlo Molchanov. See through
+     gradients: Image batch recovery via gradinversion. arXiv preprint arXiv:2104.07586, 2021.
+
+[51] Yuqing Zhu and Yu-Xiang Wang. Poission subsampled rényi differential privacy. In International Conference on
+     Machine Learning, pages 7634–7642. PMLR, 2019.
+
+
+
+
+                                                        14
+A     Proof of Lemma 3.7
+Before moving forward we state the following lemma which follows via a simple calculation.
+Lemma A.1. For any positive real number ν ≥ 1/2 and any x ≥ 0, we have that
+                                                                ν − 1/2
+                                                            δ0 (ν, x) ≥
+                                                                    x
+                                                                                    
+                                                   ν − 1/2       1      1 ν − 1/2    1
+                                 δ2 (ν, x) ≤ min             1+      + 2,         +      .
+                                                      x         2x     2x    x      2x
+Further for any positive reals ν1 ≥ ν2 , x we have that
+                                                                                                              
+                                                              ν1 − ν2    1                    ν1 − ν2 + 1
+                                  δ2 (ν1 , x) − δ0 (ν2 , x) ≤         +    min                            ,1
+                                                                 x      2x                         x
+
+where δα (ν, x) , ν−1/2
+                    x   +               √ ν+(α−1)/2 2        as defined in Lemma 3.8.
+                                   2x    (ν+(α−1)/2) +x2
+                                                                                                      x
+Proof. The first inequality follows easily from the definition of δ and by noting that the function √1+x 2
+                                                                                                           ≤
+min(x, 1). For the second inequality, by the definition of δ we have that
+                                                                                              !
+                                         ν1 − ν2    1      ν1 + 1/2             ν2 − 1/2
+             δ2 (ν1 , x) − δ0 (ν2 , x) =         +    p                  −p                     .
+                                            x      2x   (ν1 + 1/2)2 + x2     (ν2 − 1/2)2 + x2
+                                              x
+Now, consider the scalar function f (x) = √1+x    2
+                                                    for x ≥ 0. Note that the function is monotonically increasing,
+concave and has values between [0, 1] with f (x) ≤ f 0 (0) = 1. Putting these facts together we have that for
+                                                0
+
+any x1 ≥ x2
+                                       x              x2
+                                   p 1        −p             ≤ min(x1 − x2 , 1).
+                                      1 + x21        1 + x22
+
+
+    Using Lemma 3.8 and Lemma A.1 we have the following Lemma
+Lemma A.2. Given two non-negative integers ν, ∆ we have that
+                                j=ν+∆
+                                                                              ∆2 + 2ν∆                     ∆ ∆2 + 2ν∆
+                                                                                                                        
+                  Iν             X                                                               1                      ∆
+       log                  ≤           arcsinh(δ2 (j, x)) ≤ min                             1+          + 2,         +
+                 Iν+∆           j=ν+1
+                                                                                 2x             2x        2x    2x      2x
+
+                                                                        j=ν+∆
+                                                        Iν (x)             X
+                                             log                      ≥           arcsinh(δ0 (j, x))
+                                                       Iν+∆ (x)           j=ν+1
+
+    We are now ready to provide the proof of Lemma 3.7.
+Proof of Lemma 3.7. We prove the statement for ∆ ≥ 0, a similar analysis applies for the case ∆ ≤ 0 by
+switching X to −X.
+    Since 3.8 applies only in the case when ν is positive, we need to handle the negative case via noting that
+for integer ν Iν (x) = I|ν| (x). This necessitates the requirement for multiple cases. We begin with the first
+case
+Case 1 - X ≥ α∆
+In this case replacing setting Y = X − αδ we get that
+                                                                            α−1 !
+                                               IY +(α−1)∆ (µ) IY +(α−1)∆ (µ)
+                            ΦX,α,∆ (µ) = log                                        ,                    (A.1)
+                                                   IY (µ)       IY +α∆ (µ)
+
+
+                                                                          15
+where we know that Y ≥ 0. Now consider the following calculation.
+
+                                                                     
+                                            YX
+                                             +α∆                         Y +(α−1)∆                    
+                                                          I i−1 (µ)           X                 Ii−1 (µ)
+            ΦX,α,∆ (µ) , (α − 1)                 log                 −                log
+                                                            Ii (µ)                               Ii (µ)
+                                   i=Y +(α−1)∆+1                             i=Y +1
+                                                                                                    
+                         α−2        YX
+                                     +α∆                            Y +j∆+∆                    
+                         X                          I i−1 (µ)            X              I i−1 (µ)
+                       =                     log                 −             log                  
+                         j=0
+                                                      Ii (µ)                              Ii (µ)
+                               i=Y +(α−1)∆+1                         i=Y +j∆+1
+                                                                                                 
+                         X Y +j∆+∆
+                         α−2      X        
+                                                 Ii−1+(α−1−j) (µ)
+                                                                              
+                                                                                  I i−1 (µ)
+                                                                                              
+                       =                  log                           − log                    
+                         j=0
+                                                  Ii+(α−1−j)∆      (µ)              Ii (µ)
+                               i=Y +j∆+1
+                                                                                                            
+                         X Y +j∆+∆
+                         α−2      X                                                                        
+                       ≤                  arcsinh(δ2 (i + (α − 1 − j)∆, µ)) − arcsinh(δ0 (i, µ)) 
+                            j=0    i=Y +j∆+1
+                                                                                     
+                            α−2
+                            X         Y +j∆+∆
+                                         X                                          
+                        ≤                      δ2 (i + (α − 1 − j)∆, µ) − δ0 (i, µ) 
+                            j=0    i=Y +j∆+1
+                            α−2
+                            X (α − 1 − j)∆2         (α − 1 − j)∆2 + ∆ ∆
+                                                                           
+                        ≤                    + min                     ,
+                          j=0
+                                     µ                      2µ2          2µ
+                          α(α − 1)∆2          α(α − 1)∆2 + 2(α − 1)∆ (α − 1)∆
+                                                                              
+                        =             + min                          ,           ,
+                              2µ                       4µ2                2µ
+where the first inequality follows from Lemma 3.8 and the second inequality follows from the fact that for all
+0 ≤ x ≤ y we have that arcsinh(y) − arcsinh(x) ≤ y − x and the third inequality follows from Lemma A.1.
+Case 2 - X ≤ 0
+In this case replacing setting Y = −X we get that
+                                                                     α−1 !
+                                                  IY +∆ (µ) IY +∆ (µ)
+                                ΦX,α,∆ (µ) = log                                                        (A.2)
+                                                 IY +α∆ (µ)    IY (µ)
+
+where we know that Y ≥ 0. Now consider the following calculation.
+                               YX
+                                +α∆                                  YX
+                                                                        +∆                     !
+                                            Ii−1 (µ)                                 Ii−1 (µ)
+                ΦX,α,∆ (µ) =          log                 − (α − 1)          log
+                                             Ii (µ)                                    Ii (µ)
+                             i=Y +∆+1                                 i=Y +1
+                                                                                             
+                             X Y +j∆+∆
+                             α−1      X           
+                                                    I i−1  (µ)
+                                                                   YX
+                                                                     +∆       
+                                                                                 Ii−1  (µ)
+                                                                                            
+                           =                 log                −        log                 
+                             j=1
+                                                      I i (µ)                      Ii (µ)
+                                   i=Y +j∆+1                       i=Y +1
+                             α−1
+                             X YX    +∆                                          !
+                                                  Ii−1+j∆ (µ)              Ii−1 (µ)
+                           =               log                    − log
+                             j=1 i=Y +1
+                                                   Ii+j∆ (µ)                Ii (µ)
+                             α−1
+                                                                                                !
+                             X YX    +∆
+                                                                                              
+                           ≤               arcsinh(δ2 (i + j∆, µ)) − arcsinh(δ0 (i, µ))
+                                   j=1    i=Y +1
+                                   α−1    YX
+                                           +∆
+                                                                                    !
+                                   X                                            
+                               ≤                   δ2 (i + j∆, µ) − δ0 (i, µ)
+                                   j=1    i=Y +1
+                                   α−1
+                                   X     j∆2              j∆2 + ∆ ∆
+                                                                        
+                               ≤              + min               ,
+                                   j=1
+                                           µ                 2µ2    2µ
+
+
+                                                             16
+                                 α(α − 1)∆2             α(α − 1)∆2 + 2(α − 1)∆ (α − 1)∆
+                                                                                         
+                             =              + min                             ,               ,
+                                     2µ                          4µ2              2µ
+
+where the first inequality follows from Lemma 3.8 and the second inequality follows from the fact that for all
+0 ≤ x ≤ y we have that arcsinh(y) − arcsinh(x) ≤ y − x and the third inequality follows from Lemma A.1.
+Case 3 - X ∈ [0, ∆/2]
+   In this case we first note that
+                                                                     α−1 !
+                                                  IX−∆ (µ) IX−∆ (µ)
+                                ΦX,α,∆ (µ) = log
+                                                 IX−α∆ (µ)     IX (µ)
+                                                                     α−1 !
+                                                  I∆−X (µ) I∆−X (µ)
+                                           = log
+                                                 Iα∆−X (µ)     IX (µ)
+
+   Next consider the following calculation which corresponds to applying Lemma A.2 to the above expression
+we get that,
+                                                                                            
+                              α∆−X
+                               X                                       ∆−X
+                                                                       X
+              ΦX,α,∆ (µ) ≤            arcsinh(δ2 (j, µ)) − (α − 1) ∗      arcsinh(δ0 (j, µ))
+                            j=∆−X+1                                     j=X+1
+
+
+We again intend to use the inequality arcsinh(y) − arcsinh(x) ≤ y − x for y ≥ x. To this end first note that
+the number of terms on the left summation in the above inequality are at least as many as the number of
+terms on the RHS (taking the multiplicity via α − 1 into account). Therefore for those terms we can apply
+the above inequality. For the remaining we simply use the inequality arcsinh(x) ≤ x. Therefore we get the
+following simplification,
+                                                                                  
+                                      α∆−X
+                                       X                              ∆−X
+                                                                      X
+                        ΦX,α,∆ (µ) ≤          δ2 (j, µ) − (α − 1) ∗      δ0 (j, µ) .
+                                     j=∆−X+1                           j=X+1
+
+
+We can now use the upper and lower bounds on δ2 , δ0 given by Lemma A.1. To this end consider the following
+calculation,
+                                                             
+                α∆−X                          ∆−X
+                 X      j − 1/2               X j − 1/2
+                                − (α − 1) ∗                  
+                           µ                             µ
+              j=∆−X+1                        j=X+1
+                         2 2
+                                                                (∆ − 2X)2 + 2X(∆ − 2X)
+                                                                                        
+                 (α − 1) ∆ + 2(∆ − X)(α − 1)∆
+               =                                    − (α − 1)
+                                 2                                         2
+                            2
+                 α(α − 1)∆
+               =              .
+                      2µ
+Now a direct application of Lemma A.1 yields
+                              α−1 !
+                                       α(α − 1)∆2         (α + 1)(α − 1)∆2
+                                                                                             
+        I∆−X (µ) I∆−X (µ)                                                    (α − 1)∆ (α − 1)∆
+  log                                ≤            + min                    +         ,           .
+       Iα∆−X (µ)      IX (µ)               2µ                    4µ2            2µ2      2µ
+
+Case 4 - X ∈ [∆/2, ∆]
+  In this case we first note that
+                                                                            α−1 !
+                                                  IX−∆ (µ)        IX−∆ (µ)
+                              ΦX,α,∆ (µ) = log
+                                                 IX−α∆ (µ)         IX (µ)
+
+
+
+                                                        17
+                                                                           α−1 !
+                                                  I∆−X (µ)       I∆−X (µ)
+                                         = log
+                                                 Iα∆−X (µ)        IX (µ)
+
+   Next consider the following calculation which corresponds to applying Lemma A.2 to the above expression
+                                            2
+and collecting the terms corresponding to ∆ +2ν∆
+                                              2x   in the lemma in this context.
+
+           (α − 1)2 ∆2 + 2(∆ − X)(α − 1)∆ (2X − ∆)2 + 2(∆ − X)(2X − ∆)   α(α − 1)∆2
+                                         +                             =
+                           2                            2                    2µ
+Now a direct application of Lemma A.2 yields
+                               α−1 !
+                                        α(α − 1)∆2         α(α − 1)∆2
+                                                                                          
+          I∆−X (µ) I∆−X (µ)                                             3(α − 1)∆ 3(α − 1)∆
+   log                                ≤            + min              +          ,            .
+         Iα∆−X (µ)      IX (µ)               2µ               4µ2          2µ2        2µ
+
+Case 5 - X ∈ [∆, (α + 1)∆/2]
+  In this case we first note that
+                                                                           α−1 !
+                                                  IX−∆ (µ)       IX−∆ (µ)
+                              ΦX,α,∆ (µ) = log
+                                                 IX−α∆ (µ)        IX (µ)
+                                                                           α−1 !
+                                                  IX−∆ (µ)       IX−∆ (µ)
+                                         = log
+                                                 Iα∆−X (µ)        IX (µ)
+
+   Next consider the following calculation which corresponds to applying Lemma A.2 to the above expression
+                                            2
+and collecting the terms corresponding to ∆ +2ν∆
+                                              2x   in the lemma in this context.
+
+       (α − 1)(∆2 + 2(X − ∆)∆) ((α + 1)∆ − 2X)2 + 2(X − ∆)((α + 1)∆ − 2X)   α(α − 1)∆2
+                              +                                           =
+                   2                                2                           2µ
+Now a direct application of Lemma A.2 yields
+                                α−1 !
+                                         α(α − 1)∆2         α(α − 1)∆2
+                                                                                         
+           IX−∆ (µ) IX−∆ (µ)                                             (α − 1)∆ (α − 1)∆
+    log                                ≤            + min              +         ,           .
+          Iα∆−X (µ)      IX (µ)              2µ                4µ2          2µ2      2µ
+
+Case 6 - X ∈ [(α + 1)∆/2, α∆]
+  In this case we first note that
+                                                                           α−1 !
+                                                  IX−∆ (µ)       IX−∆ (µ)
+                              ΦX,α,∆ (µ) = log
+                                                 IX−α∆ (µ)        IX (µ)
+                                                                           α−1 !
+                                                  IX−∆ (µ)       IX−∆ (µ)
+                                         = log
+                                                 Iα∆−X (µ)        IX (µ)
+
+   Next consider the following calculation which corresponds to applying Lemma A.2 to the above expression
+we get that,
+                                                                
+                                         XX                            X−∆
+                                                                        X
+             ΦX,α,∆ (µ) ≤ (α − 1) ∗           arcsinh(δ2 (j, µ)) −         arcsinh(δ0 (j, µ))
+                                     j=X−∆+1                          j=α∆−X+1
+
+
+We again intend to use the inequality arcsinh(y) − arcsinh(x) ≤ y − x for y ≥ x. To this end first note that
+the number of terms on the left summation in the above inequality are at least as many as the number of
+terms on the RHS (taking the multiplicity via α − 1 into account). Therefore for those terms we can apply
+
+
+                                                    18
+the above inequality. For the remaining we simply use the inequality arcsinh(x) ≤ x. Therefore we get the
+following simplification,
+                                                              
+                                                X
+                                                X                    X−∆
+                                                                      X
+                       ΦX,α,∆ (µ) ≤ (α − 1) ∗        δ2 (j, µ) −           δ0 (j, µ).
+                                               j=X−∆+1                j=α∆−X+1
+
+
+We can now use the upper and lower bounds on δ2 , δ0 given by Lemma A.1. To this end consider the following
+calculation,
+                                       
+                          X                    X−∆
+                         X      j − 1/2         X        j − 1/2
+             (α − 1) ∗                 −
+                                   µ                        µ
+                        j=X−∆+1                j=α∆−X+1
+
+               (α − 1)(∆ + 2(X − ∆)∆) (2X − (α + 1)∆)2 + 2(α∆ − X)((2X − (α + 1)∆)
+                          2
+             =                       −
+                             2                              2
+                         2
+               α(α − 1)∆
+             =             .
+                   2µ
+Now a direct application of Lemma A.2 yields
+                             α−1 !
+                                      α(α − 1)∆2         (2α − 1)(α − 1)∆2
+                                                                                             
+       IX−∆ (µ) IX−∆ (µ)                                                     (α − 1)∆ (α − 1)∆
+ log                                ≤            + min                     +         ,           .
+      Iα∆−X (µ)      IX (µ)               2µ                    4µ2             µ2        µ
+
+
+
+
+B     Additional Results
+B.1     Shakespeare
+We additionally evaluate our methods on Shakespeare, a public federated language modeling dataset [31, 41].
+The dataset is built on the collective works of William Shakespeare, where each of the total N = 715 clients
+corresponds to a speaking role with at least two lines. The task of this dataset is to predict the next word
+based on the preceding words in a line. The dataset is split into training set and test set by partitioning the
+lines from each client. The model used for this task follows that of [41], to which we refer the reader for more
+details on the dataset and the experimental setup.
+    Our hyperparameters mostly follow those from [6, 41] and limited tuning was performed; see Table 2 for a
+complete list of hyperparameters. We do a small grid search over the `2 clipping values c ∈ {0.25, 0.5}. We
+set the number of clients per round n = 100 and we train for T = 1200 rounds. In particular, note that
+it is challenging to obtain a small ε on this dataset due to the small N and the minimal n sufficient for
+convergence; we thus follow [6] and [33] to report privacy with a hypothetical population size N = 106 .
+    Figure 6 compares the test accuracies (averaged over the last 100 rounds) across different mechanisms
+and values of ε and b. Figure 7 compares the mechanisms during training. The optimal clipping is c = 0.5
+for ε = 7.5 and c = 0.25 otherwise. Note that Skellam matches DDGauss across all settings. The slight
+performance gap from both Skellam and DDGauss to Gaussian is likely due to the effects of modular clipping
+error from SecAgg (cf. Figure 10).
+
+B.2     Federated EMNIST
+Figure 8 includes the omitted details of Figure 5 (left) and illustrates the effect of a larger k. Figure 9
+compares the test accuracies of different methods on EMNIST over training T = 1500 rounds for different
+values of ε and b with k = 3.
+
+
+
+                                                      19
+                             d = 220, n = 100, T = 1200, k = 3                          d = 220, n = 100, T = 1200, k = 4
+      Test Accuracy   0.52                                                       0.52
+
+
+
+
+                                                                 Test Accuracy
+                      0.50                   DDGauss (b=12)                      0.50                   DDGauss (b=12)
+                                             DDGauss (b=14)                                             DDGauss (b=14)
+                                             DDGauss (b=16)                                             DDGauss (b=16)
+                      0.48                   Skellam (b=12)                      0.48                   Skellam (b=12)
+                                             Skellam (b=14)                                             Skellam (b=14)
+                                             Skellam (b=16)                                             Skellam (b=16)
+                      0.46                   Gaussian                            0.46                   Gaussian
+                                 2         4        6                                       2         4        6
+                             Shakespeare, User-level Privacy                            Shakespeare, User-level Privacy
+Figure 6: Summary of test accuracies on Shakespeare across different ε and b averaged over the last 100
+rounds with a hypothetical population size N = 106 . δ = 10−6 . Left: k = 3. Right: k = 4.
+
+B.3           Stack Overflow Next Word Prediction
+Figure 10 illustrates the effect of k on the test accuracies. Note that for k = 3, there is a slight performance
+gap between Gaussian and Skellam/DDGauss likely due to the modular clipping error introduced by SecAgg.
+By increasing k, we can reduce scaling and sacrifice quantization errors to close the gap. Figure 11 additionally
+shows the accuracies on the validation set over training T = 1600 rounds for different values of ε and b with
+k = 4.
+
+B.4           Comparison against Discrete Laplace
+Figure 12 compares Skellam and (discrete) Gaussian against the discrete Laplace mechanism under various
+accounting schemes on privacy compositions.
+
+
+C        Additional Details
+C.1            Models for FL experiments
+For Federated EMNIST, we use a small convolutional network similar to the architecture used in [41]. Our
+architecture is slightly smaller and has d¯ < 220 parameters to reduce the zero padding required by the
+randomized Hadamard transform (see Algorithm 1). The architecture is summarized in Table 1. For Stack
+Overflow NWP and Shakespeare (Section B.1), we use the architectures from [41] directly.5
+
+C.2            Datasets
+License, Availability, and Curation The federated datasets used in our FL experiments (Federated
+EMNIST [14], Stack Overflow Next Word Prediction [8], and Shakespeare [31]) are publicly available6 from
+TensorFlow Federated [24]. To our knowledge, they have been appropriately anonymized and do not contain
+personally identifiable information. Federated EMNIST and Shakespeare is licensed under the BSD 2-Clause
+License, while SO-NWP uses the CC BY-SA 3.0 License.
+
+Dataset Splits For all FL datasets, we used the standard dataset split provided by TensorFlow. For
+EMNIST and Shakespeare, the datasets are split into training set and test set, and performance is reported
+on the test set. For Stack Overflow NWP, the dataset is split into training, validation, and test sets; the
+  5 https://github.com/google-research/federated/tree/master/utils/models
+  6 https://www.tensorflow.org/federated/api_docs/python/tff/simulation/datasets
+
+
+
+
+                                                                 20
+                               User-level Privacy = 1, k = 3                         User-level Privacy = 2.5, k = 3
+                         0.5
+                                                                               0.5
+                         0.4
+         Test Accuracy
+
+
+
+
+                                                               Test Accuracy
+                                              DDGauss (b=12)                   0.4                  DDGauss (b=12)
+                                              DDGauss (b=14)                                        DDGauss (b=14)
+                         0.3                  DDGauss (b=16)                                        DDGauss (b=16)
+                                              Skellam (b=12)                   0.3                  Skellam (b=12)
+                                              Skellam (b=14)                                        Skellam (b=14)
+                         0.2                  Skellam (b=16)                                        Skellam (b=16)
+                                              Gaussian                         0.2                  Gaussian
+                               200   400   600 800 1000 1200                         200   400   600 800 1000 1200
+                               Shakespeare, Number of Rounds                         Shakespeare, Number of Rounds
+                               User-level Privacy = 5, k = 3                         User-level Privacy = 7.5, k = 3
+                         0.5                                                   0.5
+         Test Accuracy
+
+
+
+
+                                                               Test Accuracy
+                         0.4                  DDGauss (b=12)                                        DDGauss (b=12)
+                                              DDGauss (b=14)                   0.4                  DDGauss (b=14)
+                                              DDGauss (b=16)                                        DDGauss (b=16)
+                         0.3                  Skellam (b=12)                                        Skellam (b=12)
+                                              Skellam (b=14)                   0.3                  Skellam (b=14)
+                                              Skellam (b=16)                                        Skellam (b=16)
+                         0.2                  Gaussian                                              Gaussian
+                               200   400   600 800 1000 1200                         200   400   600 800 1000 1200
+                               Shakespeare, Number of Rounds                         Shakespeare, Number of Rounds
+Figure 7: Test accuracies on Shakespeare over training T = 1200 rounds (averaged every 100 rounds) with
+a hypothetical population size N = 106 . δ = 10−6 . k = 3.
+
+
+summary plots (e.g. Figure 10) report performance on the test set and the validation plots (e.g. Figure 11)
+report performance on the validation set. While other validation metrics/methods are possible, we note that
+using the dataset splits available from TensorFlow is standard practice in recent work (e.g. [41, 25, 33, 3])
+and it allows our methods to be comparable in similar settings. Note also that validation data are often
+unavailable for training real-world FL models, and techniques such as k-fold validation can incur additional
+privacy costs.
+
+C.3     Other Implementation Details
+Privacy Amplification via Sub-sampling The privacy guarantees for FL experiments leverage amplifi-
+cation via sub-sampling as a subset of the clients is selected in each of the T rounds to participate in training
+(we use [37] for Gaussian and [51] for Skellam and DDGauss). We note that the underlying assumptions
+– that the clients can be sampled uniformly, and that the identities of the clients can be hidden from the
+sampler – do not always hold, particularly in federated learning settings where the availability of the clients
+can be different at each round and the central server is the entity initiating the training/sampling procedure.
+However, we note that the privacy guarantees is applicable for external analysts that request the trained
+model from the central aggregator.
+
+Random seeds For all experiments, we fixed both the seed for the client dataset randomness (sampling,
+shuffling, etc.) and the seed of initializing the parameters of the model architectures. Note that the FL
+experiments are not repeated for multiple seeds due to computational costs, though the test accuracies on
+EMNIST/Shakespeare and the validation accuracies on SO-NWP are averaged over the last 100 rounds.
+
+
+
+
+                                                               21
+                            d = 220, n = 100, T = 1500, k = 3                           d = 220, n = 100, T = 1500, k = 4
+                      0.8                                                         0.8
+                      0.6                                                         0.6
+      Test Accuracy
+
+
+
+
+                                                                  Test Accuracy
+                                               DDGauss (b=12)                                             DDGauss (b=12)
+                      0.4                      DDGauss (b=14)                     0.4                     DDGauss (b=14)
+                                               DDGauss (b=16)                                             DDGauss (b=16)
+                                               Skellam (b=12)                                             Skellam (b=12)
+                      0.2                      Skellam (b=14)                     0.2                     Skellam (b=14)
+                                               Skellam (b=16)                                             Skellam (b=16)
+                                               Gaussian                                                   Gaussian
+                      0.0                                                         0.0
+                               5        10         15        20                            5         10       15        20
+                              EMNIST, User-level Privacy                                  EMNIST, User-level Privacy
+Figure 8: Summary of test accuracies on Federated EMNIST across different ε and b averaged over the
+last 100 rounds. δ = 1/N . Left: k = 3. Right: k = 4.
+
+                                             Layer          Output Shape                  # Params
+                                             Input          28 × 28 × 1                   0
+                                             Conv 3 × 3, 32 26 × 26 × 32                  320
+                                             MaxPool        13 × 13 × 32                  0
+                                             Conv 3 × 3, 64 11 × 11 × 64                  18496
+                                             Dropout, 25%   11 × 11 × 64                  0
+                                             Flatten        7744                          0
+                                             Dense          128                           991360
+                                             Dropout, 25%   128                           0
+                                             Dense          62                            7998
+                                             Total # Params                               1018174
+
+                                       Table 1: Model architecture for Federated EMNIST.
+
+
+Hyperparameters Table 2 summarizes the hyperparameters used for the FL experiments. We adopt most
+hyperparameters from previous work and tuning is limited. We follow [25] for EMNIST, [6] for Shakespeare,
+and [27] for Stack Overflow NWP. We sweep different server learning rates for SO-NWP and different clipping
+thresholds c for Shakespeare and report the best results. We also show the effect of k on the trade-off between
+modular clipping error and quantization error (e.g. Figure 10), though the same values of k is used when
+comparing different methods.
+
+
+D        Practical Remarks
+D.1            Ease of Sampling
+One of the practical advantages of the Skellam mechanism compared to the (distributed) discrete Gaussian
+mechanism is that the sampling routines for Skellam (Poisson) distribution are widely available in data
+analysis and machine learning software packages such as NumPy, TensorFlow, and PyTorch that ML / DP
+practitioners would use for development. However, we’d like to point out that discrete Gaussian sampling
+itself has been well explored in the lattice-based cryptography community (e.g., [43, 18, 38]) and we would
+expect that the efficient sampling routines (often implemented in C/C++, e.g. [4]) would perform as good
+as optimized Poisson samplers if compared under a similar setting. While it is perceivable that discrete
+Gaussian samplers will become more accessible for ML and DP practitioners in the future, the discrete
+Gaussian has only recently been introduced [15] in the differential privacy context and thus the Skellam
+
+
+                                                                  22
+                            User-level Privacy = 3, k = 3                           User-level Privacy = 6, k = 3
+                                                                              0.8
+      Test Accuracy   0.6                  DDGauss (b=12)
+
+
+
+
+                                                              Test Accuracy
+                                           DDGauss (b=14)                     0.6                   DDGauss (b=12)
+                                           DDGauss (b=16)                                           DDGauss (b=14)
+                      0.4                  Skellam (b=12)
+                                           Skellam (b=14)                                           DDGauss (b=16)
+                                           Skellam (b=16)                     0.4                   Skellam (b=12)
+                      0.2                  Gaussian                                                 Skellam (b=14)
+                                                                                                    Skellam (b=16)
+                                                                                                    Gaussian
+                      0.0                                                     0.2
+                             250   500   750 1000 1250 1500                          250   500   750 1000 1250 1500
+                              EMNIST, Number of Rounds                                EMNIST, Number of Rounds
+                            User-level Privacy = 10, k = 3                          User-level Privacy = 15, k = 3
+                      0.8                                                     0.8
+      Test Accuracy
+
+
+
+
+                                                              Test Accuracy
+                      0.6                   DDGauss (b=12)                    0.6                   DDGauss (b=12)
+                                            DDGauss (b=14)                                          DDGauss (b=14)
+                                            DDGauss (b=16)                                          DDGauss (b=16)
+                      0.4                   Skellam (b=12)                    0.4                   Skellam (b=12)
+                                            Skellam (b=14)                                          Skellam (b=14)
+                                            Skellam (b=16)                                          Skellam (b=16)
+                                            Gaussian                                                Gaussian
+                      0.2                                                     0.2
+                             250   500   750 1000 1250 1500                          250   500   750 1000 1250 1500
+                              EMNIST, Number of Rounds                                EMNIST, Number of Rounds
+Figure 9: Test accuracies on Federated EMNIST over training T = 1500 rounds (averaged every 100
+rounds). δ = 1/N . k = 3.
+
+
+mechanism provides a practical advantage as differentially private FL systems with compression and scalable
+secure aggregation are near deployment today. We also provide a preliminary comparison of the sampling
+time against two existing implementations of discrete Gaussian sampler [15, 25] available to DP practitioners;
+the implementation from [15] is not vectorized and thus can be 1000× slower than Skellam sampling, and the
+implementation from [25] is still up to 40% slower in TensorFlow eager execution.
+
+D.2        Closure Under Summation
+The property that Skellam samples are closed under summation gives several practical advantages.
+    From a theoretical standpoint, being closed under summation removes the need for accounting for the
+divergence errors, which, as measured in DDGauss [25] as an infinity divergence, grow with the number of
+clients (as opposed to no such dependence for Skellam), which can be problematic with settings of massively
+distributed client base (e.g. federated analytics).
+    Concretely, consider the simple quantile estimation problem [6] where we have a large number of clients
+(n ≥ 1000) and sensitivity-1 (binary) queries. With a large central noise standard deviation σc ≥ 5, we
+can achieve a strong privacy (as ε ≈ ∆/σc ), but if this noise is to be added locally (via the distributed
+DP with SecAgg model), the τ term of DDGauss (Thm 1 of [25]) would significantly degrade the privacy
+guarantees because large n means more additive divergence terms and smaller local noise standard deviation
+which (exponentially) widens the divergence – this effect can be inferred from the left of Figure 2 where
+DDGauss underperforms at small noise levels and, in comparison, Skellam degrades more gracefully with
+smaller noises. For a specific example, consider n = 10000 and σc = 50; in this case, the local noise standard
+deviation σl = 0.5, and at α = 2, the RDP ε(α) of Gaussian and Skellam is 4 × 10−4 and 4.0036 × 10−4
+
+
+                                                              23
+                            d = 222, n = 100, T = 1600, k = 3                            d = 222, n = 100, T = 1600, k = 4
+
+                     0.18                                                         0.18
+                                                 DDGauss (b=12)                                               DDGauss (b=12)
+     Test Accuracy
+
+
+
+
+                                                                  Test Accuracy
+                                                 DDGauss (b=14)                                               DDGauss (b=14)
+                                                 DDGauss (b=16)                                               DDGauss (b=16)
+                     0.16                        DDGauss (b=18)                   0.16                        DDGauss (b=18)
+                                                 Skellam (b=12)                                               Skellam (b=12)
+                                                 Skellam (b=14)                                               Skellam (b=14)
+                     0.14                        Skellam (b=16)                   0.14                        Skellam (b=16)
+                                                 Skellam (b=18)                                               Skellam (b=18)
+                                                 Gaussian                                                     Gaussian
+                                5        10        15        20                              5        10       15         20
+                              SO-NWP, User-level Privacy                                   SO-NWP, User-level Privacy
+Figure 10: Summary of test accuracies on Stack Overflow NWP across different ε and b. δ = 10−6 . Left:
+k = 3. Right: k = 4.
+
+                                                         EMNIST                   Shakespeare    Stack Overflow NWP
+                                     Client LR ηclient      0.32                        1                 0.5
+                                    Server LR ηserver         1                       0.32             {0.3, 1}
+                                  Server momentum            0.9                       0.9                0.9
+                                   Client Batch Size         20                         4                 16
+                            Client epochs per round           1                         1                  1
+                           Max examples per client            -                         -                 256
+                          Clients uniform weighting          X                          X                  X
+                                         `2 clipping c      0.03                   {0.25, 0.5}            0.3
+                                 Clients per round n        100                        100                100
+                                  Population size N        3400                       715‡              342477
+                                  Training rounds T        1500                       1200               1600
+                        Conditional rounding bias† β     exp(−0.5)                 exp(−0.5)          exp(−0.5)
+                                            Privacy δ       1/N                       10−6               10−6
+
+Table 2: Summary of hyperparameters for the FL experiments. † Discrete mechanisms only. ‡ A hypothetical
+population size N = 106 was used when reporting privacy guarantees.
+
+
+respectively, while the RDP of DDGauss is > 723 (a factor of > 106 ) due to the sum divergence term τ .
+While scaling both the raw values and the noise variances can help alleviate this issue, it also introduces
+additional communication costs.
+    From an engineering perspective, while the divergence term for discrete Gaussian is usually small enough,
+we still need to keep track of it and its dependent parameters (number of clients, client dimensions, variance)
+for privacy accounting. Skellam on the other hand only requires us to track the variance and thereby
+allows easier switching between central DP (noise on the server) and distributed DP (noise on the clients)
+implementations.
+
+
+
+
+                                                                  24
+                                            User-level Privacy = 2.5, k = 4                                        User-level Privacy = 5, k = 4
+                                  0.15                                                                      0.15
+            Validation Accuracy                                DDGauss (b=12)                                                         DDGauss (b=12)
+
+
+
+
+                                                                                      Validation Accuracy
+                                                               DDGauss (b=14)                                                         DDGauss (b=14)
+                                                               DDGauss (b=16)                                                         DDGauss (b=16)
+                                  0.10                         DDGauss (b=18)                                                         DDGauss (b=18)
+                                                               Skellam (b=12)                               0.10                      Skellam (b=12)
+                                                               Skellam (b=14)                                                         Skellam (b=14)
+                                  0.05                         Skellam (b=16)                                                         Skellam (b=16)
+                                                               Skellam (b=18)                                                         Skellam (b=18)
+                                                               Gaussian                                     0.05                      Gaussian
+                                  0.00
+                                                  500       1000         1500                                            500        1000         1500
+                                              SO-NWP, Number of Rounds                                               SO-NWP, Number of Rounds
+                                            User-level Privacy = 10, k = 4                                         User-level Privacy = 15, k = 4
+                            0.175                                                                     0.175
+                            0.150
+      Validation Accuracy
+
+
+
+
+                                                                                Validation Accuracy
+                                                                                                      0.150
+                                                               DDGauss (b=12)                                                         DDGauss (b=12)
+                            0.125                              DDGauss (b=14)                         0.125                           DDGauss (b=14)
+                                                               DDGauss (b=16)                                                         DDGauss (b=16)
+                            0.100                              DDGauss (b=18)                         0.100                           DDGauss (b=18)
+                                                               Skellam (b=12)                                                         Skellam (b=12)
+                                                               Skellam (b=14)                                                         Skellam (b=14)
+                            0.075                              Skellam (b=16)                         0.075                           Skellam (b=16)
+                                                               Skellam (b=18)                                                         Skellam (b=18)
+                            0.050                              Gaussian                               0.050                           Gaussian
+                                                  500       1000         1500                                            500        1000         1500
+                                              SO-NWP, Number of Rounds                                               SO-NWP, Number of Rounds
+Figure 11: Validation accuracies on Stack Overflow NWP over training T = 1600 rounds (averaged every
+100 rounds). δ = 10−6 . k = 4.
+
+
+                                                           = 10 5, 2 = 100
+                                            102                                                                                Skellam (AC)
+                                                                                                                               Skellam (RDP)
+                                                                                                                               Skellam (PLD)
+                                                                                                                               DLaplace (AC)
+                                            101                                                                                DLaplace (RDP)
+                                                                                                                               DLaplace (PLD)
+                                  Privacy
+
+
+
+
+                                                                                                                               DGaussian (AC)
+                                                                                                                               DGaussian (RDP)
+                                            100                                                                                DGaussian (PLD)
+                                                                                                                               Gaussian (AC)
+                                                                                                                               Gaussian (RDP)
+                                                                                                                               Gaussian (PLD)
+                                                  0      20 40 60 80 100
+                                                        Number of compositions T
+Figure 12: Comparing privacy compositions across various mechanisms in the scalar case. ∆ = 1. DLaplace:
+Discrete Laplace. DGaussian: Discrete Gaussian. AC: Advanced Composition. RDP: Rényi DP. PLD:
+Privacy Loss Distributions.
+
+
+
+                                                                                25
+

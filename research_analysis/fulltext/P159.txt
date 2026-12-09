@@ -1,0 +1,2375 @@
+id200909
+
+
+
+
+WHEN DO MEMBERSHIP INFERENCE ATTACKS
+   SUCCEED? AN EMPIRICAL STUDY OF
+   OVERFITTING IN FINE-TUNED LARGE
+       LANGUAGE MODELS (LLMS)
+
+
+
+
+                                   JEAN DIE
+
+
+
+
+                          Thesis supervisor
+             ANTONIO MORENO RIBAS (Universitat Rovira i Virgili)
+
+                         Thesis co-supervisor
+                      DAVID SÁNCHEZ RUENES
+            JOSEP DOMINGO I FERRER (Universitat Rovira i Virgili)
+
+                                    Degree
+                     Master's Degree in Artificial Intelligence
+
+
+                                  Master's thesis
+
+                            School of Engineering
+                        Universitat Rovira i Virgili (URV)
+
+                             Faculty of Mathematics
+                          Universitat de Barcelona (UB)
+
+                       Barcelona School of Informatics (FIB)
+           Universitat Politècnica de Catalunya (UPC) - BarcelonaTech
+Abstract
+
+Large language models fine-tuned on domain-specific data are vulnerable to membership inference
+attacks, which can reveal whether particular examples were used in training. While prior work
+has established that fine-tuned models exhibit higher vulnerability than pre-trained models, this
+research has focused almost exclusively on endpoint comparisons—evaluating vulnerability after
+fine-tuning is complete without examining how it develops during training. This thesis investigates
+the progressive emergence of membership inference vulnerability across training epochs and its
+relationship with overfitting.
+   We evaluate five membership inference attacks across five fine-tuning methods (full fine-tuning,
+LoRA, BitFit, adapter tuning, and prefix tuning), three model scales (1B, 6.9B, and 12B parameters),
+and five training epochs, yielding 375 attack evaluations. To ensure methodological rigor, we employ
+bag-of-words validation to verify that evaluation datasets are free from distribution artifacts that
+have confounded prior benchmarks.
+   The central finding is a strong correlation between the training-validation loss gap—a stan-
+dard measure of overfitting—and attack effectiveness across all experimental conditions. Pearson
+correlations range from 0.838 to 0.996 across attack methods, with all correlations statistically
+significant (p < 0.001). This relationship holds consistently across fine-tuning methods and model
+scales, suggesting that membership inference attacks primarily succeed when models are overfitted
+rather than exploiting fundamental architectural vulnerabilities. Reference-based attacks, which
+compare the fine-tuned model’s behavior against the original base model, show amplified sensitivity
+compared to attacks that examine only the fine-tuned model, achieving high effectiveness at lower
+overfitting levels.
+   These findings suggest that standard generalization practices may reduce membership inference
+vulnerability alongside their benefits for model quality. The loss gap, already monitored by
+practitioners for model selection, could serve as a practical privacy risk indicator during fine-tuning
+without requiring attack implementation. The core contributions of this thesis have been accepted
+for publication at RECSI 2026 (XVIII Reunión Española sobre Criptología y Seguridad de la
+Información).
+
+Keywords: membership inference attacks, large language models, fine-tuning, privacy, parameter-
+efficient fine-tuning, overfitting
+
+
+
+
+                                                  2
+Acknowledgments
+
+I would like to express my gratitude to my supervisors, Najeeb Jebreel, David Sánchez, and Josep
+Domingo-Ferrer, for their guidance and valuable feedback throughout this work.
+
+
+
+
+                                               3
+Contents
+
+Abstract                                                                                                2
+
+Acknowledgments                                                                                         3
+
+1 Introduction                                                                                          6
+  1.1   Context and Motivation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .      6
+  1.2   Objectives and Research Questions . . . . . . . . . . . . . . . . . . . . . . . . . . . .       7
+  1.3   Contributions . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   7
+  1.4   Document Structure . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .      8
+
+2 State of the Art                                                                                      9
+  2.1 Transformer Architecture and Large Language Models . . . . . . . . . . . . . . . . .              9
+        2.1.1   The Transformer Architecture . . . . . . . . . . . . . . . . . . . . . . . . . . .      9
+        2.1.2   Autoregressive Language Modeling . . . . . . . . . . . . . . . . . . . . . . . . 11
+        2.1.3   Scaling Laws and Emergent Capabilities . . . . . . . . . . . . . . . . . . . . . 12
+        2.1.4   The Modern Training Pipeline . . . . . . . . . . . . . . . . . . . . . . . . . . 12
+        2.1.5   The Pythia Model Suite . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+  2.2   Privacy Concerns in Large Language Models          . . . . . . . . . . . . . . . . . . . . . . 14
+        2.2.1   The Privacy Paradox of Scale . . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+        2.2.2   Memorization in Neural Language Models . . . . . . . . . . . . . . . . . . . . 15
+  2.3   Membership Inference Attacks       . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16
+        2.3.1   Membership Inference Versus Data Extraction . . . . . . . . . . . . . . . . . 16
+        2.3.2   Theoretical Foundations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16
+        2.3.3   MIA on Language Models . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+        2.3.4   Attack Methods      . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 18
+  2.4   Parameter-Efficient Fine-Tuning . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 19
+        2.4.1   Motivation for Parameter Efficiency . . . . . . . . . . . . . . . . . . . . . . . 19
+        2.4.2   LoRA: Low-Rank Adaptation . . . . . . . . . . . . . . . . . . . . . . . . . . . 20
+        2.4.3   Adapter Tuning . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 20
+        2.4.4   Prefix Tuning . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 20
+        2.4.5   BitFit . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+        2.4.6   Privacy Implications of PEFT . . . . . . . . . . . . . . . . . . . . . . . . . . . 22
+  2.5   Privacy Frameworks and Their Limitations . . . . . . . . . . . . . . . . . . . . . . . 22
+        2.5.1   Differential Privacy . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 22
+
+
+                                                   4
+Contents                                                                                                5
+
+
+         2.5.2   Membership Privacy Metrics . . . . . . . . . . . . . . . . . . . . . . . . . . . 23
+   2.6 The Overfitting-Privacy Connection . . . . . . . . . . . . . . . . . . . . . . . . . . . 23
+         2.6.1   Theoretical Foundations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 23
+         2.6.2   Complications in Practice . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24
+         2.6.3   The Loss Gap as Privacy Indicator . . . . . . . . . . . . . . . . . . . . . . . . 24
+         2.6.4   Reference-Based Attack Sensitivity . . . . . . . . . . . . . . . . . . . . . . . . 25
+   2.7   Summary . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25
+
+3 Methodology                                                                                          26
+   3.1   Research Questions and Hypotheses . . . . . . . . . . . . . . . . . . . . . . . . . . . 26
+   3.2 Threat Model . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 27
+   3.3   Evaluation Dataset . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 28
+   3.4   Fine-Tuning Methods . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 29
+   3.5   Membership Inference Attacks       . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 30
+   3.6   Evaluation Protocol . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 30
+   3.7   Summary . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 31
+
+4 Experimentation and Evaluation                                                                       32
+   4.1   Experimental Setup . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 32
+   4.2   Loss Gap Correlation with Attack Effectiveness . . . . . . . . . . . . . . . . . . . . . 32
+   4.3 Vulnerability Evolution During Training . . . . . . . . . . . . . . . . . . . . . . . . . 34
+         4.3.1   Progressive Emergence of Vulnerability      . . . . . . . . . . . . . . . . . . . . . 34
+         4.3.2   Consistency Across Experimental Conditions . . . . . . . . . . . . . . . . . . 35
+   4.4   Summary of Findings      . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 35
+   4.5   Discussion . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 35
+         4.5.1   Interpreting the Loss Gap Correlation . . . . . . . . . . . . . . . . . . . . . . 36
+         4.5.2   Reference-Based Attack Amplification . . . . . . . . . . . . . . . . . . . . . . 36
+         4.5.3   Implications for Privacy-Preserving Fine-Tuning . . . . . . . . . . . . . . . . 36
+
+5 Conclusions                                                                                          37
+   5.1   Summary of Contributions . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 37
+   5.2   Limitations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 37
+   5.3   Future Work . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 38
+         5.3.1   Broader Experimental Validation . . . . . . . . . . . . . . . . . . . . . . . . . 38
+         5.3.2   Controlled Architectural Studies . . . . . . . . . . . . . . . . . . . . . . . . . 39
+         5.3.3   Differential Privacy Validation . . . . . . . . . . . . . . . . . . . . . . . . . . 39
+         5.3.4   Memorization-Focused Analysis . . . . . . . . . . . . . . . . . . . . . . . . . . 39
+         5.3.5   Privacy-Aware Training Procedures . . . . . . . . . . . . . . . . . . . . . . . . 40
+   5.4   Closing Remarks . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 40
+
+Bibliography                                                                                           41
+
+A Published Paper: RECSI 2026                                                                          44
+Chapter 1
+
+Introduction
+
+1.1    Context and Motivation
+Large language models have transformed natural language processing [1], [2], enabling applications
+from machine translation to code generation with remarkable fluency. Organizations increasingly
+adapt these foundation models to domain-specific tasks through fine-tuning on proprietary data—
+medical records, legal documents, financial reports, customer communications. This adaptation
+process, while essential for practical deployment, raises fundamental privacy concerns: can an
+adversary determine whether specific data was used to train a model?
+   Membership inference attacks (MIAs) attempt precisely this determination [3]. Given a trained
+model and a candidate text, these attacks distinguish training data from unseen examples by
+exploiting behavioral differences that emerge during training. A model that achieves unusually
+low loss on a candidate, or exhibits distinctive probability patterns on its tokens, may reveal that
+the candidate was part of its training set [4]. Successful attacks compromise individual privacy
+when training data contains personal information, enable detection of unauthorized data use in
+intellectual property disputes, and undermine confidentiality guarantees that organizations may
+have promised to data subjects.
+   Recent work by Duan et al. [5] established that MIAs achieve near-random performance on
+pre-trained language models, suggesting that the sheer scale of pre-training data limits per-example
+influence on model behavior; importantly, they also observed that MIA performance tends to
+increase with model size, as larger models are more prone to overfitting. The picture changes
+during fine-tuning: Mireshghallah et al. [6] empirically studied memorization in fine-tuned GPT-
+2 models using membership inference and extraction attacks, finding that different fine-tuning
+methods exhibit markedly different vulnerability profiles—counterintuitively, head-only fine-tuning
+showed the highest susceptibility to attacks despite updating fewer parameters, while adapter-based
+fine-tuning appeared less vulnerable, and they observed that memorization can increase during
+training even when validation perplexity remains stable, suggesting that standard overfitting metrics
+may not capture all privacy-relevant dynamics. The broader relationship between training dynamics
+and MIA effectiveness across scales and methods remains unexplored. This thesis systematically
+investigates this relationship: if larger models are more prone to overfitting as Duan et al. suggest,
+how does vulnerability evolve during fine-tuning at the 1B–12B parameter scale? Do modern
+parameter-efficient methods like LoRA, prefix tuning, and BitFit exhibit distinct vulnerability
+
+
+                                                  6
+Chapter 1. Introduction                                                                             7
+
+
+profiles? Can standard overfitting metrics like the training-validation loss gap serve as practical
+privacy indicators? These questions have immediate practical relevance: organizations fine-tuning
+on sensitive data need guidance on training duration and method selection, privacy auditors require
+understanding of when vulnerability manifests, and researchers developing defenses benefit from
+knowing which training phases to target.
+
+
+1.2       Objectives and Research Questions
+This thesis investigates under what conditions membership inference attacks succeed on fine-tuned
+language models. The central research question asks: do these attacks exploit vulnerabilities inde-
+pendent of training dynamics, or does their success primarily reflect overfitting? This question has
+significant practical implications. If MIAs succeed even against well-generalized models, this would
+indicate an inherent privacy problem requiring novel defenses. Conversely, if they primarily succeed
+when models overfit—fitting training data better than held-out data—then privacy-preserving
+fine-tuning could reduce to standard machine learning best practices such as early stopping and
+careful generalization monitoring.
+   To investigate this question, we examine the relationship between the training-validation loss
+gap—a standard metric quantifying overfitting—and the effectiveness of membership inference
+attacks. The loss gap can be monitored during fine-tuning without requiring attack implementation,
+making it a potentially practical privacy indicator. If MIA success consistently correlates with the
+loss gap across diverse experimental conditions, this would provide evidence that attacks primarily
+detect overfitting rather than fundamental privacy flaws. We conduct systematic experiments using
+the Pythia model suite [7] at three scales (1B, 6.9B, and 12B parameters), fine-tuning on ArXiv
+abstracts across five methods and evaluating five membership inference attacks over five training
+epochs.
+
+
+1.3       Contributions
+This thesis makes two primary contributions to the understanding of privacy risks in fine-tuned
+language models, supported by rigorous experimental methodology. First, we provide empirical
+evidence that membership inference attack effectiveness strongly correlates with the training-
+validation loss gap: across five fine-tuning methods, five attack types, and three model scales,
+we observe strong positive correlations (Pearson r > 0.83 for all attacks) between overfitting
+severity and attack success, a consistent pattern suggesting that MIAs primarily detect overfitting
+rather than exploiting architectural privacy vulnerabilities, with the practical implication that loss
+gap monitoring during training could serve as a privacy risk indicator without requiring attack
+implementations. Second, we characterize the training dynamics of this relationship through
+epoch-by-epoch analysis, showing that vulnerability emerges progressively as both loss gap and
+attack effectiveness increase together from near-random performance at early epochs to substantial
+discrimination when overfitting becomes pronounced; reference-based attacks exhibit amplified
+sensitivity compared to reference-free methods, suggesting they more directly exploit the behavioral
+gap between fine-tuned and base models, clarifying that vulnerability tracks overfitting dynamics
+rather than accumulating through an independent mechanism. These findings, published at RECSI
+Chapter 1. Introduction                                                                            8
+
+
+2026 [8] and included in Appendix A, are enabled by an artifact-controlled methodology following
+Meeus et al. [9], validating data splits to ensure that reported attack successes reflect genuine
+memorization detection rather than distribution artifacts.
+
+
+1.4     Document Structure
+The remainder of this thesis is organized as follows. Chapter 2 reviews the foundations necessary for
+understanding the research: transformer architectures and language modeling, privacy concerns in
+machine learning, memorization dynamics in neural networks, membership inference attack methods,
+and parameter-efficient fine-tuning techniques, establishing the theoretical and empirical context
+motivating our investigation. Chapter 3 presents the experimental methodology, formalizing the
+research hypotheses, defining the threat model for membership inference evaluation, describing
+the artifact-controlled methodology for constructing valid evaluation datasets, and specifying
+the fine-tuning methods, attacks, and evaluation protocol, with implementation considerations
+integrated throughout including the checkpoint-based training pipeline enabling epoch-by-epoch
+analysis. Chapter 4 presents the experimental results, reporting attack effectiveness across fine-
+tuning methods and epochs, analyzing vulnerability trajectories, and examining correlations between
+loss gap and attack success. Chapter 5 summarizes the contributions, discusses limitations of the
+current work, and identifies directions for future research extending this training dynamics analysis
+to additional models, methods, and privacy-preserving interventions.
+Chapter 2
+
+State of the Art
+
+This chapter provides a comprehensive review of the foundations and current understanding of privacy
+in large language models. We begin with the technical foundations of transformer architectures and
+large language models, then examine privacy concerns that arise from their scale and capabilities.
+We review membership inference attacks as a privacy evaluation methodology, parameter-efficient
+fine-tuning methods, and the theoretical frameworks that attempt to quantify privacy risks. The
+chapter concludes by identifying the research gaps that motivate this thesis’s investigation of how
+membership inference vulnerability evolves as fine-tuning progresses.
+
+
+2.1     Transformer Architecture and Large Language Models
+Understanding privacy vulnerabilities in large language models requires familiarity with their
+underlying architecture. This section provides the technical foundations necessary to comprehend
+how these models process, store, and potentially leak information from their training data.
+
+2.1.1   The Transformer Architecture
+The transformer architecture, introduced by Vaswani et al. [1], represents a fundamental shift
+in sequence modeling. Unlike recurrent neural networks that process sequences step-by-step,
+transformers process entire sequences in parallel through a mechanism called self-attention.
+
+Input Representation
+
+Transformers operate on sequences of token embeddings. Given an input sequence of n tokens, each
+token is mapped to a learned embedding vector of dimension dmodel , producing an input matrix
+X ∈ Rn×dmodel . Since attention treats all positions symmetrically, positional encodings are added to
+each embedding to provide word order information. The Pythia models used in this thesis employ
+rotary positional embeddings [10] following the GPT-NeoX architecture [11], which encode relative
+position information directly into the attention computation rather than adding absolute position
+vectors to the input.
+
+
+
+
+                                                 9
+Chapter 2. State of the Art                                                                       10
+
+
+The Self-Attention Mechanism
+
+The core innovation of transformers is self-attention, which allows each token to gather information
+from all other tokens in the sequence. The mechanism works through three learned projections that
+transform each token embedding into a query (representing what information this token seeks), a
+key (representing what information this token offers), and a value (representing the information
+content to be aggregated).
+   Each token’s query is compared against all keys via dot product to determine attention weights.
+Tokens whose keys align well with the query receive higher weights. The output is a weighted sum
+of all value vectors, producing a new representation that incorporates contextual information from
+the entire sequence. Formally:
+
+                                 Q = XW Q ,    K = XW K ,    V = XW V                           (2.1)
+
+where W Q , W K ∈ Rdmodel ×dk and W V ∈ Rdmodel ×dv are learned projection matrices. The attention
+output is:                                                           !
+                                                              QK T
+                                Attention(Q, K, V ) = softmax √          V                      (2.2)
+                                                                dk
+                        √
+   The scaling factor       dk prevents dot products from growing too large, which would push softmax
+into saturation where gradients vanish.
+
+
+
+
+                 Figure 2.1: The Transformer architecture (from Vaswani et al. [1]).
+Chapter 2. State of the Art                                                                         11
+
+
+Multi-Head Attention and Layer Structure
+
+Multi-head attention runs h parallel attention operations, each with its own projection matrices,
+allowing different heads to capture different types of relationships (syntactic, semantic, positional):
+
+                          MultiHead(X) = Concat(head1 , ..., headh )W O                           (2.3)
+                            where headi = Attention(XWiQ , XWiK , XWiV )                          (2.4)
+
+   After attention, each token passes through a position-wise feed-forward network that expands
+the representation to a larger dimension (typically 4 × dmodel ) before projecting back:
+
+                                FFN(x) = ReLU(xW1 + b1 )W2 + b2                                   (2.5)
+
+   A complete transformer layer combines multi-head attention and FFN with residual connections
+and layer normalization. Stacking L such layers (12–96 for modern LLMs) builds increasingly
+abstract representations.
+
+Causal Masking and Text Generation
+
+The original transformer architecture [1] was designed for sequence-to-sequence tasks like translation,
+using an encoder-decoder structure as shown in Figure 2.1. The left side depicts the encoder,
+which processes the input sequence with bidirectional attention (each token attends to all others).
+The right side depicts the decoder, which generates the output sequence using masked multi-head
+attention (causal attention that prevents attending to future positions) followed by cross-attention
+to the encoder outputs.
+   Modern large language models like GPT, LLaMA, and Pythia use only the decoder component
+(right side of Figure 2.1), without the cross-attention to an encoder. In this setting, causal masking
+ensures that when processing position t, the model can only attend to positions 1, . . . , t—never to
+future positions. This is implemented by setting attention scores to −∞ for positions j > t before
+the softmax:                                                               !
+                                                           QK T
+                       CausalAttention(Q, K, V ) = softmax √    +M V                              (2.6)
+                                                             dk
+where M is a mask matrix with Mij = 0 if j ≤ i and Mij = −∞ otherwise.
+   Text generation proceeds autoregressively. Given a prompt, the model computes a probability
+distribution over the vocabulary for the next token. A token is sampled from this distribution (or
+selected greedily), appended to the sequence, and the process repeats. At each step, the model
+processes the entire sequence so far, but causal masking ensures that the representation at position t
+depends only on tokens 1, . . . , t. This autoregressive structure—where each token prediction depends
+on all previous tokens—is fundamental to understanding both model capabilities and privacy risks:
+the model is explicitly trained to predict tokens it has seen during training.
+
+2.1.2    Autoregressive Language Modeling
+Large language models are typically trained as autoregressive models that predict the next token
+given the previous context. Given a sequence of tokens x = (x1 , x2 , ..., xn ), the model learns to
+Chapter 2. State of the Art                                                                        12
+
+
+maximize the likelihood:
+
+                                              n
+                                              Y
+                                    P (x) =         P (xt |x1 , ..., xt−1 ; θ)                   (2.7)
+                                              t=1
+
+    where θ represents the model parameters. Training minimizes the negative log-likelihood
+(cross-entropy loss):
+
+                                           n
+                                           X
+                                L(θ) = −         log P (xt |x1 , ..., xt−1 ; θ)                  (2.8)
+                                           t=1
+
+    This training objective has important implications for privacy: the model is explicitly trained to
+assign high probability to sequences from its training data. This creates the fundamental tension
+between model capability and privacy—a model that has learned its training data well will inherently
+behave differently on training examples than on novel examples. Membership inference attacks
+exploit precisely this behavioral difference, using the model’s output probabilities to distinguish
+training members from non-members. The loss-based attacks discussed in Section 2.3 directly
+leverage this training objective.
+
+2.1.3    Scaling Laws and Emergent Capabilities
+The systematic study of how language model performance scales with resources has fundamentally
+shaped modern LLM development. Kaplan et al. [12] established that cross-entropy loss follows
+predictable power-law relationships with model size, dataset size, and compute—for model parameters
+N , loss scales as L(N ) ∝ N −0.076 , suggesting that larger models achieve lower loss with remarkable
+predictability. Brown et al. [2] demonstrated these principles with GPT-3, a 175 billion parameter
+model trained on 300 billion tokens that exhibited few-shot learning capabilities—performing tasks
+from just a few examples without gradient updates—suggesting that scale enables fundamentally
+different behaviors. Hoffmann et al. [13] revised these laws with their Chinchilla study, showing that
+compute-optimal training requires scaling model size and training tokens equally, with approximately
+20 tokens per parameter representing an efficient allocation. Wei et al. [14] formalized emergent
+abilities—capabilities appearing suddenly at scale rather than improving gradually, including
+chain-of-thought reasoning, with over 137 such abilities documented.
+    These scaling dynamics have implications for privacy: Carlini et al. [15] established that larger
+models memorize more training content, with memorization scaling log-linearly with model capacity,
+though memorization (the ability to extract verbatim training sequences) and membership inference
+vulnerability (the ability to detect training membership) are distinct phenomena. Duan et al. [5]
+found non-monotonic MIA vulnerability across model scales, with mid-sized models sometimes more
+vulnerable than larger ones. This thesis focuses on fine-tuning dynamics rather than pre-training
+scale effects.
+
+2.1.4    The Modern Training Pipeline
+Contemporary large language models undergo multiple training stages beyond initial pre-training,
+each introducing distinct characteristics relevant to privacy analysis. Understanding this pipeline is
+essential for contextualizing when and why membership inference attacks succeed, as different stages
+Chapter 2. State of the Art                                                                         13
+
+
+create different vulnerability profiles. Figure 2.2 provides an overview of this pipeline, highlighting
+the supervised fine-tuning stage where privacy risks become most pronounced.
+
+
+
+
+      Figure 2.2: Modern LLM training pipeline. The fine-tuning stage (dashed border) represents
+                  the focus of this thesis.
+
+
+
+Pre-training
+
+Pre-training establishes the foundation capabilities of language models through next-token prediction
+on massive text corpora, drawing from diverse sources including filtered web crawls, books, scientific
+articles, and code repositories. The Pile [16], an 825 gigabyte corpus combining 22 diverse sources,
+established standards for training data curation and remains widely used for research—notably, the
+Pythia model suite used in this thesis was trained on The Pile, enabling ground-truth membership
+verification for our experiments, while contemporary frontier models train on substantially larger
+corpora such as LLaMA 3.1 405B which processed over 15 trillion tokens. The pre-training phase
+presents relatively low membership inference risk despite involving massive amounts of data: models
+typically see each training example only once or a small number of times, and the sheer scale
+means individual examples exert minimal influence on model parameters. Duan et al. [5] found that
+membership inference attacks achieve near-random performance on pre-trained models, with attack
+AUC below 0.6 in most evaluation domains, motivating the focus on fine-tuning where conditions
+change dramatically.
+
+Supervised Fine-Tuning
+
+Supervised Fine-Tuning (SFT) adapts pre-trained models to follow instructions using curated
+demonstration datasets. Wei et al. [17] introduced instruction tuning with FLAN, demonstrating
+that fine-tuning on diverse NLP tasks enables zero-shot generalization to new instructions, with a
+137 billion parameter model fine-tuned on 60 tasks surpassing GPT-3 175B on 20 of 25 evaluated
+benchmarks. Subsequent work scaled instruction tuning substantially: Chung et al. [18] extended
+the approach to 1,836 tasks with Flan-PaLM, achieving 9.4% average improvement over the base
+model using only 0.2% of pre-training compute, while Self-Instruct [19] demonstrated that models
+could bootstrap their own instruction-tuning data by generating examples from seed tasks. The
+supervised fine-tuning stage represents a significant transition in privacy risk: unlike pre-training’s
+trillions of tokens seen once, SFT operates on thousands to millions of carefully curated examples
+often trained for multiple epochs, with each example exerting substantially more influence on model
+behavior, creating conditions favorable to memorization and membership inference. Mireshghallah
+et al. [6] found that this transition dramatically increases vulnerability compared to base pre-trained
+models.
+Chapter 2. State of the Art                                                                        14
+
+
+Alignment Training
+
+Following supervised fine-tuning, modern LLMs typically undergo alignment training to better
+follow human preferences. Reinforcement Learning from Human Feedback (RLHF), introduced by
+Christiano et al. [20] and applied to LLMs by Ouyang et al. [21] with InstructGPT, trains a reward
+model on human preference rankings and then optimizes the policy using reinforcement learning,
+while Direct Preference Optimization (DPO) [22] simplifies this process by directly optimizing
+on preference pairs without separate reward model training. These alignment stages introduce
+additional privacy considerations—preference data may contain sensitive information, and the
+training dynamics differ from standard supervised fine-tuning—but this thesis focuses specifically
+on supervised fine-tuning, where organizations adapt pre-trained models to domain-specific data,
+leaving the privacy implications of alignment training as a distinct research direction not addressed
+here.
+
+2.1.5   The Pythia Model Suite
+This thesis uses the Pythia model suite [7] for experimental evaluation. Unlike proprietary models
+where training data remains undisclosed, Pythia provides full transparency: both the model weights
+and the training corpus (The Pile [16]) are publicly available, enabling ground-truth membership
+verification essential for rigorous MIA evaluation. The suite provides models ranging from 70M
+to 12B parameters, all trained with consistent procedures on identical data, enabling rigorous
+comparison across model scales.
+   The Pythia models offer several advantages for privacy research. Intermediate training check-
+points allow analysis of how memorization evolves during pre-training, providing insight into training
+dynamics that would otherwise be inaccessible. All models use the same GPT-NeoX architecture [11],
+a decoder-only transformer developed by EleutherAI that incorporates rotary positional embeddings
+for improved length generalization and computes attention and feed-forward layers in parallel for
+increased throughput. Since all Pythia models share this architecture and differ only in scale,
+architectural confounds are eliminated when comparing across model sizes. The training proce-
+dure is fully documented and reproducible, ensuring that experimental findings can be validated
+independently.
+
+
+2.2     Privacy Concerns in Large Language Models
+The scale and capabilities of large language models introduce distinctive privacy challenges that
+conventional frameworks cannot fully address. This section examines the nature of these concerns
+and their manifestation across the model lifecycle.
+
+2.2.1   The Privacy Paradox of Scale
+Large language models present a fundamental paradox: the properties that make them capable
+also make them potentially privacy-invasive [23]. Their training on vast collections of internet text
+necessarily includes personal information, copyrighted content, and sensitive data. Their generative
+capabilities can reproduce this information in unexpected contexts.
+Chapter 2. State of the Art                                                                         15
+
+
+   Weidinger et al. [24] provide a taxonomy of risks posed by language models, identifying privacy
+and data security as a primary concern category. They distinguish three classes of privacy risks.
+Direct privacy risks occur when models output verbatim or near-verbatim copies of training data
+containing personal information—a phenomenon examined in detail in Section 2.2.2. Indirect
+privacy risks arise when models reveal statistical properties of their training data without outputting
+verbatim content; membership inference attacks, the focus of this thesis, exemplify this category by
+determining whether specific data was used in training through behavioral analysis alone. Emergent
+privacy risks stem from novel attack vectors enabled by the model’s capabilities themselves, including
+prompt injection attacks where adversaries craft inputs that cause models to ignore their instructions
+and execute malicious commands, potentially exfiltrating sensitive information from the model’s
+context or connected systems.
+   Privacy risks manifest differently across the model lifecycle. During pre-training, models
+ingest vast corpora that inevitably contain personally identifiable information (PII) and sensitive
+content; the sheer scale makes manual curation infeasible. During fine-tuning—the focus of this
+thesis—organizations adapt models to domain-specific data that may be highly sensitive, such as
+medical records, legal documents, or proprietary business information. The concentrated nature
+of fine-tuning data, combined with multi-epoch training, creates conditions particularly favorable
+to memorization. During inference, risks extend to the prompts themselves: user queries may
+contain sensitive information that could be logged, cached, or inadvertently incorporated into model
+updates.
+   The regulatory landscape adds urgency to these concerns. The European Union’s General
+Data Protection Regulation (GDPR) establishes rights including the “right to be forgotten,” which
+creates tension with models that have memorized personal data and cannot easily unlearn specific
+examples [25]. The EU AI Act introduces additional requirements for high-risk AI systems, including
+transparency obligations that may require disclosure of training data characteristics. These regulatory
+frameworks motivate the development of privacy-preserving techniques and auditing methods—
+including membership inference attacks as diagnostic tools—to assess and mitigate privacy risks in
+deployed models.
+
+2.2.2      Memorization in Neural Language Models
+Language models can memorize and reproduce verbatim sequences from their training data. Carlini
+et al. [15], [26] demonstrated extraction of personally identifiable information—including names,
+email addresses, and phone numbers—from GPT-2 and established that memorization scales log-
+linearly with model capacity, data duplication, and prompt length. Subsequent work by Nasr et
+al. [27] showed that even production models with safety training remain vulnerable: their attack
+extracted megabytes of training data from ChatGPT, demonstrating that alignment techniques do
+not eliminate memorization. This extraction risk motivates privacy evaluation, though membership
+inference (detecting training inclusion) and extraction (recovering verbatim content) are distinct
+attack classes with different threat models, as discussed in Section 2.3.
+   Importantly, Tirumala et al. [28] showed that memorization and overfitting are not equivalent:
+models can memorize specific sequences without exhibiting traditional overfitting signals such as
+increased validation loss. This distinction has implications for privacy—standard regularization
+Chapter 2. State of the Art                                                                           16
+
+
+techniques targeting overfitting may not fully address memorization-based risks.
+
+
+2.3       Membership Inference Attacks
+Membership Inference Attacks (MIAs) aim to determine whether a specific example was used in a
+model’s training data [3]. These attacks provide a concrete, measurable privacy assessment technique
+with implications for privacy auditing, regulatory compliance, and investigation of unauthorized
+data use. This section presents the theoretical foundations, reviews the evolution of attack methods
+from classical models to large language models, and describes the specific attacks evaluated in this
+thesis.
+
+2.3.1     Membership Inference Versus Data Extraction
+Before proceeding to technical details, it is important to distinguish membership inference from
+a related but distinct class of privacy attacks: training data extraction. Both techniques assess
+privacy risks in language models, but they rely on different assumptions and reveal different types of
+information leakage [5]. Membership inference attacks take a candidate text as input and determine
+whether that specific text was part of the training data—the adversary must already possess the
+candidate, and the attack merely confirms or denies its membership status. This makes MIA
+particularly relevant for scenarios involving known sensitive documents: an adversary might suspect
+that a confidential report, a specific patient record, or a particular user’s data was used for training,
+and wishes to verify this suspicion. Training data extraction attacks, by contrast, attempt to recover
+training data from the model without prior knowledge of specific candidates [26], typically exploiting
+the model’s generative capabilities to produce verbatim or near-verbatim training content given
+appropriate prompts.
+   The distinction has practical implications for privacy assessment. Membership inference provides
+a natural framework for auditing whether specific known documents were used for training—
+relevant for regulatory compliance, intellectual property disputes, or verifying data deletion requests.
+Extraction attacks reveal what content a model might spontaneously reproduce, regardless of
+whether an adversary seeks that specific content. Both attack types have been used as proxies
+for measuring memorization, though they capture different aspects of the phenomenon: a model
+might memorize content that is extractable but not detectable via MIA (if the candidate-specific
+behavioral signals are weak), or detectable via MIA but not extractable (if the memorization affects
+probability distributions without enabling verbatim generation). This thesis focuses on membership
+inference as the appropriate methodology for investigating fine-tuning vulnerability.
+
+2.3.2     Theoretical Foundations
+Formally, given a trained model fθ and a candidate example x, the membership inference problem
+is to determine whether x ∈ Dtrain or x ∈
+                                        / Dtrain . An attack constructs a function A(x, fθ ) → {0, 1}
+that outputs 1 if the attack infers x was a training member and 0 otherwise, with effectiveness
+measured by how well this binary classification separates true members from non-members.
+   Membership inference attacks originated in the context of classical machine learning. Shokri et
+al. [3] introduced MIA as a privacy attack against image classifiers, using shadow models—models
+Chapter 2. State of the Art                                                                        17
+
+
+trained by the adversary to mimic the target model’s behavior. The adversary trains multiple
+shadow models on datasets sampled from a similar distribution to the target’s training data, with
+known membership labels. By observing how these shadow models behave differently on their own
+training data versus held-out data, the adversary learns to recognize the distinctive signatures of
+membership: the shadow models’ outputs on known members and non-members train a binary attack
+classifier, which is then applied to the target model. Subsequent work relaxed these computational
+requirements: Salem et al. [29] demonstrated simpler threshold-based approaches requiring no
+shadow model training, while Sablayrolles et al. [30] derived the Bayes-optimal attack and showed
+it reduces to thresholding on per-example loss.
+   Critically, Yeom et al. [4] established a theoretical connection between overfitting and MIA
+vulnerability, proving that membership advantage is bounded by the generalization gap. This
+relationship was empirically confirmed across image classification benchmarks, where overfitted
+models exhibited substantially higher vulnerability. Carlini et al. [31] developed the Likelihood
+Ratio Attack (LiRA), computing Λ(x) = P (loss(x)|x ∈ Dtrain )/P (loss(x)|x ∈
+                                                                           / Dtrain ) by training
+multiple shadow models with and without the target example. While this approach provides
+optimal statistical power, it requires training many shadow models, making it computationally
+prohibitive at LLM scale. Their work also emphasized that attacks should be evaluated at low
+false-positive rates rather than aggregate metrics like AUC: a model with AUC of 0.8 might have
+either a 20% true-positive rate at 0.1% false-positive rate, or a 0% true-positive rate until reaching
+20% false-positive rate—vastly different privacy risks despite identical AUC values. Whether these
+theoretical foundations transfer to the distinct architecture and training dynamics of large language
+models is examined in Section 2.6.
+
+2.3.3    MIA on Language Models
+Membership inference attacks perform near random guessing on pre-trained LLMs due to the
+massive scale of training data and near-one-epoch training. Hayes et al. [32] found non-monotonic
+vulnerability across model scales using 128 reference models: 85M parameter models were most
+vulnerable (AUC 0.699) while 489M models were most resistant (AUC 0.547), challenging simple
+assumptions about scale and privacy. Training tens to hundreds of shadow models for sophisticated
+attacks like LiRA becomes computationally prohibitive at LLM scale [5].
+   Fine-tuning fundamentally changes this picture. The conditions that protect pre-trained models—
+massive datasets, single-epoch training, diluted per-example influence—reverse during fine-tuning:
+datasets shrink from billions to thousands of examples, training proceeds for multiple epochs,
+and domain-specific adaptation creates measurable behavioral changes for individual examples.
+Mireshghallah et al. [6] empirically studied this transition using GPT-2 models, demonstrating that
+MIA effectiveness increases dramatically after fine-tuning. They compared full fine-tuning, head-only
+fine-tuning (updating only the language modeling head), and adapter-based fine-tuning, finding
+counterintuitive results: head-only fine-tuning exhibited the highest susceptibility to membership
+inference attacks despite updating fewer parameters, while adapter-based fine-tuning appeared
+less vulnerable. They also observed that memorization can increase during training even when
+validation perplexity remains stable, suggesting that standard overfitting metrics may not capture all
+privacy-relevant dynamics. These findings motivate investigation of whether vulnerability patterns
+Chapter 2. State of the Art                                                                        18
+
+
+differ systematically across fine-tuning methods and whether the loss gap serves as a reliable privacy
+indicator—central questions this thesis addresses.
+
+2.3.4     Attack Methods
+Several attack methods have been developed for membership inference on language models, exploiting
+different aspects of model behavior to distinguish training members from non-members. This thesis
+evaluates five attacks spanning reference-free and reference-based approaches. All attacks produce
+a scalar score for each candidate example, with higher scores indicating greater likelihood of
+membership; classification is performed by thresholding this score.
+   The loss-based attack [4] represents the simplest and most direct approach, computing the
+average log-probability (equivalently, negative loss) of a sequence under the model:
+                                                      n
+                                                   1X
+                                 Scoreloss (x) =         log Pθ (xt |x<t )                       (2.9)
+                                                   n t=1
+
+The underlying intuition is straightforward: during training, the model’s parameters are adjusted to
+maximize the likelihood of training examples, so these examples should exhibit higher probability
+(lower loss) than examples the model has never seen. While simple, this attack establishes a baseline
+that more sophisticated methods aim to improve upon.
+   The Min-K% attack [33] refines the loss-based approach by focusing on the most informative
+tokens. Rather than averaging all token probabilities, it averages only the k% lowest-probability
+tokens:
+                                                    1 X
+                              ScoreMin-K% (x) =              log Pθ (xt |x<t )                  (2.10)
+                                                   |Sk | t∈S
+                                                            k
+
+
+where Sk contains the indices of the k% tokens with lowest log-probability. The intuition is that
+memorization should be most detectable in how the model handles “surprising” tokens—words or
+subwords that would be difficult to predict from context. For a non-member sequence, these tokens
+remain genuinely surprising, yielding very low probabilities. For a memorized sequence, even these
+nominally surprising tokens should be less surprising because the model has seen the exact sequence
+during training. By focusing on potential outliers, Min-K% achieves better discrimination than
+averaging over all tokens.
+   The Min-K%++ attack [34] addresses a limitation of Min-K%: some tokens are inherently
+rare regardless of memorization (technical terms, proper nouns, unusual punctuation), leading to
+false positives when these rare tokens appear in non-member sequences. Min-K%++ applies z-score
+normalization using the vocabulary distribution at each position. Specifically, the log-probabilities
+in the Min-K% formulation are replaced by:
+
+                                       log Pθ (xt |x<t ) − µ·|x<t
+                                                                                                (2.11)
+                                                σ·|x<t
+
+where µ·|x<t and σ·|x<t are the mean and standard deviation of log-probabilities over the entire
+vocabulary at position t, and the attack score averages the lowest k% of these normalized values.
+This normalization calibrates each token’s probability against what the model considers typical at
+that position: a low probability for a token the model expected to be likely is more suspicious than
+Chapter 2. State of the Art                                                                     19
+
+
+the same probability for a token the model already considered unlikely.
+   Reference-based attacks [31] take a fundamentally different approach by comparing the
+target model’s behavior against a reference model, typically the pre-trained base model from which
+the fine-tuned model was derived:
+
+                          Scoreref (x) = Scoretarget (x) − Scorereference (x)                (2.12)
+
+Rather than examining absolute probabilities, this attack measures the change in model behavior
+induced by fine-tuning. For examples included in fine-tuning, the fine-tuned model should assign
+substantially higher probability than the base model because it has specifically learned from these
+examples. For non-members, the probability change should be smaller, reflecting only general domain
+adaptation rather than example-specific learning. This approach directly isolates the fine-tuning
+signal and can detect membership even when absolute probabilities are similar across members and
+non-members.
+   Finally, the ZLIB attack [26] normalizes model perplexity by an independent measure of
+sequence complexity:
+                                                    Perplexityθ (x)
+                                 ScoreZLIB (x) =                                             (2.13)
+                                                   ZLIB_length(x)
+where ZLIB_length is the compressed length of the sequence using the zlib compression algorithm.
+The intuition is that some sequences are inherently predictable (repetitive text, common phrases)
+while others are inherently complex (technical content, unusual word combinations). Compression
+length provides a model-independent estimate of this inherent complexity. A low ratio indicates the
+model finds the sequence more predictable than its inherent complexity would suggest—a potential
+sign of memorization.
+
+
+2.4     Parameter-Efficient Fine-Tuning
+Parameter-efficient fine-tuning (PEFT) methods modify small parameter subsets while freezing the
+majority of model weights, reducing computational requirements for domain adaptation [35]. These
+methods have become standard practice for adapting large language models to specific tasks, but
+their privacy implications are not well understood.
+
+2.4.1   Motivation for Parameter Efficiency
+Full fine-tuning of billion-parameter models requires substantial computational resources: storing
+optimizer states, computing gradients for all parameters, and maintaining multiple model copies
+for different tasks. PEFT methods address these limitations by reducing memory requirements
+through freezing most parameters, enabling multi-task deployment with shared base models and task-
+specific adaptations, decreasing training time through fewer gradient computations, and potentially
+improving generalization by constraining optimization to a lower-dimensional parameter space.
+Chapter 2. State of the Art                                                                       20
+
+
+2.4.2      LoRA: Low-Rank Adaptation
+LoRA [35] is motivated by the hypothesis that weight updates during fine-tuning have low intrinsic
+rank—that is, the adaptation needed for a new task can be captured by a much lower-dimensional
+transformation than the full parameter space suggests. For a pre-trained weight matrix W0 ∈ Rd×k ,
+LoRA adds a low-rank update expressed as the product of two smaller matrices:
+
+                                   W = W0 + ∆W = W0 + BA                                       (2.14)
+
+where B ∈ Rd×r and A ∈ Rr×k with rank r ≪ min(d, k). During training, W0 remains frozen while
+only A and B receive gradient updates, with the forward pass computing h = W0 x + BAx where the
+low-rank term captures the task-specific adaptation. Matrix A is initialized with random Gaussian
+values while B is initialized to zero, ensuring ∆W = 0 at the start of training, and a scaling factor
+α/r controls the magnitude of the adaptation relative to the pre-trained weights. LoRA is typically
+applied to the query (Wq ) and value (Wv ) projection matrices in attention layers, as these have
+been empirically shown to capture most task-specific information; with rank r = 4 and scaling
+factor α = 16 (common settings), LoRA adds less than 0.1% additional parameters while achieving
+performance comparable to full fine-tuning on many downstream tasks, and at inference time the
+low-rank matrices can be merged into the base weights (W = W0 + BA), introducing zero additional
+latency.
+
+2.4.3      Adapter Tuning
+Houlsby et al. [36] introduced adapter modules—small bottleneck layers inserted within each
+transformer block that add new trainable components to the architecture while keeping all original
+parameters frozen. Each adapter module implements a bottleneck architecture with a residual
+connection:
+                                 Adapter(h) = h + f (hWdown )Wup                               (2.15)
+
+where Wdown ∈ Rd×m projects from the model’s hidden dimension d to a smaller bottleneck dimension
+m, f is a non-linearity (typically GELU), and Wup ∈ Rm×d projects back to the original dimension.
+The residual connection (h + ...) is critical as it allows the adapter to learn an identity mapping
+when initialized near zero, ensuring the model starts from the pre-trained behavior and gradually
+adapts. Adapters are inserted at two positions within each transformer layer—after the multi-head
+attention projection and after the feed-forward network, both before the residual connection to
+the layer normalization—allowing adapters to modulate both attention outputs and feed-forward
+representations. With bottleneck dimension m = 64 for a model with hidden size d = 2048, adapters
+add approximately 0.5–3% parameters depending on the number of layers, with the bottleneck
+dimension controlling the trade-off between capacity and efficiency.
+
+2.4.4      Prefix Tuning
+Li and Liang [37] introduced prefix tuning, motivated by the observation that carefully crafted
+prompts can significantly alter model behavior without changing any parameters—while discrete
+prompt engineering requires searching over token vocabularies, prefix tuning learns continuous
+Chapter 2. State of the Art                                                                               21
+
+
+vectors in the embedding space that may not correspond to any actual tokens but can more flexibly
+steer model behavior. Prefix tuning prepends learned continuous vectors to the key and value
+matrices at each attention layer; for a prefix of length l, the method learns vectors Pk , Pv ∈ Rl×d
+that are concatenated to the key and value matrices:
+
+                                               K ′ = [Pk ; K]                                         (2.16)
+                                                 ′
+                                               V = [Pv ; V ]                                          (2.17)
+
+where [; ] denotes concatenation along the sequence dimension, allowing each input token to attend
+to both the learned prefix positions and the actual input positions. The prefix thus acts as a
+set of “virtual tokens” that influence how the model processes the real input, guiding it toward
+task-appropriate representations without modifying any of the frozen model parameters. A key
+implementation detail is the use of reparametrization during training: rather than directly optimizing
+the prefix vectors, Li and Liang found that optimizing through a small feed-forward network leads
+to more stable training and better performance, with only the resulting prefix vectors needed at
+inference time. Each transformer layer receives its own set of prefix vectors, allowing different layers
+to learn layer-appropriate steering; with prefix length l = 10 tokens per layer for a model with 24
+layers and hidden dimension 2048, the total trainable parameters amount to approximately 0.1% of
+the base model, yet prefix tuning achieves competitive performance with full fine-tuning on many
+generation tasks.
+
+2.4.5    BitFit
+Ben-Zaken et al. [38] proposed BitFit (Bias-terms Fine-Tuning), which updates only the bias terms
+throughout the network while freezing all weight matrices, motivated by the hypothesis that pre-
+trained representations are already highly expressive and task adaptation primarily requires adjusting
+the operating points of neurons rather than fundamentally changing the learned transformations.
+In a transformer architecture, bias terms appear in multiple locations—the query, key, value, and
+output projections in attention (bq , bk , bv , bo ), both layers of the feed-forward network (b1 , b2 ), and
+the layer normalization parameters—and BitFit updates all these while keeping the weight matrices
+W frozen:
+                                 y = W x + b where only b is trainable                                (2.18)
+
+The intuition is that bias terms control the activation thresholds of neurons, allowing the model to
+change which features are “activated” for different inputs without changing the features themselves—
+analogous to adjusting decision boundaries in a fixed feature space. For typical transformer
+architectures, bias terms constitute less than 0.1% of total parameters, yet Ben-Zaken et al.
+demonstrated that BitFit achieves 95% of full fine-tuning performance on GLUE benchmarks when
+the pre-trained model is well-matched to the target domain, though performance degrades more
+substantially when significant domain shift exists, suggesting that bias adjustment alone cannot
+compensate for missing domain-specific representations in the frozen weights.
+Chapter 2. State of the Art                                                                           22
+
+
+        Full FT            LoRA                 Adapter                Prefix             BitFit
+
+       Attention                                Attention
+      (Q,K,V,O)           Attention BA                           P      Attention        Attention
+                                                 Adapter
+          FFN
+        (W1 , W2 )          FFN                   FFN                   FFN                FFN
+                                                 Adapter
+         Biases                                                                            Biases
+          (b)              Biases                                      Biases               (b)
+                                                 Biases
+
+          100%              ∼0.1%                 ∼1%                   ∼0.1%             <0.1%
+
+
+
+                                                  Frozen              Trainable
+
+        Figure 2.3: Comparison of parameter-efficient fine-tuning methods. Each method constrains
+                    updates to a small subset of parameters while freezing the majority of the pre-
+                    trained model. Percentages indicate trainable parameters relative to the base
+                    model.
+
+
+2.4.6      Privacy Implications of PEFT
+The privacy implications of different PEFT methods remain largely unexplored, though Mireshghallah
+et al. [6] provided early evidence that fine-tuning method affects vulnerability, finding head-only fine-
+tuning more vulnerable than full fine-tuning despite modifying fewer parameters, which suggests that
+parameter quantity alone does not predict privacy risk. Several factors could theoretically contribute
+to method-specific vulnerability: the frozen base model provides a natural reference for reference-
+based attacks, and the concentration of adaptation in small parameter subsets may create different
+memorization dynamics; however, isolating these effects requires controlled experiments that vary
+architectural choices independently from optimization dynamics—a methodologically challenging
+requirement since different methods typically require different learning rates for effective training.
+This thesis takes an exploratory approach, evaluating MIA vulnerability across five fine-tuning
+methods to examine whether the relationship between overfitting and attack effectiveness holds
+consistently regardless of method, with the primary contribution investigating whether overfitting
+(measured by the loss gap) serves as a reliable predictor of vulnerability across diverse fine-tuning
+configurations rather than establishing method-specific differences.
+
+
+2.5      Privacy Frameworks and Their Limitations
+Traditional privacy frameworks designed for fixed-dimensional classification models encounter
+fundamental challenges when applied to LLMs. This section examines the primary frameworks and
+their limitations, motivating the empirical evaluation approach adopted in this thesis.
+
+2.5.1      Differential Privacy
+Differential Privacy (DP), introduced by Dwork et al. [39], provides formal privacy guarantees
+by bounding the influence any single training example can have on model outputs. Abadi et
+al. [40] adapted DP to deep learning through DP-SGD, which clips per-example gradients and
+Chapter 2. State of the Art                                                                       23
+
+
+adds calibrated noise during training. However, applying DP-SGD to large language models faces
+practical challenges: Yu et al. [41] achieved strong privacy-utility tradeoffs on NLP tasks, showing
+that larger models better maintain accuracy under privacy constraints, though some performance
+degradation remains even with moderate privacy budgets (ε ≈ 6-8); the computational overhead of
+per-example gradient computation adds complexity at billion-parameter scale; and Blanco-Justicia
+et al. [42] note that theoretical DP guarantees may not translate to practical privacy protection
+when threat model assumptions diverge from real-world adversaries. These limitations motivate
+empirical evaluation approaches—rather than attempting to provide formal guarantees, membership
+inference attacks directly measure observable privacy leakage under realistic threat models.
+
+2.5.2    Membership Privacy Metrics
+Traditional membership privacy frameworks rely on binary classification metrics. The membership
+advantage [4] quantifies an adversary’s ability to distinguish training from non-training data:
+
+
+                   Advmem = |P [A(x) = 1|x ∈ Dtrain ] − P [A(x) = 1|x ∈
+                                                                      / Dtrain ]|              (2.19)
+
+   This formulation assumes clear binary distinction between “in” versus “out” of training—an
+assumption that becomes problematic for models trained on trillions of tokens where information
+from individual examples diffuses across billions of parameters.
+   Alternative metrics have been proposed to address these limitations. True positive rate at
+fixed false positive rate [31] measures attack effectiveness under practical constraints where false
+accusations are costly—this metric captures whether an adversary can confidently identify any
+members without accepting substantial false positive risk. Area under the ROC curve summarizes
+attack performance across all thresholds, though it may obscure important distinctions at low
+false positive rates where practical attacks operate [31]. Privacy risk scores [43] provide per-
+example metrics that quantify individual vulnerability rather than aggregate performance, enabling
+identification of particularly at-risk training examples.
+
+
+2.6     The Overfitting-Privacy Connection
+A central question in membership inference research concerns the relationship between overfitting
+and attack success. This relationship is particularly important for this thesis, which investigates
+whether the training-validation loss gap can serve as a practical indicator of membership inference
+vulnerability during fine-tuning.
+
+2.6.1    Theoretical Foundations
+Yeom et al. [4] established that membership inference advantage is bounded by the generalization
+gap:
+                                     Advmem ≤ acctrain − acctest                               (2.20)
+
+This bound suggests a direct relationship: models that fit training data much better than test data
+are more vulnerable to membership inference, exploiting precisely the behavioral difference between
+training and non-training examples that overfitting creates. The mechanism underlying this bound
+Chapter 2. State of the Art                                                                           24
+
+
+merits examination: membership inference attacks fundamentally rely on detecting behavioral
+differences between how a model treats training examples versus non-training examples, and when
+a model overfits, it learns to assign higher confidence (lower loss) to training examples than to
+similar non-training examples, creating a signal that attacks can exploit as the model “remembers”
+its training data in ways that manifest as measurably different output distributions. Sablayrolles
+et al. [30] characterized the Bayes-optimal membership inference attack, showing it corresponds
+to thresholding the likelihood ratio between member and non-member loss distributions: when
+these distributions overlap substantially (well-generalized models), the optimal attack achieves near-
+random performance, but when the distributions separate (overfitted models), attacks can achieve
+high accuracy. This theoretical framework suggests that any metric capturing the separation between
+member and non-member loss distributions—including the training-validation loss gap—should
+correlate with attack effectiveness.
+
+2.6.2    Complications in Practice
+However, the relationship between overfitting and privacy proves more complex in practice for large
+language models, with several findings complicating the simple theoretical picture. Tirumala et
+al. [28] demonstrated that LLMs can memorize specific sequences without exhibiting traditional
+overfitting signals—validation loss may remain stable while specific training sequences become
+extractable, indicating that memorization and generalization can be partially decoupled such that a
+model might achieve low perplexity on held-out data while still memorizing verbatim training content,
+implying that aggregate metrics like loss gap may not capture all privacy-relevant memorization.
+Nasr et al. [27] showed that vulnerability is content-dependent: structured, formulaic content such
+as URLs, code, and numbers exhibits higher extraction risk than natural prose, independent of
+overall overfitting levels, suggesting that even well-regularized models may leak certain types of
+content. Feldman [44] provided theoretical analysis showing that memorization can be necessary
+for achieving optimal generalization on long-tailed distributions—when some training examples are
+rare or atypical, a model must memorize them to correctly handle similar test examples, and this
+“beneficial memorization” complicates privacy analysis since some memorization may be essential
+for model utility rather than representing unnecessary privacy leakage.
+
+2.6.3    The Loss Gap as Privacy Indicator
+Despite these complications, this thesis investigates the training-validation loss gap as a potential
+privacy indicator during fine-tuning. The loss gap is defined as:
+
+                                       Gapt = Lval (t) − Ltrain (t)                                (2.21)
+
+where Ltrain (t) and Lval (t) are the training and validation losses at epoch t, yielding positive values
+that increase as the model overfits. The loss gap has several properties that make it attractive as
+a privacy indicator: it can be computed during training without requiring attack implementation
+or execution, it captures the aggregate behavioral difference between training and non-training
+examples that membership inference attacks exploit, and it is already monitored by practitioners
+for model selection and early stopping decisions, meaning privacy monitoring could piggyback
+Chapter 2. State of the Art                                                                        25
+
+
+on existing infrastructure. If MIA effectiveness consistently correlates with the loss gap across
+diverse experimental conditions—multiple fine-tuning methods, attack types, and model scales—this
+would provide evidence that attacks primarily detect overfitting rather than fundamental privacy
+vulnerabilities independent of generalization, that standard generalization practices may offer
+privacy benefits alongside model quality improvements, and that loss gap monitoring could serve
+as a practical privacy risk indicator during fine-tuning, enabling organizations to detect emerging
+vulnerability without executing actual attacks.
+
+2.6.4    Reference-Based Attack Sensitivity
+An important theoretical consideration is why reference-based attacks might show different sensitivity
+to overfitting than reference-free attacks. Reference-based attacks compute the difference in model
+behavior between the fine-tuned model and a reference model (typically the pre-training base model),
+directly measuring the behavioral change induced by fine-tuning on each example. For training
+examples, fine-tuning increases the model’s confidence (reduces loss) relative to the base model,
+while for non-training examples the confidence change should be smaller on average, reflecting only
+general domain adaptation rather than example-specific learning. The reference attack thus directly
+measures the quantity that determines membership—the example-specific effect of fine-tuning.
+Reference-free attacks, by contrast, measure only the fine-tuned model’s absolute confidence on each
+example, conflating the base model’s prior familiarity with the example (which is independent of
+fine-tuning membership) with the fine-tuning-induced changes. Reference-free attacks may therefore
+require larger overfitting signals to achieve the same discriminative power, potentially explaining
+differential sensitivity to the loss gap. The experiments in Chapter 4 test whether reference-based
+attacks indeed show this predicted amplified sensitivity to overfitting.
+
+
+2.7     Summary
+This chapter has reviewed the foundations of LLM privacy. Membership inference attacks fail on
+pre-trained models but succeed on fine-tuned models; the relationship between memorization and
+overfitting is more complex than theoretical bounds suggest; and methodological rigor—particularly
+artifact control—is essential for valid evaluation. The following chapters present our methodology for
+investigating how MIA vulnerability evolves during fine-tuning and whether the training-validation
+loss gap serves as a practical privacy indicator.
+Chapter 3
+
+Methodology
+
+This chapter presents the experimental methodology for investigating how membership inference
+vulnerability evolves during fine-tuning. We formalize the research questions, define the threat
+model, describe the artifact-controlled dataset construction, specify the fine-tuning methods and
+attacks, and detail the evaluation protocol. Implementation considerations are integrated throughout
+to explain how the methodology is realized in practice.
+
+
+3.1     Research Questions and Hypotheses
+The central question motivating this thesis is: How does membership inference attack vulnerability
+evolve progressively across training epochs during fine-tuning of large language models? Prior
+work has established that fine-tuned models exhibit substantially higher membership inference
+vulnerability than pre-trained models [6], but this research has focused almost exclusively on
+endpoint comparisons—evaluating vulnerability after fine-tuning is complete without examining how
+it develops during training. Understanding when vulnerability appears during training, and how
+rapidly it increases, could enable early intervention strategies and inform principled decisions about
+training duration. Two additional questions extend this investigation: does the relationship between
+overfitting and vulnerability hold consistently across different fine-tuning methods, or do parameter-
+efficient methods exhibit fundamentally different privacy dynamics? And does the training-validation
+loss gap correlate with membership inference effectiveness? If this readily-computable metric reliably
+predicts attack success across diverse fine-tuning conditions, it would provide a practical monitoring
+signal for detecting emerging privacy risk during training. Based on the theoretical connection
+between overfitting and membership inference established by Yeom et al. [4], we formulate three
+testable hypotheses:
+
+H1 (Progressive emergence): Membership inference attack effectiveness, measured by AUC,
+      increases progressively across training epochs, transitioning from near-random performance
+      (AUC ≈ 0.5) at early epochs to substantial discrimination at later epochs.
+
+H2 (Cross-method consistency): The relationship between overfitting and membership infer-
+      ence vulnerability holds consistently across different fine-tuning methods, suggesting that the
+      loss gap–attack effectiveness correlation reflects a fundamental property of fine-tuning rather
+      than method-specific characteristics.
+
+                                                 26
+Chapter 3. Methodology                                                                            27
+
+
+H3 (Loss gap correlation): The training-validation loss gap exhibits positive correlation with
+      membership inference AUC across experimental conditions, with reference-based attacks
+      potentially showing amplified sensitivity to overfitting due to their direct measurement of
+      fine-tuning-induced behavioral changes.
+
+   This thesis focuses on membership inference against fine-tuned language models, a setting chosen
+for both methodological and practical reasons. Methodologically, fine-tuning enables controlled
+experiments with ground-truth membership labels. Practically, fine-tuning represents the primary
+mechanism by which organizations adapt foundation models to proprietary data. We evaluate
+sequence-level membership using decoder-only autoregressive language models from the Pythia
+family [7], assuming query access to model outputs including logits and per-token loss values.
+   Several related topics fall outside the scope of this thesis. We do not evaluate membership
+inference against pre-training data, where prior work has shown attacks perform near random
+[5] and ground-truth membership verification is infeasible for most models. We do not evaluate
+privacy-preserving defenses such as differential privacy or machine unlearning, focusing instead on
+understanding baseline vulnerability. Training data extraction attacks, which attempt to recover
+verbatim training sequences rather than verify membership of known candidates, represent a distinct
+threat model not addressed here. Finally, we do not evaluate instruction-tuned or RLHF-aligned
+models, which involve additional training phases that complicate attribution of vulnerability to
+specific training stages.
+
+
+3.2     Threat Model
+We evaluate membership inference under a scenario where an adversary seeks to determine whether
+specific candidate examples were included in a model’s fine-tuning dataset. This scenario models
+several practical situations: organizations auditing their deployed models for inadvertent inclusion
+of sensitive data, content creators verifying unauthorized use of their work, and security teams
+conducting privacy assessments.
+   Following standard threat models in membership inference literature [3], [31], the adversary is
+assumed to possess: access to candidate examples they wish to test for membership; knowledge
+of the training data domain enabling sampling from similar distributions; query access to model
+outputs including logits and per-token losses; and access to the pre-trained base model from which
+the fine-tuned model was derived. This threat model represents realistic conditions for attacking
+fine-tuned models deployed as services, where query access to logits is commonly available and base
+models are typically public.
+   The attack procedure follows a standard template. The adversary computes a scalar score
+si = f (xi , Mft , Mbase ) for each candidate example xi , where f is an attack function that may use
+both the fine-tuned model Mft and the base model Mbase . Higher scores indicate greater likelihood
+of membership. Our experimental evaluation measures attack effectiveness through ROC analysis,
+which characterizes discriminative performance across all possible classification thresholds.
+   Fine-tuning creates conditions substantially more favorable to membership inference than
+pre-training. Dataset concentration means each fine-tuning example exerts considerably greater
+influence on model parameters than any single pre-training example. Multi-epoch training reinforces
+Chapter 3. Methodology                                                                              28
+
+
+memorization through repeated exposure. Domain specificity creates detectable signatures as models
+adapt their probability distributions for member examples. Finally, the publicly available base model
+provides attackers with a natural reference point for isolating fine-tuning effects. These factors have
+been empirically confirmed: Mireshghallah et al. [6] demonstrated attack AUC increasing from
+near-random on pre-trained models to values exceeding 0.8 on fine-tuned models.
+
+
+3.3     Evaluation Dataset
+A significant methodological concern has emerged in membership inference research: many reported
+attack successes may reflect distribution artifacts rather than genuine detection of model memo-
+rization. Meeus et al. [9] identified a fundamental flaw in how many studies construct evaluation
+datasets—when researchers use temporal cutoffs to separate data that likely appeared in training
+from data released afterward, they inadvertently introduce systematic differences unrelated to model
+memorization. The WikiMIA benchmark [33] illustrates this problem: articles from 2023 reference
+events, technologies, and terminology absent from earlier articles, enabling classification without
+consulting the model. As a diagnostic tool, Meeus et al. introduced a bag-of-words classifier trained
+to distinguish members from non-members using only word frequency features; when applied to
+WikiMIA, this classifier achieved AUC exceeding 0.99, demonstrating near-perfect classification
+without any model access. Table 3.1 presents bag-of-words performance across several benchmarks,
+revealing severe artifacts in commonly-used datasets.
+
+      Table 3.1: Bag-of-words classifier AUC on membership inference datasets. Values above 0.5
+                 indicate distribution artifacts. Data from Meeus et al. [9].
+
+                   Dataset                     BoW AUC                Source
+                   WikiMIA (32 tokens)         0.988 ± 0.004      Shi et al. [33]
+                   WikiMIA (128 tokens)        0.994 ± 0.003      Shi et al. [33]
+                   BookMIA                     0.937 ± 0.004      Shi et al. [33]
+                   Gutenberg (full)            0.997 ± 0.002      Meeus et al. [9]
+                   ArXiv (temporal split)      0.690 ± 0.024      Meeus et al. [9]
+                   ArXiv (this work)          0.507 ± 0.012      Randomized split
+
+
+   We construct evaluation datasets from ArXiv abstracts submitted after January 2023, a temporal
+cutoff that ensures safety with respect to Pythia’s pre-training on The Pile dataset [16], which
+has a data collection cutoff of December 2022—any membership signal detected by attacks must
+therefore originate from fine-tuning, not from residual familiarity with pre-training content. ArXiv
+abstracts offer properties well-suited to membership inference evaluation: standardized academic
+format reducing formatting-based artifacts, sufficient length (500–2000 characters) for meaningful
+probability estimation, precise timestamps enabling temporal safety verification, and stable stylistic
+conventions reducing temporal distribution shifts. Abstracts are partitioned into member and
+non-member sets through an iterative validation procedure: we filter to abstracts within the length
+range, randomly shuffle using a candidate seed, assign to sets through interleaved assignment, then
+train a bag-of-words classifier and evaluate its discriminative performance. If the classifier achieves
+AUC of 0.51 or higher, we reject the split and repeat with a different seed; this process continues
+Chapter 3. Methodology                                                                            29
+
+
+until obtaining a split where the classifier performs at chance level. The validated split achieves
+bag-of-words AUC of 0.507, ensuring that any observed attack success reflects genuine memorization
+detection. Each validated split contains 250 member examples for fine-tuning and 250 non-member
+examples for evaluation, a balanced design that simplifies ROC analysis and represents realistic
+fine-tuning scenarios where organizations adapt models to limited proprietary data.
+
+
+3.4     Fine-Tuning Methods
+We evaluate five fine-tuning methods spanning from full parameter modification to highly constrained
+updates, enabling investigation of whether parameter efficiency correlates with privacy properties.
+The experiments use Pythia models [7] due to their open-source availability, well-documented
+training data (The Pile [16]), publicly available base models enabling reference-based attacks, and
+manageable computational requirements for controlled experiments across multiple scales. The
+theoretical foundations of these methods are described in Section 2.4; here we specify experimental
+configurations.
+   Full fine-tuning updates all model parameters. The four parameter-efficient methods use the
+following configurations: LoRA with rank r = 4 and scaling factor α = 16 applied to the fused query-
+key-value projection; BitFit updating only bias terms; adapter tuning with bottleneck dimension
+dbottleneck = 64; and prefix tuning with l = 10 virtual tokens per layer.
+   All methods use batch size 4 with method-specific learning rates empirically tuned to enable
+effective learning at each model scale: full fine-tuning uses 10−5 , LoRA uses 5 × 10−4 , BitFit uses
+2 × 10−3 , adapter tuning uses 5 × 10−5 , and prefix tuning uses 5 × 10−3 . These rates were selected
+to ensure progressive adaptation across epochs without divergence or stagnation. This introduces a
+confounding between fine-tuning method and learning rate, as using a uniform learning rate would
+prevent some methods from learning effectively. Our goal is to compare MIA effectiveness across
+methods achieving comparable learning dynamics, rather than isolating architectural effects—a
+limitation discussed in Chapter 5.
+   Table 3.2 summarizes trainable parameter counts across the three model scales. The methods
+span a wide range of parameter efficiency, from full fine-tuning at 100% to BitFit and LoRA at less
+than 0.05%. Adapter tuning modifies a larger fraction (2–4%) due to bottleneck layers inserted at
+multiple points per transformer block.
+
+                  Table 3.2: Trainable parameters by fine-tuning method and model scale.
+
+                               Method               1B      6.9B     12B
+                               Full Fine-Tuning    100%     100%    100%
+                               LoRA (r = 4)        0.05%    0.03%   0.02%
+                               BitFit              0.04%    0.02%   0.02%
+                               Adapter (d = 64)    3.6%     2.2%     3.5%
+                               Prefix (l = 10)     0.06%    0.38%   0.16%
+
+
+   The implementation builds on PyTorch with Hugging Face Transformers providing model
+architectures. LoRA and prefix tuning use the PEFT library, while BitFit and adapter tuning use
+custom implementations for finer control over parameter selection. All fine-tuning methods inherit
+Chapter 3. Methodology                                                                             30
+
+
+from a common base class providing shared functionality for training loops, checkpoint creation,
+and metrics collection, ensuring consistent interfaces across methods.
+
+
+3.5     Membership Inference Attacks
+We evaluate five membership inference attacks whose theoretical foundations are described in
+Section 2.3. The four reference-free attacks use only the fine-tuned model: the loss-based attack
+[4] computing average log-probability; Min-K% [33] averaging the k = 20% lowest token log-
+probabilities; Min-K%++ [34] applying z-score normalization to reduce false positives from rare
+tokens; and the ZLIB attack [26] normalizing loss by compression ratio. The ZLIB attack is included
+for completeness but typically underperforms on fine-tuning scenarios. The reference-based attack
+[6] compares fine-tuned model behavior against the pre-trained base model, directly measuring
+fine-tuning-induced behavioral change; this attack requires access to the base model, which is
+publicly available for Pythia. The distinction between reference-based and reference-free attacks is
+central to hypothesis H3: reference-based attacks directly measure fine-tuning-induced behavioral
+change, potentially showing stronger correlation with overfitting than attacks examining only the
+fine-tuned model.
+   All attacks inherit from an abstract base class defining a consistent interface for computing
+membership scores. The Min-K% implementation uses heap-based selection for efficient identification
+of lowest-probability tokens, while the reference attack caches the base model across evaluations to
+avoid repeated loading.
+
+
+3.6     Evaluation Protocol
+The evaluation protocol implements progressive training with systematic evaluation at each epoch,
+enabling observation of how vulnerability emerges over the course of fine-tuning. We evaluate
+attack effectiveness using ROC curves, with Area Under the Curve (AUC) as the primary metric
+providing a threshold-independent summary of discriminative power: 0.5 indicates random guessing,
+1.0 represents perfect separation. Following Carlini et al. [31], we also report true positive rate at
+fixed low false positive rates (TPR@FPR=0.01 and TPR@FPR=0.05), capturing practical scenarios
+where false accusations carry significant cost. To investigate the relationship between overfitting
+and attack success, we compute the training-validation loss gap at each epoch:
+
+                                 Gapt = L̄nonmember (t) − L̄member (t)                           (3.1)
+
+where L̄nonmember (t) and L̄member (t) are average losses on non-member and member examples at
+epoch t. A positive gap indicates overfitting—the classic signature that theory predicts should
+correlate with membership inference vulnerability. To test hypothesis H3, we compute Pearson
+correlation coefficients between loss gap and attack AUC across experimental conditions, reporting
+correlations separately for reference-based and reference-free attacks.
+   Training proceeds for five epochs on 250 member examples, with model checkpoints saved at
+each epoch boundary. At each checkpoint, we compute attack scores for all 500 examples using each
+attack method, generate ROC curves, compute metrics, and record the loss gap. This progressive
+Chapter 3. Methodology                                                                             31
+
+
+evaluation yields trajectories showing how attack effectiveness evolves as training proceeds. We
+evaluate on three scales from the Pythia model family: Pythia-1B, Pythia-6.9B, and Pythia-12B,
+which span an order of magnitude in parameter count while maintaining identical architecture,
+tokenization, and pre-training data, enabling controlled comparison of how model scale affects
+vulnerability dynamics. The full experimental matrix comprises 3 model scales × 5 fine-tuning
+methods × 5 epochs, yielding 75 distinct training conditions; evaluating 5 attacks on each condition
+produces 375 attack evaluations, enabling systematic analysis of how vulnerability varies across
+scales, methods, epochs, and attack types.
+   Reproducibility is ensured through multiple mechanisms: all experimental parameters are
+externalized into configuration files enabling exact replication without code modifications, random
+seeds are fixed for Python, NumPy, and PyTorch with deterministic cuDNN settings for GPU
+execution, and each experiment creates a self-contained directory containing the validated data split,
+all checkpoints with metadata, evaluation results, and execution logs. Checkpoint metadata records
+training configuration, computed metrics, and provenance information, enabling post-hoc analysis
+and validation of reported findings. The loss gap is computed during training rather than post-hoc,
+amortizing computational cost across the natural training workflow, while checkpoint saving varies
+by method: full fine-tuning saves entire model states, whereas parameter-efficient methods save
+only modified components, reducing storage requirements while enabling exact reconstruction.
+
+
+3.7     Summary
+This chapter has presented the methodology for investigating how membership inference vulner-
+ability emerges during fine-tuning. The approach addresses the significant challenge of artifact
+contamination through bag-of-words validation, ensuring that reported attack effectiveness reflects
+genuine memorization detection rather than distribution artifacts.
+   The experimental design combines temporal safety through post-cutoff data selection with
+comprehensive coverage across fine-tuning methods, attack types, and model scales. Progressive
+evaluation at each training epoch enables observation of vulnerability trajectories rather than merely
+endpoint measurements.
+   The correlation analysis framework connects this investigation to the theoretical relationship
+between overfitting and membership inference. By tracking the loss gap alongside attack effectiveness
+at each epoch, we can test whether this readily-computable metric predicts privacy risk—a finding
+with immediate practical implications for organizations seeking to monitor privacy during fine-tuning.
+The following chapter presents the experimental results.
+Chapter 4
+
+Experimentation and Evaluation
+
+This chapter presents the experimental results from applying the methodology described in Chap-
+ter 3. The central question is whether membership inference attacks exploit fundamental privacy
+vulnerabilities or primarily detect overfitting. We examine this through the relationship between the
+training-validation loss gap and attack effectiveness across 75 experimental configurations spanning
+three model scales, five fine-tuning methods, and five training epochs.
+
+
+4.1     Experimental Setup
+The experiments followed the protocol specified in Section 3.6, evaluating Pythia models at three
+scales (1B, 6.9B, and 12B parameters) across five fine-tuning methods and five training epochs,
+yielding 75 distinct training configurations (3 scales × 5 methods × 5 epochs), each evaluated
+with five attack methods for a total of 375 attack evaluations. Each configuration used a validated
+ArXiv abstract split containing 250 member examples for fine-tuning and 250 non-member examples
+reserved for evaluation; the bag-of-words baseline achieved AUC of 0.507, confirming that member
+and non-member sets are distributionally indistinguishable and validating that subsequent attack
+successes reflect genuine memorization detection rather than the distribution artifacts that have
+confounded prior benchmarks such as WikiMIA (BoW AUC > 0.99). An important methodological
+consideration is that different fine-tuning methods used different learning rates following established
+practices from the literature (Full FT 10−5 , LoRA 5 × 10−4 , BitFit 2 × 10−3 , Adapter 5 × 10−5 ,
+Prefix 5 × 10−3 ), introducing a confound between fine-tuning method and learning rate; consequently,
+the analysis focuses on the relationship between overfitting and attack effectiveness rather than
+comparisons of absolute vulnerability levels between methods.
+
+
+4.2     Loss Gap Correlation with Attack Effectiveness
+The central finding of this thesis is the strong correlation between the training-validation loss gap
+and membership inference attack effectiveness. Table 4.1 presents correlation statistics between
+loss gap and attack AUC across all 75 experimental configurations. All attacks show very strong
+positive correlations, with Pearson r values ranging from 0.838 to 0.996, and all correlations are
+statistically significant (p < 0.001). Probability-based attacks (Loss, Min-K%, Min-K%++) exhibit
+strong linear correlations (Pearson r = 0.919–0.970), while the reference attack shows somewhat
+
+
+                                                  32
+Chapter 4. Experimentation and Evaluation                                                                      33
+
+
+lower Pearson correlation (r = 0.838) but high rank correlation (Spearman ρ = 0.967), suggesting
+nonlinear scaling that may arise because reference attacks measure relative behavioral change which
+compounds with overfitting severity.
+
+      Table 4.1: Correlation between training-validation loss gap and attack AUC across 75 experi-
+                 mental configurations (5 methods × 3 scales × 5 epochs).
+
+                           Attack Method        Pearson r         Spearman ρ
+                           Loss                     0.970                0.998
+                           Min-K%                   0.954                0.990
+                           Min-K%++                 0.919                0.969
+                           ZLIB                     0.996                0.977
+                           Reference                0.838                0.967
+
+
+   Figure 4.1 visualizes this relationship, showing
+                                                                               Reference-Free Attacks
+the strong positive correlation between loss gap                  1.0
+and attack AUC across all experimental conditions.
+Reference-free attacks exhibit a striking pattern:                0.9
+probability-based methods (Loss, Min-K%, Min-               AUC   0.8
+K%++) demonstrate highly similar trajectories, all
+                                                                  0.7
+scaling from near-random performance (AUC approx-
+imately 0.5) at minimal loss gap to substantially                 0.6                               Loss
+                                                                                                    Min-K%
+elevated effectiveness (AUC approaching 0.8–1.0) as               0.5                               Min-K%++
+overfitting increases. This similarity in scaling be-                                               ZLIB
+havior suggests that these attacks exploit compara-                     0.00     0.25    0.50   0.75    1.00
+ble signals from the model’s probability distribution.                                  Loss Gap
+Within this consistent pattern, Min-K%++ achieves                              Reference-Based Attack
+marginally superior performance, followed closely by              1.0
+Loss and Min-K%, mirroring the effectiveness hier-
+                                                                  0.9
+archy observed on pre-trained models and indicating
+that these probability-based attacks maintain their               0.8
+                                                            AUC
+
+
+
+
+comparative advantages across both pre-training and
+                                                                  0.7
+fine-tuning contexts. In contrast, ZLIB compression-
+based scoring substantially underperforms, remaining              0.6
+close to the random baseline across all loss gap values;
+                                                                  0.5                              Reference
+although ZLIB has shown effectiveness for detecting
+pre-training data in previous work, it proves markedly                  0.00     0.25    0.50   0.75    1.00
+                                                                                        Loss Gap
+less effective than probability-based methods in fine-
+tuning evaluation.                                    Figure 4.1: MIA effectiveness versus training-
+                                                                  validation loss gap.         Top:
+    A notable finding is that reference-based attacks
+                                                                  Reference-free   attacks    (Loss,
+show amplified sensitivity to overfitting compared                Min-K%, Min-K%++, ZLIB).
+to reference-free methods: while probability-based                Bottom: Reference-based attack.
+                                                                  Each point represents one experi-
+methods require moderate loss gaps (> 0.3–0.4) for                mental condition (method × scale
+effective detection (AUC > 0.8), reference attacks                × epoch).
+ Chapter 4. Experimentation and Evaluation                                                                                                                                                           34
+
+
+ achieve comparable effectiveness at substantially lower loss gaps (> 0.18). This amplified sensitivity
+ stems from directly measuring behavioral change by comparing fine-tuned against base model
+ predictions. The reference attack’s amplified response to loss gap indicates that it directly exploits
+ the differential behavior created by overfitting: training examples receive disproportionately lower
+ loss on the fine-tuned model compared to the base model when generalization degrades. Even well-
+ regularized models maintaining small loss gaps may therefore remain vulnerable to reference-based
+ membership inference, complicating the use of loss gap as a sole privacy indicator.
+
+
+ 4.3                    Vulnerability Evolution During Training
+ A key aspect of our investigation is whether the loss gap–attack effectiveness relationship emerges
+ consistently across training epochs, examining how both metrics evolve during training and whether
+ their correlation persists throughout the fine-tuning process.
+
+ 4.3.1                  Progressive Emergence of Vulnerability
+ As training progresses and models overfit, membership inference vulnerability grows correspondingly.
+ At early epochs when loss gaps remain minimal, attacks achieve near-random performance (AUC
+ close to 0.5), but as overfitting emerges across later epochs, attack effectiveness increases substan-
+ tially (AUC approaching 0.8–1.0 in configurations with pronounced overfitting). This progression
+ mirrors the growth in the loss gap—both metrics increase together across epochs, supporting the
+ hypothesis that attacks detect overfitting dynamics rather than accumulating vulnerability through
+ an independent mechanism.
+
+              1.0
+                         Full FT                  1.0
+                                                                LoRA                   1.0
+                                                                                                     BitFit                    1.0
+                                                                                                                                         Adapter                     1.0
+                                                                                                                                                                                   Prefix
+                                            1.0                                  1.0                                     1.0                                   1.0                                  1.0
+Pythia-1B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                   0.8
+
+
+
+
+                                                                                                                                                                                                      Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                   0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                   0.6
+                                            0.0                                  0.0                                     0.0                                   0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5               1   2     3      4   5
+              1.0                                 1.0                                  1.0                                     1.0                                   1.0
+                                            1.0                                  1.0                                     1.0                                   1.0                                  1.0
+Pythia-6.9B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                   0.8
+                                                                                                                                                                                                      Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                   0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                   0.6
+                                            0.0                                  0.0                                     0.0                                   0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5               1   2     3      4   5
+              1.0                                 1.0                                  1.0                                     1.0                                   1.0
+                                            1.0                                  1.0                                     1.0                                   1.0                                  1.0
+Pythia-12B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                   0.8
+                                                                                                                                                                                                      Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                   0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                   0.6
+                                            0.0                                  0.0                                     0.0                                   0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5               1   2     3      4   5
+                            Epoch                               Epoch                                Epoch                                   Epoch                                 Epoch
+                                                        Loss            Min-K%           Min-K%++                 ZLIB           Reference               Loss Gap
+
+                    Figure 4.2: Loss gap and MIA effectiveness relationship across all 15 experimental configu-
+                                rations (3 model scales × 5 fine-tuning methods). Each panel shows temporal
+                                evolution across 5 epochs. Colored bars represent attack AUC; black line shows loss
+                                gap (right y-axis). The consistent co-evolution of loss gap and attack effectiveness
+                                across diverse conditions supports the hypothesis that MIAs primarily detect
+                                overfitting.
+Chapter 4. Experimentation and Evaluation                                                               35
+
+
+4.3.2    Consistency Across Experimental Conditions
+Figure 4.2 demonstrates that the loss gap–attack effectiveness relationship holds consistently across
+all 15 experimental configurations (5 fine-tuning methods × 3 model scales). The Reference attack
+consistently achieves the highest effectiveness when overfitting occurs, followed by Min-K%++, Loss,
+and Min-K%, while ZLIB remains near-random across all conditions. The consistency of this pattern
+across model scales (1B–12B), diverse parameter modification strategies (full fine-tuning, LoRA,
+BitFit, adapters, prefix tuning), and training epochs suggests the loss gap–MIA relationship reflects
+a fundamental property of fine-tuning rather than method-specific or scale-specific characteristics.
+
+
+4.4     Summary of Findings
+The experimental evaluation provides evidence addressing the three hypotheses formulated in
+Chapter 3. Hypothesis H1 (progressive emergence) is supported: attack effectiveness increases
+progressively across training epochs, scaling from near-random performance at early epochs to
+substantial discrimination as overfitting emerges. Hypothesis H2 (cross-method consistency) is
+supported: the loss gap–attack effectiveness correlation holds consistently across all five fine-
+tuning methods, with Pearson r > 0.83 for every attack, suggesting the relationship reflects a
+fundamental property of fine-tuning rather than method-specific characteristics. Hypothesis H3
+(loss gap correlation) is supported: strong positive correlations (Pearson r = 0.838–0.996) emerge
+between loss gap and attack AUC across all 75 experimental configurations, with reference-based
+attacks showing amplified sensitivity and achieving high effectiveness at lower loss gap thresholds
+than reference-free methods.
+   These results collectively indicate that membership inference attacks primarily succeed when
+models are overfitted, rather than exploiting fundamental architectural vulnerabilities. The consistent
+pattern across diverse conditions strengthens this interpretation, while the epoch-by-epoch co-
+evolution of loss gap and attack effectiveness supports the hypothesis that attacks detect overfitting
+dynamics. Reference-based attacks show amplified sensitivity, achieving high effectiveness at lower
+loss gap thresholds; even well-regularized models may remain vulnerable if the adversary has access
+to the base model. The strong correlation suggests that organizations could monitor the loss gap
+during training as a proxy for membership inference risk. An important caveat is that different
+fine-tuning methods used different learning rates, introducing a confound that prevents attribution of
+vulnerability differences solely to architectural properties; additionally, the results do not definitively
+establish whether eliminating overfitting would reduce attacks to random performance, as residual
+vulnerability might persist from memorization phenomena orthogonal to overfitting metrics.
+
+
+4.5     Discussion
+The experimental results address the central question posed in Section 2.6: do membership inference
+attacks detect fundamental privacy vulnerabilities, or do they primarily detect overfitting? Our
+findings support the latter interpretation—attack effectiveness strongly correlates with overfitting
+as measured by the loss gap, suggesting that standard regularization practices may reduce MIA
+vulnerability alongside their benefits for model quality.
+Chapter 4. Experimentation and Evaluation                                                            36
+
+
+4.5.1    Interpreting the Loss Gap Correlation
+The strong correlations observed extend the theoretical framework of Yeom et al. [4] from classification
+to generative language models. Our finding that attacks become effective when fine-tuning introduces
+overfitting complements prior work showing near-random MIA performance on pre-trained models
+(discussed in Section 2.3). However, as noted in Section 2.2.2, memorization and overfitting can
+be partially decoupled—the loss gap captures the dominant but not sole vulnerability mechanism.
+Recent work by Das et al. [45] revealed that blind baselines outperform MIA methods on many
+benchmarks due to distribution artifacts; our artifact-controlled methodology confirms that observed
+correlations reflect genuine model behavior rather than data confounds.
+
+4.5.2    Reference-Based Attack Amplification
+The theoretical prediction from Section 2.6 that reference-based attacks should show amplified
+sensitivity to overfitting is confirmed by our results: reference attacks achieve AUC > 0.8 at loss
+gaps as low as 0.18, while probability-based attacks require loss gaps > 0.3–0.4 for comparable
+effectiveness. This amplification stems from directly measuring behavioral change rather than
+absolute probabilities, calibrating against the base model to detect relative differences in how the
+fine-tuned model treats each example. Even well-regularized models may therefore remain vulnerable
+to reference-based attacks when the base model is publicly available, complicating the use of loss
+gap as a sole privacy indicator.
+
+4.5.3    Implications for Privacy-Preserving Fine-Tuning
+Our results suggest that mechanisms reducing overfitting provide informal privacy benefits, consistent
+with recent analysis showing standard regularization can achieve protection comparable to DP-SGD
+at moderate privacy budgets [42]. Lowy et al. [46] introduce “Practical Membership Privacy” to
+explain why DP-SGD with large ε still defends against practical MIAs, suggesting worst-case bounds
+may be overly conservative. However, as established theoretically [4], overfitting is sufficient but
+not necessary for privacy leakage—well-generalized models can still leak information about outliers.
+Controlled experiments with strong privacy guarantees (ε ≤ 1) would clarify whether loss gap
+monitoring suffices as a practical indicator or whether formal differential privacy remains necessary
+for sensitive applications.
+Chapter 5
+
+Conclusions
+
+This chapter summarizes the contributions of this thesis, acknowledges the limitations of the current
+work, and identifies promising directions for future research.
+
+
+5.1     Summary of Contributions
+This thesis makes two primary contributions to understanding privacy risks in fine-tuned language
+models. First, we provide empirical evidence that membership inference attack effectiveness strongly
+correlates with the training-validation loss gap (Pearson r = 0.838–0.996, p < 0.001) across 75
+experimental configurations spanning five fine-tuning methods, three model scales, and five training
+epochs. This consistent pattern suggests that MIAs primarily detect overfitting rather than exploiting
+fundamental architectural vulnerabilities, with the practical implication that loss gap monitoring
+could serve as a privacy risk indicator during training. Second, we characterize the temporal
+dynamics of this relationship, showing that vulnerability emerges progressively as both loss gap
+and attack effectiveness increase together across epochs; reference-based attacks exhibit amplified
+sensitivity, achieving high effectiveness at lower overfitting levels than reference-free methods.
+   The experimental methodology contributes rigorous artifact control following Meeus et al. [9]. Our
+bag-of-words validation (AUC 0.507) confirms that member and non-member sets are distributionally
+indistinguishable, ensuring that reported findings reflect genuine memorization detection rather
+than distribution artifacts.
+
+
+5.2     Limitations
+Several limitations constrain the generalizability of these findings and suggest caution in their
+interpretation. The most significant limitations stem from computational constraints inherent to
+research on large language models.
+   Model scale. The experiments evaluated Pythia models up to 12B parameters, a scale that
+was substantial when the model suite was released [7] but is now modest compared to current
+frontier models operating at an estimated 300–400 billion parameters, where emergent capabilities
+appear that are absent in smaller models [14]. The Pythia suite offers a significant advantage for
+controlled experiments: identical architecture across all scales, enabling isolation of scale effects
+from architectural confounds—a property that most contemporary open-weight models lack, as they
+
+
+                                                  37
+Chapter 5. Conclusions                                                                                38
+
+
+typically provide only a single scale or use different architectures at different sizes. However, whether
+the observed loss gap–attack effectiveness correlation holds at industry scales remains unknown,
+and validating these findings would require dedicated high-performance computing infrastructure
+beyond the scope of this thesis.
+   Learning rate confound. Different fine-tuning methods used different learning rates following
+established practices from the literature, introducing a confound between fine-tuning method
+and optimization dynamics. Systematically varying learning rates within each method to isolate
+architectural effects from optimization dynamics would require training hundreds of additional model
+configurations—a comprehensive ablation study that was computationally prohibitive. Consequently,
+we cannot attribute observed vulnerability differences solely to architectural properties of each
+fine-tuning method; the analysis instead focuses on the consistent correlation between overfitting
+and attack effectiveness across all configurations.
+   Single data split. Although we validated our data split using the bag-of-words diagnostic
+(achieving AUC 0.507), evaluating across multiple independent splits would strengthen confidence
+in the generalizability of findings. The ArXiv abstract domain has specific characteristics that may
+not transfer to other domains such as medical records or conversational data.
+   Loss gap as incomplete indicator. Prior work by Mireshghallah et al. [6] observed that
+memorization can increase during training even when validation metrics remain stable. This suggests
+that the loss gap, while correlating with attack effectiveness in our experiments, may not capture
+all memorization dynamics.
+   Evaluation metrics. Following Carlini et al. [31], attack effectiveness is better characterized
+by true positive rate at fixed low false positive rates (TPR@FPR) rather than aggregate AUC, as
+this captures practical scenarios where false accusations carry significant cost. However, reliable
+TPR@FPR estimation requires substantially larger evaluation sets than our 250 member / 250
+non-member split; obtaining stable estimates at FPR = 0.01 would require thousands of non-member
+examples, proportionally increasing fine-tuning data requirements and computational cost.
+   Correlation versus causation. While we observe strong correlation between loss gap and
+attack effectiveness, this does not establish that reducing overfitting causes reduced vulnerability.
+Both may be symptoms of the same underlying phenomenon (memorization) without a direct causal
+relationship.
+
+
+5.3     Future Work
+Several directions extend naturally from this research, spanning experimental validation, method-
+ological refinement, and practical applications.
+
+5.3.1    Broader Experimental Validation
+The most immediate extension involves broader coverage of models and scales: we evaluated
+Pythia models at 1B–12B parameters, while modern deployments increasingly use 70B+ parameter
+models with different architectures such as LLaMA and Mistral, and validating the loss gap–
+attack effectiveness correlation at industry scales would establish whether our findings generalize
+beyond the experimental setting. Extending to contemporary architectures with different attention
+Chapter 5. Conclusions                                                                               39
+
+
+mechanisms, activation functions, or training procedures would reveal whether the observed patterns
+are architecture-specific or reflect general properties of fine-tuning dynamics. Evaluating across
+multiple independent data splits would strengthen confidence in generalizability, as although we
+validated our ArXiv split using the bag-of-words diagnostic, the domain has specific characteristics—
+scientific writing style, technical vocabulary, standardized format—that may not transfer to other
+domains such as medical records, legal documents, or conversational data where privacy concerns
+are most acute.
+
+5.3.2    Controlled Architectural Studies
+Our experiments confounded fine-tuning method with learning rate, following established practices
+from the literature, and future work should systematically vary learning rates within methods to
+isolate architectural effects from optimization dynamics. Different PEFT methods modify funda-
+mentally different parameter types—LoRA introduces low-rank updates to weight matrices, BitFit
+modifies only bias terms, adapter tuning adds bottleneck layers, and prefix tuning learns continuous
+prompt representations—and understanding whether these architectural distinctions manifest dis-
+tinct privacy characteristics would inform privacy-preserving fine-tuning recommendations based
+on architectural properties rather than method-specific empirical findings. For example, LoRA’s
+restriction to low-rank subspaces may constrain memorization differently than BitFit’s sparse
+bias modifications, and systematic ablation studies varying learning rate, parameter budget, and
+architectural choice independently would enable such investigation.
+
+5.3.3    Differential Privacy Validation
+Our results suggest that standard anti-overfitting techniques may provide informal privacy benefits,
+but this cannot replace formal privacy guarantees, and future work should validate the overfitting
+hypothesis through controlled DP-SGD experiments. Recent analysis suggests that standard
+regularization achieves comparable privacy protection to DP-SGD at commonly used privacy budgets
+(ε = 2–8), but experiments with strong privacy guarantees (ε ≤ 1) would clarify whether loss gap
+monitoring suffices as a practical privacy indicator or whether formal differential privacy remains
+necessary. A particularly valuable experiment would compare vulnerability trajectories between
+models trained with DP-SGD versus standard SGD with matched generalization performance,
+isolating the privacy contribution of noise addition from overfitting reduction and informing the design
+of privacy-preserving fine-tuning procedures that balance privacy guarantees against computational
+overhead and utility degradation.
+
+5.3.4    Memorization-Focused Analysis
+While this thesis focused on overfitting as measured by the loss gap, memorization and overfitting
+are conceptually distinct phenomena that can be partially decoupled. Future work should comple-
+ment overfitting-based analysis with direct memorization metrics such as extraction success rate,
+counterfactual memorization [47], or membership inference on individual tokens rather than full
+sequences; understanding whether membership inference correlates more strongly with overfitting
+or with direct memorization would clarify the mechanistic basis of these attacks and inform more
+Chapter 5. Conclusions                                                                            40
+
+
+targeted defenses.
+
+5.3.5   Privacy-Aware Training Procedures
+The strong correlation between loss gap and attack effectiveness suggests possibilities for practical
+privacy-aware training: adaptive training algorithms could monitor loss gap in real-time and
+adjust learning rate, regularization strength, or stopping criteria to maintain privacy risk below
+acceptable thresholds, enabling automated balancing of task performance against privacy risk
+without requiring explicit attack implementation during training. Developing and evaluating such
+procedures—including formal analysis of their privacy properties and empirical validation across
+diverse fine-tuning scenarios—represents a promising practical application of this training dynamics
+approach, though the challenge lies in establishing appropriate thresholds given that reference-
+based attacks achieve high effectiveness at relatively low loss gaps, complicating the design of
+threshold-based monitoring schemes.
+
+
+5.4     Closing Remarks
+This thesis has demonstrated that membership inference vulnerability is not a static property of
+fine-tuned models but rather a dynamic phenomenon that emerges progressively during training.
+The training dynamics perspective reveals opportunities for intervention, monitoring, and method
+selection that endpoint-only analysis obscures. As organizations increasingly deploy fine-tuned
+language models in privacy-sensitive applications, understanding the dynamics of vulnerability
+emergence becomes essential for responsible development and deployment.
+   On a personal note, conducting this research has served as an introduction to the research
+process: reading the literature in depth, identifying gaps in current understanding, and attempting
+to address them through systematic experimentation. This work has also made apparent the
+particular challenges of research on large language models, where advancing the state of the art
+increasingly requires larger computational infrastructure and substantial engineering effort—barriers
+that will only grow as models continue to scale.
+Bibliography
+
+ [1] A. Vaswani et al., “Attention is all you need,” Advances in Neural Information Processing
+     Systems, vol. 30, 2017.
+ [2] T. Brown et al., “Language models are few-shot learners,” in Advances in Neural Information
+     Processing Systems (NeurIPS), vol. 33, 2020, pp. 1877–1901.
+ [3] R. Shokri et al., “Membership inference attacks against machine learning models,” in 2017
+     IEEE Symposium on Security and Privacy (SP), 2017, pp. 3–18. doi: 10.1109/SP.2017.41.
+ [4] S. Yeom et al., “Privacy risk in machine learning: Analyzing the connection to overfitting,”
+     in 31st IEEE Computer Security Foundations Symposium (CSF), 2018, pp. 268–282. doi:
+     10.1109/CSF.2018.00027.
+ [5] M. Duan et al., “Do membership inference attacks work on large language models?” In
+     Conference on Language Modeling (COLM), arXiv:2402.07841, 2024.
+ [6] F. Mireshghallah et al., “An empirical analysis of memorization in fine-tuned autoregressive
+     language models,” in Proceedings of the 2022 Conference on Empirical Methods in Natural
+     Language Processing, Association for Computational Linguistics, 2022, pp. 1816–1826.
+ [7] S. Biderman, H. Schoelkopf, Q. Anthony, et al., “Pythia: A suite for analyzing large language
+     models across training and scaling,” in International Conference on Machine Learning (ICML),
+     2023.
+ [8] J. Dié et al., “When do membership inference attacks succeed? an empirical study of overfitting
+     in fine-tuned large language models,” in Proceedings of RECSI 2026 (XVIII Reunión Española
+     sobre Criptología y Seguridad de la Información), 2026.
+ [9] M. Meeus et al., “Sok: Membership inference attacks on llms are rushing nowhere (and how
+     to fix it),” in IEEE Conference on Secure and Trustworthy Machine Learning (SaTML),
+     arXiv:2406.17975, 2025.
+[10] J. Su et al., “Roformer: Enhanced transformer with rotary position embedding,” Neurocom-
+     puting, vol. 568, p. 127 063, 2024.
+[11] S. Black et al., “GPT-NeoX-20B: An open-source autoregressive language model,” in Proceed-
+     ings of BigScience Episode #5 – Workshop on Challenges & Perspectives in Creating Large
+     Language Models, Association for Computational Linguistics, 2022, pp. 95–136.
+[12] J. Kaplan et al., “Scaling laws for neural language models,” arXiv preprint arXiv:2001.08361,
+     2020.
+
+
+
+                                                41
+Bibliography                                                                                     42
+
+
+[13] J. Hoffmann et al., “Training compute-optimal large language models,” in Advances in Neural
+     Information Processing Systems (NeurIPS), 2022.
+[14] J. Wei et al., “Emergent abilities of large language models,” Transactions on Machine Learning
+     Research (TMLR), 2022.
+[15] N. Carlini et al., “Quantifying memorization across neural language models,” arXiv preprint
+     arXiv:2202.07646, 2023.
+[16] L. Gao, S. Biderman, S. Black, et al., “The pile: An 800gb dataset of diverse text for language
+     modeling,” arXiv preprint arXiv:2101.00027, 2020.
+[17] J. Wei et al., “Finetuned language models are zero-shot learners,” in International Conference
+     on Learning Representations (ICLR), 2022.
+[18] H. W. Chung et al., “Scaling instruction-finetuned language models,” Journal of Machine
+     Learning Research, vol. 25, no. 70, pp. 1–53, 2024.
+[19] Y. Wang et al., “Self-instruct: Aligning language models with self-generated instructions,” in
+     Annual Meeting of the Association for Computational Linguistics (ACL), 2023.
+[20] P. F. Christiano et al., “Deep reinforcement learning from human preferences,” Advances in
+     Neural Information Processing Systems (NeurIPS), vol. 30, 2017.
+[21] L. Ouyang et al., “Training language models to follow instructions with human feedback,” in
+     Advances in Neural Information Processing Systems (NeurIPS), 2022.
+[22] R. Rafailov et al., “Direct preference optimization: Your language model is secretly a reward
+     model,” in Advances in Neural Information Processing Systems (NeurIPS), 2023.
+[23] R. Bommasani, D. A. Hudson, E. Adeli, et al., “On the opportunities and risks of foundation
+     models,” arXiv preprint arXiv:2108.07258, 2022.
+[24] L. Weidinger, J. Uesato, M. Rauh, et al., “Taxonomy of risks posed by language models,” in
+     2022 ACM Conference on Fairness, Accountability, and Transparency, 2022, pp. 214–229.
+[25] G. Feretzakis, E. Vagena, K. Kalodanis, et al., “Gdpr and large language models: Technical
+     and legal obstacles,” Future Internet, vol. 17, no. 4, p. 151, 2025.
+[26] N. Carlini et al., “Extracting training data from large language models,” in 30th USENIX
+     Security Symposium, USENIX Association, 2021, pp. 2633–2650.
+[27] M. Nasr et al., “Scalable extraction of training data from (production) language models,”
+     arXiv preprint arXiv:2311.17035, 2023.
+[28] K. Tirumala et al., “Memorization without overfitting: Analyzing the training dynamics of
+     large language models,” arXiv preprint arXiv:2205.10770, 2022.
+[29] A. Salem et al., “Ml-leaks: Model and data independent membership inference attacks and
+     defenses on machine learning models,” arXiv preprint arXiv:1806.01246, 2019.
+[30] A. Sablayrolles et al., “White-box vs black-box: Bayes optimal strategies for membership
+     inference,” in International Conference on Machine Learning (ICML), 2019, pp. 5558–5567.
+[31] N. Carlini et al., “Membership inference attacks from first principles,” in 2022 IEEE Symposium
+     on Security and Privacy (SP), 2022, pp. 864–881. doi: 10.1109/SP46214.2022.9833649.
+Bibliography                                                                                        43
+
+
+[32] J. Hayes et al., “Exploring the limits of strong membership inference attacks on large language
+      models,” arXiv preprint arXiv:2505.18773, 2025.
+[33] W. Shi et al., “Detecting pretraining data from large language models,” in International
+     Conference on Learning Representations (ICLR), arXiv:2310.16789, 2024.
+[34] J. Zhang et al., “Min-k%++: Improved baseline for detecting pre-training data from large lan-
+      guage models,” in International Conference on Learning Representations (ICLR), arXiv:2404.02936,
+      2025.
+[35] E. J. Hu et al., “Lora: Low-rank adaptation of large language models,” in International
+     Conference on Learning Representations (ICLR), arXiv:2106.09685, 2022.
+[36] N. Houlsby et al., “Parameter-efficient transfer learning for nlp,” in International Conference
+     on Machine Learning (ICML), 2019.
+[37] X. L. Li and P. Liang, “Prefix-tuning: Optimizing continuous prompts for generation,” in
+     Annual Meeting of the Association for Computational Linguistics (ACL), 2021.
+[38] E. B. Zaken, S. Ravfogel, and Y. Goldberg, “Bitfit: Simple parameter-efficient fine-tuning
+      for transformer-based masked language-models,” in Annual Meeting of the Association for
+     Computational Linguistics (ACL), 2022.
+[39] C. Dwork et al., “Calibrating noise to sensitivity in private data analysis,” in Theory of
+     Cryptography Conference, Springer, 2006, pp. 265–284.
+[40] M. Abadi et al., “Deep learning with differential privacy,” in ACM SIGSAC Conference on
+     Computer and Communications Security, 2016, pp. 308–318.
+[41] D. Yu et al., “Differentially private fine-tuning of language models,” arXiv preprint arXiv:2110.06500,
+      2022.
+[42] A. Blanco-Justicia et al., “A critical review on the use (and misuse) of differential privacy in
+      machine learning,” ACM Computing Surveys, vol. 55, no. 8, pp. 1–26, 2023. doi: 10.1145/
+      3547139.
+[43] L. Song and P. Mittal, “Systematic evaluation of privacy risks of machine learning models,”
+      in 30th USENIX Security Symposium, 2021, pp. 2615–2632.
+[44] V. Feldman, “Does learning require memorization? a short tale about a long tail,” in Proceedings
+     of the 52nd Annual ACM SIGACT Symposium on Theory of Computing (STOC), 2020, pp. 954–
+      959. doi: 10.1145/3357713.3384290.
+[45] D. Das, J. Zhang, and F. Tramèr, “Blind baselines beat membership inference attacks for
+      foundation models,” arXiv preprint arXiv:2406.16201, 2024.
+[46] A. Lowy, M. Razaviyayn, et al., “Why does differential privacy with large epsilon defend
+      against practical membership inference attacks?” arXiv preprint arXiv:2402.09540, 2024.
+[47] C. Zhang et al., “Counterfactual memorization in neural language models,” arXiv preprint
+     arXiv:2112.12938, 2023.
+Appendix A
+
+Published Paper: RECSI 2026
+
+The following paper was published at RECSI 2026 (XVIII Reunión Española sobre Criptología y
+Seguridad de la Información). It presents the core experimental findings of this thesis regarding the
+correlation between overfitting and membership inference attack effectiveness on fine-tuned large
+language models.
+
+
+
+Citation:
+Dié, J., Jebreel, N., Sánchez, D., & Domingo-Ferrer, J. (2026). When Do Membership Inference
+Attacks Succeed? An Empirical Study of Overfitting in Fine-Tuned Large Language Models (LLMs).
+Proceedings of RECSI 2026.
+
+
+
+
+                                                 44
+ When Do Membership Inference Attacks Succeed?
+ An Empirical Study of Overfitting in Fine-Tuned
+        Large Language Models (LLMs)
+                          Jean Dié, Najeeb Jebreel, David Sánchez, and Josep Domingo-Ferrer
+         Dept. of Computer Engineering and Mathematics and CYBERCAT, Universitat Rovira i Virgili, Tarragona
+                    jean.die@fundacio.urv.cat, {najeeb.jebreel, david.sanchez, josep.domingo}@urv.cat
+
+
+
+   Abstract—Membership inference attacks (MIAs) barely suc-           evidence that attacks primarily detect overfitting rather than
+ceed on pre-trained language models but may become effective          fundamental privacy flaws.
+after fine-tuning. We investigate under what conditions these            We present exploratory results examining this hypothesis
+attacks succeed. We evaluate five fine-tuning methods (full
+fine-tuning plus four parameter-efficient approaches) against         through artifact-controlled evaluation on ArXiv abstracts us-
+five attack types across training epochs, using Pythia models         ing Pythia models ranging from 1B to 12B parameters. We
+(1B-12B parameters) on ArXiv abstracts with validated clean           evaluate five fine-tuning methods (full fine-tuning plus four
+data splits. We find strong positive correlations between attack      parameter-efficient approaches: LoRA, BitFit, Adapter, Prefix)
+effectiveness and the training-validation loss gap across all         against five state-of-the-art MIAs across training epochs.
+experimental conditions, with reference-based attacks showing
+amplified sensitivity to overfitting compared to reference-free          This work makes two contributions:
+methods. These findings suggest that MIA effectiveness may be            • It provides empirical evidence that MIA effectiveness
+associated with overfitting rather than fundamental architectural          strongly correlates with the training-validation loss gap
+vulnerabilities, indicating that loss gap monitoring could provide         across diverse experimental conditions (five fine-tuning
+a practical privacy risk indicator during fine-tuning.
+   Index Terms—membership inference attacks, fine-tuning,                  methods, five attack types, three model scales), suggest-
+large language models, privacy-preserving machine learning,                ing that attacks primarily detect overfitting rather than
+differential privacy                                                       fundamental privacy vulnerabilities.
+                                                                         • It reports a training dynamics analysis across epochs
+
+                      I. I NTRODUCTION                                     showing that this correlation emerges consistently despite
+                                                                           methodological confounding. This provides evidence that
+   Organizations increasingly fine-tune large language models              standard generalization practices may offer privacy ben-
+(LLMs) on proprietary datasets for domain-specific applica-                efits alongside model quality improvements.
+tions. This raises privacy concerns when training data contain
+sensitive information or copyrighted material.                                            II. R ELATED W ORK
+   Membership inference attacks (MIAs) aim to determine                 To contextualize our investigation, we review prior work
+whether a specific example was used in model training [1].            on pre-trained models, fine-tuning-specific attacks, and
+This has implications for privacy auditing, regulatory compli-        parameter-efficient methods whose privacy properties remain
+ance, and investigation of unauthorized data use, in addition         unexplored.
+to their potential privacy threat. Although recent work shows
+that MIAs barely outperform random guessing on pre-trained            A. Membership Inference on Pre-trained Language Models
+LLMs [2], [3], they may become more effective against fine-              Membership inference attacks [1], which aim to determine
+tuned LLMs [4], [5].                                                  whether specific data was used in training, have been exten-
+   This stark difference in attack effectiveness raises a fun-        sively studied on pre-trained models. Multiple studies have
+damental question: under what conditions do MIAs succeed?             found that MIAs barely outperform random guessing for such
+If MIAs succeed even against well-regularized models with             models. Duan et al. [2] evaluated five attack methods on
+good generalization, this would indicate an inherent privacy          Pythia models trained on The Pile dataset, achieving an AUC
+problem requiring novel defenses. Conversely, if they only            metric below 0.6 in most domains (close to the 0.5 level
+succeed when models are overfitted –that is, when they                that signals random guessing). Hayes et al. [3] found non-
+fit training data better than validation data– then privacy-          monotonic vulnerability across scales using the Likelihood
+preserving fine-tuning could reduce to standard machine learn-        Ratio Attack with 128 reference models, with models of size
+ing best practices, such as early stopping, regularization, and       85M being the most vulnerable (AUC 0.699, far from random
+generalization monitoring.                                            guessing) and models of size 489M being the most resistant
+   To answer this question, we examine the relationship be-           (AUC 0.547, close to random guessing).
+tween the training-validation loss gap –a standard metric that           Critically, Meeus et al. [6] demonstrated that bag-of-words
+quantifies overfitting– and the effectiveness of MIAs. The loss       (BoW) classifiers achieved great effectiveness (AUC > 0.98)
+gap can be monitored during fine-tuning to prevent overfitting.       on benchmarks by exploiting temporal markers and topic
+If MIA success consistently correlates with the loss gap              distributions rather than detecting true memorization. They
+across various experimental conditions, this would provide            introduced BoW as a diagnostic tool to detect distribution
+
+
+
+
+                                                                 45
+shifts and emphasized that members and non-members must             B. Evaluation Dataset Construction
+differ only in training inclusion for valid evaluation.                Following recommendations for randomized MIA evalua-
+B. Membership Inference on Fine-tuned Models                        tion on finetuned models [6], we construct evaluation datasets
+                                                                    from the ArXiv dataset [12] using abstracts. ArXiv abstracts
+   Fine-tuning creates conditions distinct from pre-training
+                                                                    enable temporal control through publication dates, providing
+through substantially smaller datasets and repeated multi-
+                                                                    cleaner member/non-member splits that avoid distribution
+epoch exposure. Membership inference attacks can be catego-
+                                                                    artifacts. Papers are randomly partitioned into disjoint mem-
+rized as reference-free (using only the output of target models)
+                                                                    ber and non-member sets using an interleaved assignment
+or reference-based (calibrating scores by comparing against a
+                                                                    strategy. Following Meeus et al. [6], we validate the splits
+reference model, such as the pre-trained base model) [4].
+                                                                    through a bag-of-words (BoW) evaluation, achieving AUC
+   Mireshghallah et al. [4] compared full, head-only, and
+                                                                    0.507 (near-random). Each split contains 250 member exam-
+adapter fine-tuning for GPT-2, finding head fine-tuning most
+                                                                    ples used for fine-tuning and 250 non-member examples (500
+vulnerable despite yielding the fewest modified parameters.
+                                                                    total) reserved for evaluation, providing balanced classes for
+They identified a “memorization only” training phase where
+                                                                    ROC analysis.
+the attack recall increased without corresponding training loss
+changes.                                                            C. Fine-tuning Methods
+   Reference-based attacks require a reference dataset with
+similar distribution to the training data to calibrate attack          We evaluate five fine-tuning approaches:
+scores and reduce false positives from inherently over-                • Full Fine-tuning: Updates all parameters (baseline)
+
+represented texts. However, obtaining such datasets is often           • LoRA [7]: Adds low-rank matrices (r = 4, α = 16)
+
+impractical. Fu et al. [5] introduced SPV-MIA to address               • BitFit [8]: Updates only bias terms (<0.1% parameters)
+
+this limitation by self-prompting: the target LLM generates            • Adapter [9]: Inserts bottleneck layers (dbottleneck =64)
+
+its own reference dataset by completing short prompt texts.            • Prefix [10]: Prepends learned prompts (10 tokens/layer)
+
+This shows that reference-based calibration can be achieved            We use Pythia models [13] due to their open-source
+without requiring access to data similar to those used for          availability, well-documented training data (The Pile), pub-
+training.                                                           licly available base models enabling reference attacks, and
+                                                                    manageable computational requirements for controlled ex-
+C. Parameter-Efficient Fine-tuning
+                                                                    periments. All methods train for 5 epochs on 250 member
+   Given the evidence that fine-tuning increases MIA vulner-        ArXiv abstracts at three scales (1B, 6.9B, 12B parameters).
+ability, understanding whether different fine-tuning strategies     We use method-specific learning rates empirically tuned to
+exhibit distinct vulnerability patterns becomes important.          enable effective learning for each method (Full FT 10−5 ,
+   Parameter-efficient fine-tuning (PEFT) methods modify            LoRA 5 × 10−4 , BitFit 2 × 10−3 , Adapter 5 × 10−5 , Prefix
+small parameter subsets: LoRA [7] adds low-rank matrices            5 × 10−3 ). This introduces a confounding between fine-
+to frozen weights; BitFit [8] updates only biases; adapters [9]     tuning method and learning rate, as using a uniform learning
+insert bottleneck layers; prefix tuning [10] prepends learned       rate would prevent some methods from learning effectively.
+prompts. Although widely adopted for computational effi-            Our goal is to compare MIA effectiveness across methods
+ciency, whether different parameter modification strategies         achieving comparable overfitting levels, rather than isolating
+create different MIA vulnerability patterns remains an open         architectural effects.
+question.
+                                                                    D. Membership Inference Attacks
+                    III. M ETHODOLOGY
+                                                                       We evaluate five MIA methods, categorized by whether they
+A. Threat Model
+                                                                    require access to the pre-trained base model.
+   We evaluate membership inference under the standard                 Reference-Free Attacks. These attacks operate solely on
+threat model from MIA literature where the adversary seeks          the fine-tuned model.
+to determine whether specific examples were in the training            Loss-based attack [14] computes the average log-
+dataset.                                                            probability, with higher scores indicating membership. For a
+   Following standard threat models in membership inference         sequence of tokens x = (x1 , . . . , xn ):
+literature [1], [11], the adversary is assumed to possess:
+                                                                                                     n
+   • Candidate examples to test for membership                                                    1X
+                                                                                Scoreloss (x) =         log Pθ (xi | x<i )     (1)
+   • Knowledge of the training data domain (e.g., ability to                                      n i=1
+      sample from similar data distributions)
+   • Query access to model outputs (logits and losses)                Min-K% [15] averages the k = 20% lowest token log-
+   • Access to the publicly available pre-trained base model        probabilities to detect outliers:
+This represents a conservative assessment that provides an                                         1 X
+upper bound on privacy risk.                                                ScoreMin-K% (x) =          log Pθ (xi | x<i ) (2)
+                                                                                                 |Sk |
+                                                                                                         i∈Sk
+   For membership verification, the adversary collects non-
+member examples from the same domain to serve as calibra-           where Sk contains the 20% lowest-probability tokens.
+tion data. Attack scores computed on candidate examples are           Min-K%++ [16] enhances Min-K% through z-
+compared against the distribution of scores on non-members          normalization against corpus-level token frequencies,
+to determine membership likelihood.                                 reducing false positives from inherently rare tokens. That is,
+
+
+
+
+                                                               46
+the log-probabilities within the summation of Expression (2)                                      Reference-Free Attacks
+must be replaced by                                                                  1.0
+                   log P (xt | x<t ) − µ·|x<t                                        0.9
+                                              ,
+                             σ·|x<t
+                                                                                     0.8
+where µ and σ are mean and standard deviation of log-
+
+
+
+
+                                                                               AUC
+probabilities over the vocabulary, averaging the lowest 20%                          0.7
+of normalized values.                                                                0.6                               Loss
+   ZLIB [17] uses compression ratio as a memorization proxy.                                                           Min-K%
+   Reference-Based Attack. This attack compares fine-tuned                           0.5                               Min-K%++
+model behavior against the base model.                                                                                 ZLIB
+   Reference attack [4] measures the behavioral change from                                0.00     0.25    0.50    0.75     1.00
+fine-tuning by comparing the loss in the fine-tuned model                                                  Loss Gap
+versus the base model.                                                                            Reference-Based Attack
+            Scoreref (x) = Lbase (x) − Lfine-tuned (x)       (3)                     1.0
+Training examples show larger loss reductions than non-                              0.9
+members. This approach requires access to the pre-trained
+base model (before fine-tuning), which is publicly available                         0.8
+
+
+
+
+                                                                               AUC
+for Pythia models but avoids the computational cost of train-
+                                                                                     0.7
+ing multiple reference models on auxiliary datasets.
+   For all attacks, we compute scores on both member and                             0.6
+non-member sets, using ROC curves and AUC to measure
+discriminative power.                                                                0.5                              Reference
+E. Evaluation Protocol                                                                     0.00     0.25    0.50    0.75     1.00
+                                                                                                           Loss Gap
+   Following standard practice in membership inference eval-
+uation [1], [11], we evaluate the effectiveness of attacks at        Figure 1.      MIA effectiveness versus training-validation loss gap.
+each epoch checkpoint using ROC analysis, with AUC as                Top: Reference-free attacks (Loss, Min-K%, Min-K%++, ZLIB). Bottom:
+the primary metric. AUC measures the ability to distinguish          Reference-based attack. Each point represents a combination of method, scale,
+                                                                     and epoch. Min-K%++ shows the strongest performance among reference-
+members from non-members across all classification thresh-           free methods.
+olds, providing a threshold-independent measure of attack
+effectiveness.
+   To examine whether standard overfitting metrics correlate            Reference-free attacks (top diagram of Figure 1) exhibit
+with membership inference vulnerability, we compute the              a striking pattern: probability-based methods (Loss, Min-
+training-validation loss gap at each epoch checkpoint. Specif-       K%, Min-K%++) demonstrate highly similar trajectories. All
+ically, we evaluate average token-level negative log-likelihood      three attacks follow nearly parallel curves, scaling from near-
+on the member set (250 training examples) and non-member             random performance (AUC ≈ 0.5) at minimal loss gap
+set (250 held-out validation examples):                              to substantially elevated effectiveness (AUC ≈ 0.8-1.0) as
+                                                                     overfitting increases. This similarity in scaling behavior sug-
+                 gap = Lnonmember − Lmember                 (4)      gests that these attacks exploit comparable signals from the
+                 PN                                                  model’s probability distribution. Within this consistent pat-
+where L = − N1     i=1 log P (xi ) is the average negative log-
+likelihood per token. Positive gap values indicate overfitting,      tern, Min-K%++ achieves marginally superior performance,
+as the model assigns a lower loss to training data than to           followed closely by Loss and Min-K%. This relative ordering
+validation data.                                                     mirrors the effectiveness hierarchy observed on pre-trained
+                                                                     models [15], [16], indicating that these probability-based
+   This metric can be monitored during standard fine-tuning,
+                                                                     attacks maintain their comparative advantages across both pre-
+making it a practical privacy indicator that does not require
+                                                                     training and fine-tuning contexts.
+additional computation.
+                                                                        In contrast, ZLIB compression-based scoring substantially
+                IV. E XPERIMENTAL R ESULTS                           underperforms, remaining close to the random baseline (AUC
+                                                                     ≈ 0.45-0.50) across all loss gap values. Although ZLIB
+A. Loss Gap Tracks Attack Effectiveness                              has shown effectiveness for detecting pre-training data in
+   Figure 1 reports results for each combination of model            previous work [17], it proves to be markedly less effective
+scale, fine-tuning method, and epoch, spanning models with           than probability-based methods in our fine-tuning evaluation
+1B to 12B parameters, five fine-tuning approaches, and pro-          setting. This suggests that the compression ratio captures
+gressive training stages.                                            weaker membership signals than model probability distribu-
+   The results show a very strong positive correlation between       tions.
+the training-validation loss gap and the effectiveness of attacks       Reference-based attacks (bottom diagram of Figure 1)
+for all experimental configurations, as reported in Table I.         show amplified sensitivity to overfitting. The Reference attack
+
+
+
+
+                                                                47
+              1.0
+                        Full FT                   1.0
+                                                                LoRA                   1.0
+                                                                                                     BitFit                    1.0
+                                                                                                                                         Adapter                       1.0
+                                                                                                                                                                                     Prefix
+                                            1.0                                  1.0                                     1.0                                     1.0                                  1.0
+Pythia-1B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                     0.8
+
+
+
+
+                                                                                                                                                                                                        Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                     0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                     0.6
+                                            0.0                                  0.0                                     0.0                                     0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5                 1   2     3      4   5
+              1.0                                 1.0                                  1.0                                     1.0                                     1.0
+                                            1.0                                  1.0                                     1.0                                     1.0                                  1.0
+Pythia-6.9B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                     0.8
+
+
+
+
+                                                                                                                                                                                                        Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                     0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                     0.6
+                                            0.0                                  0.0                                     0.0                                     0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5                 1   2     3      4   5
+              1.0                                 1.0                                  1.0                                     1.0                                     1.0
+                                            1.0                                  1.0                                     1.0                                     1.0                                  1.0
+Pythia-12B
+
+
+
+
+              0.8                                 0.8                                  0.8                                     0.8                                     0.8
+
+
+
+
+                                                                                                                                                                                                        Loss Gap
+   AUC
+
+
+
+
+                                            0.5                                  0.5                                     0.5                                     0.5                                  0.5
+              0.6                                 0.6                                  0.6                                     0.6                                     0.6
+                                            0.0                                  0.0                                     0.0                                     0.0                                  0.0
+                    1   2     3     4   5               1   2     3     4   5                1   2     3      4    5                 1   2     3     4     5                 1   2     3      4   5
+                            Epoch                               Epoch                                Epoch                                   Epoch                                   Epoch
+                                                        Loss            Min-K%           Min-K%++                 ZLIB           Reference               Loss Gap
+
+
+         Figure 2. Loss gap-MIA effectiveness relationship across diverse experimental conditions. Each diagram shows one of 15 configurations (3 model scales
+         × 5 fine-tuning methods) with temporal evolution across 5 epochs. Colored bars represent attack AUC; black line shows loss gap (right y-axis).
+
+
+                                                                                                                                          Table I
+         climbs from AUC ≈ 0.55-0.60 at minimal loss gap (≈ 0.02)                                                      C ORRELATION BETWEEN LOSS GAP AND ATTACK AUC.
+         to substantially higher values as overfitting increases. This in-
+         creased effectiveness compared to reference-free methods sug-                                                         Attack Method         Pearson r          Spearman ρ
+         gests that explicitly measuring the behavioral change between                                                         Loss                      0.970               0.998
+         base and fine-tuned models provides stronger membership                                                               Min-K%                    0.954               0.990
+         signals than analyzing fine-tuned model outputs alone. The                                                            Min-K%++                  0.919               0.969
+                                                                                                                               ZLIB                      0.996               0.977
+         Reference attack’s amplified response to loss gap indicates                                                           Reference                 0.838               0.967
+         that it directly exploits the differential behavior created by
+         overfitting: training examples receive disproportionately lower
+         loss on the fine-tuned model compared to the base model
+                                                                                                           and five fine-tuning methods, with each subplot showing the
+         when generalization degrades.
+                                                                                                           temporal evolution over 5 epochs.
+            Quantitative correlation. These visual patterns are con-                                          Consistent pattern across conditions. The loss gap-MIA
+         firmed by very strong quantitative correlations between loss                                      effectiveness relationship emerges across all 15 configura-
+         gap and attack AUC across 75 fine-tuning configurations (5                                        tions. As training progresses and models overfit (increasing
+         methods × 3 scales × 5 epochs). All correlations are statis-                                      loss gap), membership inference vulnerability grows corre-
+         tically significant (p < 0.001). Table I presents correlation                                     spondingly. The Reference attack consistently achieves the
+         statistics for each attack method. Probability-based attacks                                      highest effectiveness when overfitting occurs, followed by
+         exhibit the strongest linear correlations (Pearson r=0.919-                                       Min-K%++, Loss, and Min-K%. ZLIB remains near-random
+         0.970), while the Reference attack shows somewhat lower                                           across all conditions.
+         Pearson correlation (r=0.838) but high rank correlation                                              The consistency of this pattern across model scales (1B-
+         (Spearman ρ=0.967), suggesting nonlinear scaling. This may                                        12B), diverse parameter modification strategies (full fine-
+         arise because reference attacks measure relative behavioral                                       tuning, LoRA, BitFit, adapters, prefix tuning), and training
+         change (∆loss), which compounds with overfitting severity.                                        epochs suggests the loss gap-MIA relationship is likely to be
+         These correlation values confirm that the loss gap serves as                                      a general phenomenon in fine-tuned language models.
+         a reliable quantitative predictor of MIA vulnerability across
+         diverse experimental conditions.                                                                                                    V. D ISCUSSION
+                                                                                                              Our results raise the question: do these attacks detect
+         B. Generalization Across Experimental Conditions
+                                                                                                           fundamental privacy vulnerabilities or simply overfitting?
+            Figure 2 demonstrates that the loss gap-MIA effectiveness                                         If MIAs succeeded even on well-regularized models with
+         relationship observed in Figure 1 is maintained under various                                     a minimal training-validation gap, this would indicate a fun-
+         experimental conditions. Figure 2 presents 15 configurations                                      damental privacy problem requiring novel defenses beyond
+         that span three model scales (1B, 6.9B, 12B parameters)                                           standard machine learning practices. However, our results
+
+
+
+
+                                                                                                     48
+show that the effectiveness of MIAs seems to be clearly             defenses for language models. Whereas techniques such as
+connected with model overfitting and not so much with the           weight decay and dropout are insufficient to prevent memo-
+nature of language models per se. If this interpretation is con-    rization during fine-tuning [4], ϵ-differential privacy with DP-
+firmed through further studies, it would suggest that standard      SGD provides formal worst-case guarantees independent of
+regularization practices promoting model generalization (i.e.,      attack strategy [18]. However, overfitting is sufficient but not
+early stopping, weight decay, dropout) may help reduce MIA          necessary for privacy leakage [14] —well-generalized models
+vulnerability alongside their benefits for model quality.           can leak information about outliers. The critical unresolved
+   Reference attacks show detectable effectiveness even at          question concerns whether DP-SGD’s privacy benefits arise
+minimal loss gaps (AUC ≈ 0.55-0.60 at gap ≈ 0.02), in-              from explicit noise addition or from implicit overfitting reduc-
+dicating sensitivity to behavioral changes from fine-tuning         tion. Our results demonstrating a strong correlation between
+under regularized conditions. This observation aligns with          the loss gap and the effectiveness of MIAs suggest that
+recent work on self-calibrated reference attacks [5], which         mechanisms that reduce overfitting may provide informal
+demonstrate that reference-based calibration can detect mem-        privacy benefits [19], although this correlation cannot replace
+bership using self-prompt methods that avoid requiring aux-         formal privacy accounting through ϵ bounds.
+iliary datasets.
+   Context-dependent privacy impact. Although member-               C. Architectural Considerations
+ship detection for the public abstracts we employ in our               Our experiments reveal patterns of vulnerability across fine-
+evaluation poses minimal harm, the same effectiveness for           tuning methods, but an important confounding factor must be
+medical records or personal communications would constitute         acknowledged: learning rates differ across methods following
+a privacy breach. Our results characterize the capability for       established practices from the literature. This confounding
+technical detection, not domain-specific privacy risks.             limits our ability to attribute the observed vulnerability dif-
+   However, our results do not definitively establish whether       ferences solely to architectural properties.
+MIAs exclusively detect overfitting. Yeom et al. [14] estab-           Nevertheless, the architectural distinctions between PEFT
+lished theoretical connections between overfitting and MIA          methods suggest a fruitful direction for future controlled ex-
+vulnerability in classification settings, which our results ex-     periments. Different methods modify fundamentally different
+tend to generative language models. Yet, overfitting (gen-          parameter types: LoRA introduces low-rank updates to weight
+eralization failure) differs conceptually from memorization         matrices, BitFit modifies only bias terms, Adapter tuning adds
+(encoding specific examples in parameters).                         bottleneck layers, and Prefix tuning learns continuous prompt
+   Previous work on pre-trained models provides suggestive          representations. Previous work provides preliminary evidence
+evidence for the overfitting hypothesis: Duan et al. [2] found      that modification location may influence privacy properties.
+that MIAs barely outperform random guessing (AUC < 0.6)             Mireshghallah et al. [4] found unexpected vulnerability pat-
+on Pythia models trained on The Pile, where models see              terns where head-only fine-tuning was most vulnerable despite
+massive diverse data with minimal per-example overfitting.          modifying the fewest parameters, suggesting that parameter
+Our finding that MIAs become effective when fine-tuning             quantity does not directly predict privacy risk.
+introduces overfitting aligns with this pattern. However, pre-         Further experiments with controlled learning rates would
+trained models still exhibit some vulnerability, and it remains     enable investigation of whether these architectural differences
+unclear whether this residual effectiveness stems from subtle       manifest distinct privacy characteristics. For example, LoRA’s
+overfitting on repeated sequences in large corpora or from          restriction to low-rank subspaces may constrain memorization
+memorization phenomena orthogonal to overfitting metrics.           differently than BitFit’s sparse bias modifications. Under-
+Answering this would clarify to what extent MIAs are effec-         standing these relationships would require systematic ablation
+tive in practice on well-engineered models.                         studies that vary the learning rate, parameter budget, and
+A. Reference-Based Attacks Amplify Weak Signals                     architectural choice independently. Such controlled investiga-
+                                                                    tions could inform privacy-preserving fine-tuning recommen-
+   Our results reveal a critical distinction: while probability-
+                                                                    dations based on architectural properties rather than method-
+based methods (Loss, Min-K%, Min-K%++) require moderate
+                                                                    specific empirical findings.
+overfitting (loss gaps > 0.3-0.4) for effective detection (AUC
+> 0.8), reference attacks achieve this same effectiveness level
+                                                                    D. Limitations and Future Work
+(AUC > 0.8) at substantially lower loss gaps (> 0.18). This
+amplified sensitivity stems from directly measuring behav-             Experimental scope. We evaluated models with 1B-12B
+ioral change by comparing fine-tuned against base model             parameters, while modern deployments use 70B+ models.
+predictions. Even well-regularized models maintaining small         Although we used a single split of ArXiv abstracts, evaluating
+loss gaps remain vulnerable to reference-based membership           across multiple independent splits would strengthen general-
+inference, complicating the use of loss gap as a privacy            izability. It would also be interesting to isolate the param-
+indicator, and motivating formal defenses like differentially       eter modification strategy from the optimization dynamics.
+private-stochastic gradient descent (DP-SGD).                       Future work should systematically vary learning rates within
+                                                                    methods, validate at industry scales (70B+ parameters) with
+B. Differential Privacy as a Formal Defense                         contemporary architectures (Llama, Mistral), and test across
+   Our finding that MIA effectiveness correlates with the           diverse domains.
+training-validation loss gap raises a question about the re-           Understanding the dynamics of the loss gap. Our focus
+lationship between standard regularization and formal privacy       on the loss gap as a monitoring signal must account for
+
+
+
+
+                                                               49
+findings by Mireshghallah et al. [4], who identified a “mem-                      [4] F. Mireshghallah, A. Uniyal, T. Wang, D. Evans, and T. Berg-
+orization only” training phase where attack recall increased                          Kirkpatrick, “An empirical analysis of memorization in fine-tuned
+                                                                                      autoregressive language models,” in Proceedings of the 2022
+without corresponding training loss changes. This suggests                            Conference on Empirical Methods in Natural Language Processing.
+that the loss gap may not capture all memorization dynamics                           Abu Dhabi, United Arab Emirates: Association for Computational
+during fine-tuning.                                                                   Linguistics, December 2022, pp. 1816–1826. [Online]. Available:
+                                                                                      https://aclanthology.org/2022.emnlp-main.119/
+   Memorization-focused analysis. While our study focuses                         [5] W. Fu, H. Gao, G. Jia, Y. Lou, T. Zhang, Y. Li, D. Jin, and Y. Li, “Prac-
+on overfitting (generalization failure), memorization can occur                       tical membership inference attacks against fine-tuned large language
+even in models that generalize well [20]. The distinction                             models via self-prompt calibration,” in AAAI Conference on Artificial
+                                                                                      Intelligence, 2024, arXiv:2311.06062.
+between overfitting and memorization phases observed by                           [6] M. Meeus, I. Shilov, S. Jain, M. Faysse, M. Rei, and Y.-A. de Montjoye,
+Mireshghallah et al. [4] suggests that future work should                             “Sok: Membership inference attacks on llms are rushing nowhere (and
+complement our overfitting-based analysis with direct mem-                            how to fix it),” in IEEE Conference on Secure and Trustworthy Machine
+                                                                                      Learning (SaTML), 2025, arXiv:2406.17975.
+orization metrics to investigate whether MIA effectiveness                        [7] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang,
+correlates more strongly with one or the other.                                       and W. Chen, “Lora: Low-rank adaptation of large language models,”
+                                                                                      in International Conference on Learning Representations (ICLR), 2022,
+   Differential privacy validation. Future work should val-                           arXiv:2106.09685.
+idate our overfitting hypothesis through controlled DP-SGD                        [8] E. B. Zaken, S. Ravfogel, and Y. Goldberg, “Bitfit: Simple parameter-
+experiments. Recent analysis [19] suggests that standard anti-                        efficient fine-tuning for transformer-based masked language-models,”
+                                                                                      in Annual Meeting of the Association for Computational Linguistics
+overfitting techniques achieve comparable privacy protection                          (ACL), 2022, arXiv:2106.10199.
+to DP-SGD at commonly used privacy budgets (ϵ=2-8).                               [9] N. Houlsby, A. Giurgiu, S. Jastrzebski, B. Morrone, Q. de Laroussilhe,
+Experiments with strong privacy (ϵ≤1) would clarify whether                           A. Gesmundo, M. Attariyan, and S. Gelly, “Parameter-efficient transfer
+                                                                                      learning for nlp,” in International Conference on Machine Learning
+loss gap monitoring can serve as a practical privacy indicator                        (ICML), 2019, arXiv:1902.00751.
+or whether formal DP guarantees remain necessary.                                [10] X. L. Li and P. Liang, “Prefix-tuning: Optimizing continuous prompts
+                                                                                      for generation,” in Annual Meeting of the Association for Computational
+                                                                                      Linguistics (ACL), 2021, arXiv:2101.00190.
+                          VI. C ONCLUSION                                        [11] N. Carlini, S. Chien, M. Nasr, S. Song, A. Terzis, and F. Tramer,
+                                                                                      “Membership inference attacks from first principles,” in 2022 IEEE
+   We investigated under what conditions membership infer-                            Symposium on Security and Privacy (SP), 2022, pp. 864–881.
+ence attacks succeed on fine-tuned language models. Across                       [12] arXiv.org submitters, “arxiv dataset,” https://www.kaggle.com/dsv/
+                                                                                      7548853, 2024.
+five fine-tuning methods, five attack types, and three model                     [13] S. Biderman, H. Schoelkopf, Q. Anthony, H. Bradley, K. O’Brien,
+scales (1B-12B parameters), we found that attack effective-                           E. Hallahan, M. A. Khan, S. Purohit, U. S. Prashanth, E. Raff,
+ness consistently correlates with the training-validation loss                        A. Skowron, L. Sutawika, and O. van der Wal, “Pythia: A suite
+                                                                                      for analyzing large language models across training and scaling,”
+gap. This pattern emerges for 75 experimental conditions (15                          in International Conference on Machine Learning (ICML), 2023,
+configurations × 5 epochs).                                                           arXiv:2304.01373.
+   These findings suggest that MIAs primarily succeed when                       [14] S. Yeom, I. Giacomelli, M. Fredrikson, and S. Jha, “Privacy risk in
+                                                                                      machine learning: Analyzing the connection to overfitting,” in 31st IEEE
+models are overfitted, rather than exploiting fundamental                             Computer Security Foundations Symposium (CSF), 2018, pp. 268–282.
+architectural privacy vulnerabilities. This interpretation aligns                [15] W. Shi, A. Ajith, M. Xia, Y. Huang, D. Liu, T. Blevins, D. Chen,
+with prior work showing that MIAs barely succeed on pre-                              and L. Zettlemoyer, “Detecting pretraining data from large language
+                                                                                      models,” in International Conference on Learning Representations
+trained models (where overfitting is minimal) but become                              (ICLR), 2024, arXiv:2310.16789.
+effective during fine-tuning (where overfitting emerges). If                     [16] Z. Zhang, J. Zhou, J. Wang, J. Lai, Z. Liu, Y. Zhang, E. Zhang,
+confirmed through systematic validation, this would suggest                           Q. Huang, N. Feng, T. Liu, D. Ong, J. Ott, and G. Dyer, “Min-k%++:
+                                                                                      Improved baseline for detecting pre-training and detecting pre-training
+that standard generalization practices may reduce MIA vul-                            and copyright data in large language models,” in arXiv preprint, 2025,
+nerability alongside improving model quality.                                         arXiv:2404.02936.
+                                                                                 [17] N. Carlini, F. Tramèr, E. Wallace, M. Jagielski, A. Herbert-
+                                                                                      Voss, K. Lee, A. Roberts, T. Brown, D. Song, Ú. Erlingsson,
+                        ACKNOWLEDGMENTS                                               A. Oprea, and C. Raffel, “Extracting training data from large
+                                                                                      language models,” in 30th USENIX Security Symposium (USENIX
+   Partial support to this work has been received from the                            Security 21).        USENIX Association, Aug. 2021, pp. 2633–
+                                                                                      2650, arXiv:2012.07805. [Online]. Available: https://www.usenix.
+Government of Catalonia (ICREA Acadèmia Prizes to J.                                 org/conference/usenixsecurity21/presentation/carlini-extracting
+Domingo-Ferrer and to D. Sánchez, and grant 2021SGR-                            [18] M. Abadi, A. Chu, I. Goodfellow, H. B. McMahan, I. Mironov,
+00115), MCIN/AEI under grant PID2024-157271NB-I00                                     K. Talwar, and L. Zhang, “Deep learning with differential privacy,” in
+                                                                                      ACM SIGSAC Conference on Computer and Communications Security
+“CLEARING-IT”, and the EU’s NextGenerationEU/PRTR via                                 (CCS), 2016, pp. 308–318.
+INCIBE (project “HERMES” and INCIBE-URV cybersecu-                               [19] A. Blanco-Justicia, D. Sanchez, J. Domingo-Ferrer, and K. Muralidhar,
+rity chair).                                                                          “A critical review on the use (and misuse) of differential privacy in
+                                                                                      machine learning,” ACM Computing Surveys, vol. 55, no. 8, pp. 1–26,
+                                                                                      2023, arXiv:2206.04621.
+                             R EFERENCES                                         [20] G. J. J. van den Burg and C. K. I. Williams, “On memorization in
+                                                                                      probabilistic deep generative models,” in Advances in Neural Informa-
+ [1] R. Shokri, M. Stronati, C. Song, and V. Shmatikov, “Membership infer-            tion Processing Systems (NeurIPS), vol. 34, 2021, pp. 27 916–27 928,
+     ence attacks against machine learning models,” in 2017 IEEE Sympo-               arXiv:2106.03216.
+     sium on Security and Privacy (SP), 2017, pp. 3–18, arXiv:1610.05820.
+ [2] J. Duan, F. Kong, S. Wang, X. Shi, and K. Xu, “Do membership
+     inference attacks work on large language models?” in Conference on
+     Language Modeling (COLM), 2024, arXiv:2402.07841.
+ [3] J. Hayes, M. Meeus, I. Jiang, J. Duan, and A. Weller, “Strong member-
+     ship inference attacks on massive datasets and llms,” in arXiv preprint,
+     2024, arXiv:2501.01869.
+
+
+
+
+                                                                            50
+

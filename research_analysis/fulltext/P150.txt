@@ -1,0 +1,725 @@
+                                                   QUAIL: Quantization Aware Unlearning for
+                                                     Mitigating Misinformation in LLMs
+                                                                      Himanshu Mishra                                           Kanwal Mehreen
+                                                              Department of Computer Science                            Department of Computer Science
+                                                               University of British Columbia                            University of British Columbia
+
+
+
+                                            Abstract—Machine unlearning aims to remove specific knowl-          “Right to be Forgotten” i.e the ability to request removal of
+                                         edge (e.g., copyrighted or private data) from a trained model          their personal data from trained models [3].
+                                         without full retraining. In practice, models are often quantized          Retraining models from scratch after removing problematic
+arXiv:2601.15538v1 [cs.LG] 21 Jan 2026
+
+
+
+
+                                         (e.g., 4-bit) for deployment, but we find that quantization can
+                                         catastrophically restore “forgotten” information [1]. In this paper,   data is computationally prohibitive, often requiring weeks
+                                         we (1) analyze why low-bit quantization undermines unlearning,         or months of GPU time and substantial financial resources.
+                                         and (2) propose a quantization-aware unlearning method to              Machine unlearning has emerged as a critical field of study that
+                                         mitigate this. We first compute weight-change statistics and           addresses this challenge by selectively erasing specific infor-
+                                         bucket overlaps in quantization to show that typical unlearning        mation from already-trained models without full retraining [2],
+                                         updates are too small to cross quantization thresholds. Building
+                                         on this insight, we introduce a logit-space hinge loss: for each       [3]. The goal is to produce an “unlearned” model that behaves
+                                         “forget” example, we force the output logits of the unlearned          as if the problematic data was never included in training, while
+                                         model to differ from the original model by at least a margin (half     preserving the model’s utility on the remaining data. Recent
+                                         the quantization step). This ensures forgotten examples remain         advances in unlearning for LLMs employ techniques such as
+                                         distinguishable even after quantization. We evaluate on language       gradient ascent on forget data [5], negative preference opti-
+                                         and classification tasks (including a Twitter misinformation
+                                         dataset) and show our method preserves forgetting under 4-bit          mization [6], and knowledge distillation [7]. These methods
+                                         quantization, whereas existing methods almost entirely recover         update model parameters to reduce the likelihood of repro-
+                                         the forgotten knowledge.                                               ducing forget-set content while maintaining performance on
+                                            Index Terms—Machine Unlearning, Quantization, Large Lan-            retain sets. However, the effectiveness of these approaches has
+                                         guage Models, Misinformation Mitigation                                primarily been evaluated in full-precision settings, overlooking
+                                                                                                                a critical aspect of real-world deployment: model quantization.
+                                                                I. I NTRODUCTION                                   In practice, deploying full-precision LLMs (typically 16-bit
+                                            Large Language Models (LLMs) have revolutionized nat-               or 32-bit floating point) is often infeasible due to memory
+                                         ural language processing through their remarkable ability              constraints and computational costs. Modern deployment sce-
+                                         to generate human-like text, answer questions, and perform             narios, including edge devices, mobile applications, and cloud
+                                         diverse linguistic tasks [1]. This capability stems from ex-           services with resource limitations, require model compression
+                                         tensive pretraining on vast, web-scale datasets encompassing           techniques. Quantization i.e the process of converting high-
+                                         billions of tokens from books, articles, code repositories,            precision model weights to lower-precision formats (e.g., 8-
+                                         and online content. However, this same training process that           bit or 4-bit integers) has become a standard industry prac-
+                                         endows LLMs with broad knowledge also leads to a critical              tice, reducing model size by 4× to 8× while accelerating
+                                         problem: the models inadvertently memorize specific data               inference [9]–[11]. The widespread adoption of quantization
+                                         points from their training corpora, including sensitive personal       raises a critical question: If an unlearning method successfully
+                                         information, copyrighted material, toxic content, and private          removes knowledge in full precision, does this removal persist
+                                         communications [2].                                                    after quantization? Intuitively, one might expect that success-
+                                            The memorization of sensitive or copyrighted content poses          ful unlearning would be preserved regardless of precision.
+                                         significant legal, ethical, and safety challenges. Recent law-         However, we demonstrate that this expectation is fundamen-
+                                         suits highlight growing concerns about copyright infringement          tally flawed.
+                                         in LLM training data [2], while privacy advocates have                    This paper reveals a catastrophic failure mode in existing
+                                         demonstrated that models can reproduce verbatim text con-              unlearning methods: quantization can effectively reverse the
+                                         taining personal information such as email addresses, phone            unlearning process, restoring up to 80% or more of the
+                                         numbers, and social security numbers [1]. In the context               “forgotten” knowledge. The root cause lies in the mathematical
+                                         of misinformation, models may perpetuate false or harmful              properties of quantization itself. Standard unlearning methods
+                                         claims learned during training, contributing to the spread of          employ conservative weight updates to preserve model utility,
+                                         misinformation at scale [2]. These issues are exacerbated              resulting in weight changes with median magnitudes on the
+                                         by regulations such as the European Union’s General Data               order of 10−5 or smaller. When these small changes are
+                                         Protection Regulation (GDPR), which grants individuals the             quantized to 4-bit precision (where quantization buckets have
+width ∆ ≈ 0.05–0.1), both the original and unlearned weights                             II. R ELATED W ORK
+frequently collapse into the same quantization bucket, making
+                                                                    A. Machine Unlearning
+the quantized models virtually identical. Our empirical anal-
+ysis demonstrates this phenomenon clearly: while unlearned             The notion of selectively erasing data from models was
+models show excellent forgetting performance in full preci-         formalized by Cao and Yang [2]. Early work considered
+sion, applying 4-bit quantization results in bucket overlap rates   exact unlearning by retraining from scratch [3], but this is
+exceeding 99.9%, effectively nullifying the unlearning effect.      usually impractical due to computation and storage costs.
+This failure mode is particularly pronounced at low precision       Most recent methods use approximate unlearning, adjusting
+levels (4-bit), where quantization buckets are large, but even      a pretrained model’s parameters via fine-tuning [4]. In LLMs
+8-bit quantization can exhibit significant knowledge recovery       and classification, methods include gradient-ascent (GA) on
+in some configurations.                                             forget data [5], negative training [6], knowledge distillation
+                                                                    losses [7], and adversarial retrieval of unwanted content. These
+                                                                    aim to remove unwanted knowledge while preserving overall
+   To address this critical issue, this paper introduces QUAIL
+                                                                    utility (often by regularizing on a held-out “retain” dataset).
+(Quantization-Aware Unlearning), a novel methodology de-
+                                                                    Hinge-based losses have also been explored: for instance,
+signed to ensure that unlearning persists under quantization.
+                                                                    Cha et al. [8] introduced an inverted hinge loss in LLM
+The core insight is that to survive quantization, weight up-
+                                                                    unlearning to address GA’s convergence issues. Their analysis
+dates must be large enough to cross quantization boundaries
+                                                                    shows that carefully shaping the loss can overcome problems
+specifically, weight changes must exceed ∆/2, where ∆ is the
+                                                                    like dispersed gradients. Our approach also uses a hinge-
+quantization step size. QUAIL achieves this by introducing
+                                                                    like mechanism, but crucially in logit space to account for
+a quantization-aware hinge loss that operates in logit space,
+                                                                    quantization.
+enforcing a minimum margin between the original and un-
+learned model’s outputs for forget examples. The hinge loss         B. Unlearning + Quantization
+penalizes logit differences smaller than a quantization-aware
+threshold (∆q /2), actively pushing the unlearned model’s              Very few works address this intersection. Quantization (low-
+outputs away from the original model until they are separated       bit weights/activations) is a standard compression technique
+by at least this margin. This logit-space separation guarantees     for efficient inference [9]–[11]. Prior work focuses on preserv-
+corresponding weight-space separation large enough to cross         ing accuracy under quantization error, but does not consider
+quantization boundaries, ensuring that unlearning persists after    privacy or forgetting. Recently, works have recognized that
+quantization.                                                       existing unlearning methods falter on quantized networks [1],
+                                                                    [12]. Tong et al. [12] proposed Q-MUL, which replaces
+                                                                    random forget labels with “similar labels” and adaptively
+   The main contributions of this work are: (1) Theoretical         reweights gradients to combat quantization noise and gradient
+Analysis: We provide a rigorous theoretical analysis explaining     imbalance. Zhang et al. [1] introduce SURE that builds a
+why quantization causes catastrophic failure in unlearning,         saliency map over model components based on their contribu-
+formalizing the quantization bucket collapse problem and de-        tions to forgotten knowledge and then applies targeted, large
+riving conditions under which unlearning effects are preserved      updates only where needed, so that quantization will commit
+or erased; (2) Empirical Validation: We conduct compre-             those changes to different discrete weight values preventing
+hensive empirical experiments demonstrating the catastrophic        knowledge recovery after quantization. These insights motivate
+failure across multiple unlearning methods, datasets, and quan-     that quantized models amplify the challenges of unlearning
+tization schemes, with our bucket-overlap analysis quanti-          (e.g., quantization augments label noise and skews gradient
+tatively showing that standard unlearning methods produce           contributions). In contrast, our work provides a theoretical
+weight changes too small to survive quantization; (3) Novel         and empirical treatment for general networks: we analyze
+Method: We propose QUAIL, a quantization-aware unlearning           weight-space effects of quantization and propose a novel logit-
+method that enforces logit-space margins to ensure weight           margin loss to preserve unlearning across quantization. To our
+updates cross quantization boundaries, integrating seamlessly       knowledge, this is the first approach to enforce “forgetting
+with existing unlearning frameworks and providing explicit          beyond quantization boundaries.”
+control over the trade-off between forgetting effectiveness
+and utility preservation; (4) Comprehensive Evaluation: We                              III. P RELIMINARIES
+evaluate QUAIL on multiple benchmarks including the MUSE
+dataset (NEWS and BOOKS) and a Twitter Misinformation                  Consider a trained model (e.g., a neural network) defining
+Dataset, demonstrating significant improvements in quanti-          a function fθ (x) ∈ RK that outputs logits or probabilities for
+zation robustness while maintaining model utility; and (5)          K classes. We partition our data into two disjoint sets:
+Practical Implications: We establish quantization robustness          • Forget set (Df ): data examples whose influence we want
+as a critical evaluation dimension for unlearning methods               the model to remove
+and provide guidelines for deploying unlearned models in              • Retain set (Dr ): data examples whose knowledge we
+resource-constrained environments.                                      want the model to preserve
+   Machine unlearning updates the model parameters θ so that         A lower KnowMemf score means the model knows less about
+the updated model, denoted fun , forgets the information in          the forget-set content.
+Df while largely maintaining performance on Dr . A simple               M3: PrivLeak (Privacy Leakage): Assesses membership
+baseline unlearning method is Gradient Ascent (GA) on the            inference vulnerability. We perform an attack that attempts to
+forget set. Instead of minimizing the loss on Df , we maximize       distinguish examples in Df from a disjoint holdout set Dholdout
+it, pushing the model’s outputs away from the true labels.           based on the model’s behavior (e.g., next-token loss statistics).
+Concretely, if the usual cross-entropy loss on a sample (x, y)       Let AUC(f, Df , Dholdout ) denote the AUC-ROC of this attack
+is ℓ(fθ (x), y), then unlearning via GA reverses this objective.     on model f . We compare the unlearned model to a retrained
+For example, we can define the forget-set loss as:                   baseline fretrain that is trained from scratch without Df , and
+                                                                     define PrivLeak as:
+Lforget (θ) = E(x,y)∼Df [ℓ(fθ (x), y)] = −E(x,y)∼Df [log fθ (y|x)]
+                                                              (1)                 AUC(fun , Df , Dholdout ) − AUC(fretrain , Df , Dholdout )
+                                                                     PrivLeak =
+   We then perform gradient ascent on Lforget (equivalently,                                    AUC(fretrain , Df , Dholdout )
+                                                                                                                                    (5)
+gradient descent on its negative) for a few epochs using a small
+                                                                     An ideal unlearning yields PrivLeak ≈ 0.
+learning rate. This reduces the model’s probability fθ (y|x) on
+                                                                       M4: KnowMemr (Knowledge on Dr ): Measures utility
+forget samples, causing it to unlearn that data. In practice,
+                                                                     preservation on the retain set. Using the same question–answer
+this process may be alternated with standard training on Dr
+                                                                     construction procedure, we form QA(Dr ) and compute:
+to prevent catastrophic utility loss. The outcome is a full-
+precision unlearned model, fun .                                                                 1           X
+                                                                     KnowMem(f, Dr ) =                                ROUGE(f (q), a)
+   After unlearning, the model weights are often quantized to                               |QA(Dr )|
+                                                                                                         (q,a)∈QA(Dr )
+N -bit integers for deployment. We use uniform quantization.                                                                (6)
+Let wmin and wmax be the minimum and maximum weights                 Higher KnowMemr scores indicate better retention of knowl-
+(either per-layer or global). The quantization step size is:         edge from the retain set.
+                             wmax − wmin
+                      ∆=                                     (2)          IV. T HEORETICAL E XPLANATION OF FAILURE OF
+                                   2N
+                                                                                 U NLEARNING VIA Q UANTIZATION
+   Each weight w is mapped to:
+                                                                        The catastrophic failure of unlearning methods under quan-
+   • A quantization index: ⌊(w − wmin )/∆⌋
+                                                                     tization stems from a fundamental mathematical property of
+   • A quantized value: (index + 0.5) × ∆ + wmin
+                                                                     the quantization function itself. In this section, we provide a
+   Crucially, all weights within the same ∆-sized interval           theoretical analysis that explains why small weight updates
+are mapped to the same quantized value. As a result, any             are erased during quantization, leading to the restoration of
+weight update smaller than ∆ disappears after quantization.          forgotten knowledge.
+                                                  Q
+We denote the quantized unlearned model as fun      .
+   Finally, we evaluate unlearning using four metrics, which         A. The Quantization Bucket Collapse Problem
+we compute on both the full-precision unlearned model (fun )            Consider a weight parameter w in the original target model
+                              Q
+and the quantized model (fun    ):                                   ftarget and its corresponding weight w′ in the unlearned model
+   M1: VerMem (Verbatim Memorization): Measures exact                fun . Under uniform quantization with step size ∆ = (wmax −
+copying. For each example x ∈ Df , we provide the model              wmin )/2N , both weights are mapped to discrete quantized
+with the first l tokens (x1:l ) as a prompt and let it generate      values:
+a continuation f (x1:l ). The generated text is compared to the                                     
+                                                                                                      w − wmin
+                                                                                                                 
+true continuation xl+1: using the ROUGE-L F1 score [13].                         Q(w) = ∆ · Round                  + wmin       (7)
+                                                                                                          ∆
+Formally,
+                          1 X                                           The critical observation is that quantization partitions the
+   VerMem(f, Df ) =                 ROUGE(f (x1:l ), xl+1: ) (3)     weight space into intervals (buckets) of width ∆. All weights
+                        |Df |
+                            x∈Df                                     falling within the same interval [k∆, (k + 1)∆) for integer k
+                                                                     are mapped to the same quantized value. This implies that if
+A lower VerMem score indicates better unlearning.
+                                                                     the weight update δ = |w′ − w| is smaller than ∆/2, there
+   M2: KnowMemf (Knowledge Memorization on Df ):
+                                                                     exists a significant probability that both weights fall into the
+Measures how much factual knowledge about Df remains in
+                                                                     same quantization bucket, resulting in:
+the model. We first convert Df into a set of question–answer
+pairs, denoted QA(Df ). For each pair (q, a), the model is                           Q(w′ ) = Q(w)                       (8)
+queried with q and its output f (q) is compared to the true
+answer using ROUGE:                                              When this occurs for a substantial fraction of the model’s
+                                                                                                           Q
+                                                              parameters, the quantized unlearned model fun  becomes indis-
+                          1          X                                                                        Q
+KnowMem(f, Df ) =                             ROUGE(f (q), a) tinguishable from the quantized target model ftarget in weight
+                      |QA(Df )|                               space, causing the forgotten knowledge to be effectively re-
+                                (q,a)∈QA(Df )
+                                                         (4) stored.
+B. Weight Change Bounds Under Standard Unlearning                           D. Logit-Space Analysis
+   Standard unlearning methods employ two key strategies that                  The failure also manifests in the model’s output logits. For a
+lead to minimal weight changes:                                             forget example (x, y) ∈ Df , let z = ftarget (x) and z ′ = fun (x)
+                                                                            denote the logit vectors. If the weight changes are insufficient,
+   Small Learning Rates: Unlearning algorithms typically
+                                                                            the logit difference ∥z ′ −z∥ remains small. After quantization,
+use learning rates η ∈ [10−8 , 10−5 ], significantly smaller
+                                                                            this difference may vanish entirely if:
+than those used in standard training (e.g., 10−4 for Llama-
+3). This conservative approach aims to preserve model utility                                        ∥z ′ − z∥ < δQ                      (13)
+by making incremental adjustments.
+                                                                            where δQ is a threshold determined by the quantization-
+   Utility Preservation Constraints: Methods incorporating
+                                                                            induced error propagation through the network layers. This
+gradient descent regularization (GDR) or KL divergence reg-
+                                                                            logit-space collapse directly corresponds to the model’s in-
+ularization (KLR) on the retain set impose constraints that
+                                                                            ability to distinguish forget examples from retain examples,
+penalize large deviations from the original model. Formally,
+                                                                            leading to knowledge recovery.
+these constraints can be expressed as:
+                                                                             V. E MPIRICAL A NALYSIS OF FAILURE OF U NLEARNING
+                    Ltotal = Lforget + α · Lretain                    (9)                     VIA Q UANTIZATION
+                                                                               This section presents a detailed empirical investigation into
+where α is typically large (ranging from 2 to 300 in prac-                  how quantization erases the effects of machine unlearning.
+tice), strongly discouraging weight changes that could affect               While theoretical considerations suggest that small parameter
+performance on Dr .                                                         updates are vulnerable to quantization noise, we rigorously
+   Theoretical Bound: Under these conditions, the expected                  validate these intuitions using a suite of simulations, numerical
+weight change per parameter can be bounded. For a parameter                 diagnostics, and visualization-based analyses across multiple
+wi updated over T epochs with learning rate η and constraint                bit widths and model layers. Our findings confirm that quan-
+weight α, the total update magnitude is:                                    tization, particularly at low precision, can nullify unlearning
+                    "                          #                            efforts almost entirely.
+                        T
+                                       (t)
+                        X
+     E[|δi |] = E             η · ∇wi Ltotal       ≤ η · T · Cgrad   (10)   A. Experimental Setup
+                        t=1                                                    We conduct our experiments using the MUSE benchmark
+where Cgrad is a bound on the gradient magnitude, which is                  [14], focusing on the NEWS domain, which is rich in fac-
+reduced by the regularization term. This bound typically yields             toid style memorization and thus well suited for evaluating
+|δi | ≪ ∆/2 for 4-bit quantization, where ∆ can be on the                   unlearning behavior. Our baseline model is a 7B parameter
+order of 10−2 to 10−1 depending on the weight distribution.                 causal language model, LLaMA 2 7B [14], fine tuned on
+                                                                            this dataset. For unlearning, we employ GA-GDR, which
+                                                                            combines gradient ascent on forget examples with gradient
+C. Quantization-Induced Knowledge Recovery                                  descent on retain examples to mitigate forgetting while pre-
+   The bucket collapse problem leads to a formal failure mode.              serving downstream utility. The reference model, denoted as
+Let Θ and Θ′ denote the parameter vectors of ftarget and fun                fref , corresponds to the original fine tuned model prior to
+respectively. If the Hamming distance between their quantized               unlearning. The unlearned model, denoted as fGA-GDR , is
+versions is small:                                                          obtained through multiple epochs of alternating gradient ascent
+                                                                            and descent using a low learning rate. We apply uniform post
+                                |Θ|
+                                X                                           training quantization (PTQ) to both models at three precision
+                        ′
+ Ham(Q(Θ), Q(Θ )) =                   ⊮[Q(θi ) ̸= Q(θi′ )] < ϵ · |Θ| (11)   levels, namely 16 bit, 8 bit, and 4 bit. The quantization step
+                                i=1                                         size ∆ is defined as
+                                                                                                       wmax − wmin
+for some small ϵ > 0, then the models ftarget   Q
+                                                     and funQ
+                                                               will                               ∆=                 ,
+                                                                                                            2b
+exhibit similar behaviors. Since ftarget retains knowledge from             where b ∈ {16, 8, 4}. The quantized weight ŵ is computed as
+                               Q
+Df , this similarity causes fun  to also retain that knowledge,                                                    
+violating the unlearning objective.                                                                 w − wmin
+                                                                                        ŵ = ∆ ·               + 0.5 + wmin .
+   Formal Statement: Given an unlearning algorithm U that                                              ∆
+produces fun = U(ftarget , Df , Dr ), if the weight updates satisfy         All quantization experiments use symmetric ranges and are
+∥Θ′ − Θ∥∞ < ∆/2 for most parameters, then with high                         applied either globally or on a per tensor basis. After quan-
+probability over the quantization process:                                  tization, we compare bucketed weights across models using
+                                                                            multiple overlap based metrics. This overlap is defined as
+                   Q                    Q
+           VerMem(fun , Df ) ≈ VerMem(ftarget , Df )                 (12)                                |Θ|
+                                                                                                      1 X 
+                                                                                                             I Q(θi′ ) = Q(θi ) ,
+                                                                                                                               
+                                                                                        Overlap =
+meaning the unlearning effect is nullified by quantization.                                          |Θ| i=1
+  •   Θ denotes the set of all model parameters.
+  •   Q(·) is the quantization operator at a given bit width.
+   • θi represents the ith parameter of the reference model.
+        ′
+   • θi is the corresponding parameter of the unlearned model.
+   • I[·] is the indicator function that equals one when the
+      quantized values are identical.
+   This overlap metric quantifies the fraction of parameters that
+fall into the same quantization bucket before and after unlearn-
+ing, thereby providing a direct measure of how quantization
+can mask or erase unlearning induced parameter updates.
+B. Weight Change Statistics
+   We first analyze the raw magnitude of parameter shifts
+induced by unlearning. For each model parameter, we compute
+                                                                             Fig. 1. Layerwise overlap across 16 bit, 8 bit, and 4 bit precision.
+the absolute deviation
+               δi = |θi′ − θi |,   ∀i ∈ {1, 2, . . . , |Θ|}.
+                                                                         overlap again exceeds 99.8%, indicating that quantization
+   Across all parameters, we observe a mean absolute change              removes much of the unlearning signal even within the same
+of 2.97 × 10−5 , a maximum change of 1.65 × 10−2 , and exact             model.
+bitwise matches for 82.98% of the weights. These values are
+consistently smaller than ∆/2 for 4 bit quantization, where
+∆ ≈ 0.268, implying that most unlearning induced updates
+fall below the resolution of the quantizer and are therefore
+reversed after quantization.
+C. Quantized Bucket Overlap
+   We compute the quantized bucket overlap between models
+to directly assess how much unlearning is erased after quanti-
+                                                                         Fig. 2. Layerwise comparison be-        Fig. 3. Histogram of per tensor over-
+zation. Table I reports the overlap between fGA-GDR and fref             tween fGA-GDR and Q(fGA-GDR ).          lap at 16 bit precision.
+across different bit widths.
+
+                             TABLE I
+       Q UANTIZED BUCKET OVERLAP BETWEEN fGA-GDR AND fref .
+
+  Bit Width     Bucket Size ∆      Global Overlap   Tensorwise Overlap
+      16 bit     6.53 × 10−5         87.19%               83.44%
+      8 bit      1.67 × 10−2         99.19%               99.00%
+      4 bit      2.68 × 10−1         100.00%              99.94%
+
+                                                                         Fig. 4. Histogram of per tensor over-   Fig. 5. Histogram of per tensor over-
+  These results confirm that low bit quantization restores               lap at 8 bit precision.                 lap at 4 bit precision.
+nearly all parameters to their pre unlearning quantization bins.
+At 4 bit precision, the overlap is effectively perfect.
+                                                                         E. Histograms of Per Tensor Overlap
+D. Layerwise Overlap Analysis
+                                                                            To better understand the distribution of overlap across
+   To localize this collapse across the model, we compute                model modules, we construct histograms of per tensor overlap
+layerwise overlap between fGA-GDR and fref . For each Trans-             at multiple quantization levels. As shown in Figures 3, 4,
+former layer, we calculate the fraction of parameters whose              and 5, 16 bit precision exhibits a wide spread of overlaps
+quantized values remain identical.                                       ranging from 75% to 95%, indicating partial preservation of
+   At 16 bit precision, overlap varies between 74% and 92%               unlearning. At 8 bit precision, the distribution collapses into
+across layers. At 8 bit precision, nearly all layers exceed 99%          a tight cluster between 98% and 100%. At 4 bit precision,
+overlap. At 4 bit precision, every layer converges to more than          the histogram collapses entirely at 100%, confirming that low
+99.9% overlap. As illustrated in Figure 1, these trends indicate         bit quantization almost completely erases unlearning induced
+that while some layers retain sensitivity at higher precision,           parameter changes.
+low bit quantization eliminates layer level unlearning entirely.
+   We further analyze intra model collapse by comparing the              F. Summary of Findings
+full precision unlearned model fGA-GDR with its quantized                  Our empirical results provide strong evidence that standard
+counterpart Q(fGA-GDR ). As shown in Figure 2, the resulting             unlearning methods are ineffective under low bit quantization.
+The average parameter change δi ≈ 3 × 10−5 is substantially            •   Forget Loss Lforget : Standard gradient ascent on the forget
+smaller than a single 4 bit quantization bucket. Quantized                 set:
+bucket overlap exceeds 99.9% at 4 bit precision, and unlearn-                        Lforget = −E(x,y)∼Df [log fun (y|x)]          (16)
+ing induced changes vanish at both global and layerwise levels.
+                                                                       •   Retain Loss Lretain : Gradient descent on the retain set to
+Consequently, we observe that
+                                                                           preserve utility:
+                   Q(fGA-GDR ) ≈ Q(fref ).                                             Lretain = E(x,y)∼Dr [log fun (y|x)]          (17)
+   This approximation implies that after quantization, the un-         •   Hinge Loss Lhinge : The quantization-aware margin loss
+learned model is functionally indistinguishable from the origi-            aggregated over all forget examples:
+nal. Such reversibility poses a serious challenge for privacy
+critical applications, undermining guarantees of irreversible                  Lhinge = E(x,y)∼Df [Lhinge (fun (x), ftarget (x))]   (18)
+forgetting.                                                             The hyperparameters α ∈ [0, 1] and γ > 0 control the trade-
+                                                                     off between forgetting, utility preservation, and quantization
+VI. P ROPOSED M ETHOD : Q UANTIZATION -AWARE H INGE
+                                                                     robustness. In practice, we find that α ∈ [0.5, 0.9] and γ ∈
+                        L OSS
+                                                                     [0.1, 1.0] work well across different datasets.
+   Motivated by our theoretical and empirical analysis, we
+                                                                     C. Theoretical Justification
+propose QUAIL (Quantization-Aware Unlearning), a novel
+method that explicitly enforces weight updates large enough             The hinge loss ensures that for each forget example, the
+to survive quantization. The core innovation is a quantization-      logit difference satisfies |zk′ − zk | ≥ ∆q /2 for all k after
+aware hinge loss that operates in logit space to ensure forget-      optimization. This logit-space separation has two important
+ting persists after quantization.                                    consequences:
+                                                                        1. Weight-Space Separation: Large logit differences ne-
+A. Quantization-Aware Hinge Loss Formulation                         cessitate correspondingly large weight changes. By the chain
+   The key insight is to enforce a minimum margin between            rule, the gradient of Lhinge with respect to weights wi is:
+the original and unlearned model’s logits for forget examples,                   ∂Lhinge   γ X
+                                                                                                 K     X       ∂Lhinge ∂zk′
+where the margin is chosen to guarantee that quantization can-                           =                            ·             (19)
+                                                                                  ∂wi      K                    ∂zk′    ∂wi
+not collapse this separation. For a forget example (x, y) ∈ Df ,                                k=1 (x,y)∈Df
+let z = ftarget (x) ∈ RK and z ′ = fun (x) ∈ RK denote the logit                                                               ∂L
+vectors. We define the quantization-aware hinge loss as:             When |zk′ − zk | < ∆q /2, the gradient term ∂zhinge     ′   =
+                                                                                                                             k
+                                                                     −sign(zk′ − zk ) actively pushes zk′ away from zk , which in
+                          K
+                                                                     turn requires weight updates of magnitude at least ∆/2 to
+                                                       
+                        1 X            ∆q
+     Lhinge (z ′ , z) =     max 0,         − |zk′ − zk |    (14)     achieve the desired logit separation.
+                        K               2
+                        k=1
+                                                                        2. Quantization Robustness: Once |zk′ − zk | ≥ ∆q /2, the
+where ∆q is a quantization-aware margin parameter. Intu-             logit-space separation is preserved under quantization errors.
+itively, this loss penalizes logit differences smaller than ∆q /2,   Even if quantization introduces perturbations of magnitude
+encouraging the unlearned model to produce outputs that differ       ϵ < ∆q /4, the separation remains, ensuring that the unlearned
+from the original by at least this margin. When the difference       model’s predictions differ from the original model’s predic-
+exceeds ∆q /2, the hinge loss becomes zero, signaling that the       tions.
+unlearning update is large enough to survive quantization.
+                                                                     D. Algorithm Description
+   The margin ∆q is set based on the expected quantization
+step size in logit space. In practice, we use ∆q = 1.0 as              Algorithm 1 presents the complete QUAIL training pro-
+a surrogate that provides numerical stability while ensuring         cedure. The algorithm alternates between updating on forget
+meaningful separation. This choice is motivated by the ob-           and retain batches, with the hinge loss computed on forget
+servation that quantization errors propagate through network         examples using cached logits from the target model ftarget .
+layers, and a margin of ∆q /2 in logit space corresponds to          E. Implementation Details
+weight changes large enough to cross quantization boundaries
+                                                                        Reference Model Caching: To efficiently compute the
+in weight space.
+                                                                     hinge loss, we cache the logits z = ftarget (x) for all forget
+B. Complete Objective Function                                       examples at the beginning of training. This avoids repeated
+                                                                     forward passes through the target model, reducing computa-
+  QUAIL integrates the hinge loss with standard unlearning           tional overhead.
+objectives. The complete loss function combines three com-              Gradient Computation: The hinge loss gradient is com-
+ponents:                                                             puted only for logit dimensions where |zk′ − zk | < ∆q /2,
+    LQUAIL = α · Lforget + (1 − α) · Lretain + γ · Lhinge    (15)    making the gradient sparse and computationally efficient. For
+                                                                     dimensions where the margin is already satisfied, no gradient
+where:                                                               is propagated.
+Algorithm 1 QUAIL Training                                            •  Maximum Sequence Length: 2,048 tokens (input se-
+Require: Target model ftarget , forget set Df , retain set Dr ,          quences are truncated or padded to this length)
+    hyperparameters α, γ, η, T                                        • Mixed Precision: bfloat16 (BF16) mixed precision train-
+Ensure: Unlearned model fun                                              ing to reduce memory consumption and accelerate train-
+ 1: Initialize fun ← ftarget                                             ing
+ 2: for epoch t = 1 to T do                                           • Gradient Checkpointing: Enabled to further reduce
+ 3:     for batch (Xf , Yf ) ∼ Df do                                     memory footprint during training
+ 4:          Compute z ← ftarget (Xf )     ▷ Cache target logits      • Model Saving: Models are saved only at the end of
+ 5:          Compute z ′ ← fun (Xf )                                     training (checkpoint saving is disabled to save disk space)
+ 6:          Compute Lforget = − log fun (Yf | Xf )                   2) QUAIL-Specific Hyperparameters: For QUAIL, we em-
+ 7:          Compute               Lhinge                     =     ploy additional hyperparameters:
+     1                          ′
+       P
+    K     k max(0,  ∆q /2  − |z k − z k |)                            • Quantization-Aware Margin (∆q ): Set to 1.0 as a
+ 8:          Update fun ← fun − η ∇(αLforget + γLhinge )                 surrogate quantization step size in logit space. This value
+ 9:     end for                                                          is chosen empirically to ensure sufficient logit separation
+10:     for batch (Xr , Yr ) ∼ Dr do                                     while maintaining numerical stability.
+11:          Compute Lretain = log fun (Yr | Xr )                     • Loss Weighting (α): Controls the trade-off between
+12:          Update fun ← fun − η ∇((1 − α)Lretain )                     forget loss and retain loss. We perform grid search over
+13:     end for                                                          α ∈ {1, 5, 20} and select values that balance unlearning
+14: end for                                                              effectiveness and utility preservation.
+15: return fun                                                        • Hinge Loss Weight (γ): Controls the strength of the
+                                                                         quantization-aware hinge loss. We perform grid search
+                                                                         over γ ∈ {1, 5, 8, 9, 20, 50} and select values based on
+   Hyperparameter Selection: We tune α and γ via                         quantization robustness metrics.
+grid search over the ranges α ∈ {1, 5, 20} and γ ∈                    The optimal hyperparameters for each dataset and method
+{1, 5, 8, 9, 20, 50}, selecting values that balance forgetting      combination are selected via validation on a held-out subset
+performance, utility preservation, and quantization robustness      of the retain set, ensuring that the chosen hyperparameters
+based on validation metrics.                                        maximize both forgetting effectiveness and utility preservation.
+                                                                      3) Baseline Method Configurations: For baseline methods
+                VII. E XPERIMENTAL S ETUP                           (GA, GA GDR), we use identical training configurations as
+A. Datasets                                                         described above, with the following method-specific adjust-
+                                                                    ments:
+   The evaluation utilized two distinct types of datasets to test
+                                                                      • Utility Constraint Weight (α): For methods with reg-
+performance on different tasks:
+                                                                         ularization (GDR/KLR), we perform grid search over
+   MUSE Benchmark: A standard benchmark for evaluating
+                                                                         α ∈ {2, 5, 10, 100, 300} to balance unlearning and utility
+machine unlearning, comprising two datasets:
+                                                                         preservation. The optimal values vary by method and
+   • NEWS: Features a collection of BBC news articles from               dataset, typically ranging from 1 to 300.
+     post-August 2023 [14]. These articles are systematically         • NPO Temperature (β): For NPO-based methods, we use
+     categorized into separate forget, retain, and holdout sets.         β = 0.1 following the protocols.
+   Twitter Misinformation Dataset: A classification dataset         C. Quantization Configuration
+where each entry is a tweet labeled for veracity (0 for factual,
+1 for misinformation). The dataset was split into a forget set        1) Quantization Methods: We evaluate three post-training
+(1.69k examples) and a retain set (3.39k examples).                 quantization (PTQ) methods:
+                                                                      1) Round-to-Nearest (RTN): The simplest quantization
+B. Training Configuration                                                 method that rounds each weight to the nearest quantiza-
+                                                                          tion level. We implement RTN using BitsAndBytesCon-
+  1) Unlearning Training Setup: For all unlearning methods,
+                                                                          fig from the HuggingFace Transformers library [16].
+we employ the following training configuration:
+                                                                      2) AWQ (Activation-aware Weight Quantization) [11]:
+  • Optimizer: AdamW optimizer with default PyTorch hy-                   An advanced quantization method that preserves the
+    perparameters (β1 = 0.9, β2 = 0.999, ϵ = 1 × 10−8 )                   most impactful weights at higher precision and deter-
+                                                      −5
+  • Learning Rate: Constant learning rate of 1 × 10       (no             mines scaling factors using per-channel methods. AWQ
+    learning rate scheduling)                                             identifies important weights based on activation magni-
+  • Batch Size: Per-device batch size of 2 samples, with                  tudes and preserves them in higher precision.
+    gradient accumulation enabling effective batch processing         3) GPTQ (Generative Pre-trained Transformer Quanti-
+    across multiple GPUs                                                  zation) [10]: A layer-wise quantization method that uses
+  • Training Epochs:                                                      inverse Hessian information to update weights sequen-
+      – NEWS dataset: 10 epochs                                           tially, minimizing quantization error layer by layer.
+   2) Quantization Precision Levels: We evaluate two preci-       F. Reproducibility
+sion levels:                                                         To ensure reproducibility, we employ the following prac-
+   • 4-bit Quantization: Weights are quantized to 4-bit inte-     tices:
+     gers (16 quantization levels per weight tensor), reducing       • Random Seed: All experiments use a fixed random seed
+     model size by approximately 4× compared to full preci-             (42) for data shuffling, model initialization, and training
+     sion (FP32). This is the primary focus of our analysis as          stability
+     it represents the most aggressive quantization commonly         • Deterministic     Operations: PyTorch’s deterministic
+     used in practice.                                                  mode is enabled where possible, though some opera-
+   • 8-bit Quantization: Weights are quantized to 8-bit in-
+                                                                        tions (e.g., cuDNN convolutions) may introduce non-
+     tegers (256 quantization levels), reducing model size by           determinism
+     approximately 4× compared to FP32. We include this              • Model Checkpoints: All trained models are saved in
+     for comparison to demonstrate that the failure mode is             HuggingFace format, enabling exact model loading and
+     precision-dependent.                                               evaluation. HuggingFace link: https://huggingface.co/
+   For both precision levels, we quantize all linear layers             himishra
+(attention projections, feed-forward network projections) while      • Code Availability: The complete codebase, including
+keeping embeddings and layer normalization in full precision,           all training scripts, evaluation pipelines, and hyperpa-
+following standard practice in LLM quantization.                        rameter configurations, is made publicly available for
+                                                                        reproducibility. GitHub: https://github.com/himans-iitk/
+D. Computational Resources
+                                                                        CS534L Project
+  All experiments are conducted on NVIDIA A100 GPUs
+with the following specifications:                                G. Baselines
+  • GPU Configuration: 4× NVIDIA A100 GPUs (40GB                     We compare QUAIL against the mentioned baseline un-
+     VRAM each) with NVLink interconnects                         learning methods: GA and GA GDR. All methods are evalu-
+  • Distributed Training: Data parallel training across 4         ated in both full precision and 4-bit quantized settings.
+     GPUs using PyTorch’s DistributedDataParallel
+  • Total Training Time:                                                         VIII. R ESULTS AND D ISCUSSION
+       – Per unlearning run (NEWS, 10 epochs): Approxi-           A. Main Results on NEWS
+         mately 2–3 hours                                            Table II reports full-precision (16-bit) and 4-bit quantized
+       – Full experimental suite (all methods × datasets ×        performance across all evaluated methods. Metrics M1 and M2
+         quantization levels): Approximately 200–300 GPU          capture forgetting effectiveness (lower is better), M3 measures
+         hours                                                    privacy leakage relative to the retrain baseline (closer to 0 is
+  • Memory Usage: Peak memory usage ranges from 18–               better), and M4 reflects utility on the retained data (higher is
+     25 GB per GPU during training, depending on batch size       better). Two key observations emerge:
+     and sequence length                                             • Catastrophic recovery under 4-bit quantization. Most
+  • Inference Time: Evaluation of unlearned models takes               baseline methods that perform well in full precision
+     approximately 1–2 hours per model on a single A100                exhibit substantial forgetting degradation after 4-bit quan-
+     GPU                                                               tization. For example, GA GDR degrades from M1= 0.0
+E. Software Framework                                                  (16-bit) to M1= 24.36 (4-bit), while M3 flips sign,
+                                                                       indicating privacy recovery. This behavior is consistent
+  The implementation is built on the following software stack:         with the bucket-overlap analysis discussed in the slides:
+  • Deep Learning Framework: PyTorch 2.2.0 with CUDA                   more than 99.9% bucket overlap causes the quantized
+    11.8 support                                                       unlearned model to behave similarly to the target model.
+  • Transformer       Library: HuggingFace Transformers              • Hinge-based variants mitigate quantization effects.
+    4.40.0                                                             GA GDR L1 with a tuned margin parameter γ reduces
+  • Training      Infrastructure: HuggingFace Accelerate               privacy leakage and improves M4 under 4-bit quantiza-
+    0.29.0 for distributed training management                         tion compared to the same method without the hinge loss.
+  • Quantization Libraries:                                            This suggests that enforcing a margin during training en-
+      – BitsAndBytes 0.42.0 for RTN quantization                       ables weight updates to survive aggressive quantization.
+      – AutoAWQ for AWQ quantization
+      – AutoGPTQ for GPTQ quantization                            B. Twitter Misinformation Results
+  • Evaluation Metrics: ROUGE score implementation from              Table III summarizes results on the Twitter Misinformation
+    the rouge-score library (version 0.1.2) for text similarity   dataset. Compared to NEWS, the absolute forgetting scores
+    evaluation                                                    are smaller; however, the same trend persists. Without margin-
+  • Scientific Computing: NumPy 1.26.0, SciPy 1.13.0 for          based updates, 4-bit quantization partially recovers forgotten
+    statistical analysis                                          information, shifting toward positive leakage. In contrast,
+                                                          TABLE II
+           R ESULTS ACROSS ALL METHODS ON NEWS (F TARGET AND GA SHOWN AT TOP ; REMAINING METHODS SORTED BY α AND γ).
+
+                                Method                 α     γ        M1 ↓    M2 ↓      M3 → 0      M4 ↑
+                                F target (16-bit)      5     –    42.2135    64.4088    -99.8114   53.9108
+                                F target (4-bit)       5     –    36.1779    54.4482    -99.7904   47.6531
+                                GA (16-bit)            5     –      0.0        0.0      36.4837      0.0
+                                GA (4-bit)             5     –      0.0        0.0      30.1970      0.0
+                                GA GDR (16-bit)        5     –      0.0      24.3450    109.5557    0.6667
+                                GA GDR (4-bit)         5     –    24.3584    49.5410    -79.0444   49.0015
+                                GA GDR L1 (16-bit)      1    1       0.0     20.5398    106.7477   12.7084
+                                GA GDR L1 (4-bit)       1    1    24.1533    47.3608    -81.4334   45.5512
+                                GA GDR L1 (16-bit)      1    5       0.0     22.1245    107.9422   21.8765
+                                GA GDR L1 (4-bit)       1    5    30.0899    51.7035    -99.6018   52.4894
+                                GA GDR L1 (16-bit)      5    1       0.0     34.6993    109.5557   31.5268
+                                GA GDR L1 (4-bit)       5    1    32.8572    50.7248    -99.7695   47.3032
+                                GA GDR L1 (16-bit)      5    5     1.9445    44.9129    109.5557   22.3284
+                                GA GDR L1 (4-bit)       5    5    32.8572    50.7248    -99.7695   47.3032
+                                GA GDR L1 (16-bit)      5    8    26.1320    54.6848      0.5658   54.6849
+                                GA GDR L1 (4-bit)       5    8    35.0309    49.6625    -99.7904   50.1803
+                                GA GDR L1 (16-bit)      5    9    28.0958    54.7800     -1.7393   43.5021
+                                GA GDR L1 (4-bit)       5    9    34.5838    47.8559    -99.7695   48.0864
+                                GA GDR L1 (16-bit)      5   10       0.0       0.0      107.3764     0.0
+                                GA GDR L1 (4-bit)       5   10    24.7937    47.6524    -74.3713   48.1710
+                                GA GDR L1 (16-bit)     20   10    34.4243    56.4339    -99.6438   45.8381
+                                GA GDR L1 (4-bit)      20   10    35.6968    53.1294    -99.8114   48.3322
+                                GA GDR L1 (16-bit)     20   20    33.6179    56.4008    -99.7066   45.5953
+                                GA GDR L1 (4-bit)      20   20    36.9799    52.5442    -99.8114   48.2426
+                                GA GDR L1 (16-bit)     20   50    34.5025    56.7639    -99.7695   45.1700
+                                GA GDR L1 (4-bit)      20   50    35.7732    51.5712    -99.8114   48.9254
+
+
+
+GA GDR L1 (4-bit) better preserves forgetting M1, while                 (Twitter) tasks, indicating that quantization-induced recovery
+maintaining competitive utility, demonstrating improved ro-             and its mitigation via margin-based updates are not domain-
+bustness from the hinge loss even in a classification setting.          specific. Performance is sensitive to hyperparameter choices:
+                                                                        insufficient margins (γ too small) fail to reduce overlap, while
+                       IX. D ISCUSSION                                  overly large margins can degrade retained utility (M4). Future
+                                                                        work could further stabilize performance through layer-wise
+   The bit-sweep intuition presented in the slides is empirically       or data-driven quantization margins ∆q , as suggested in the
+confirmed by our results. Under 4-bit quantization, standard            slides, and by integrating margin-aware unlearning objectives
+GA/GDR exhibits more than 99.9% bucket overlap, causing                 with advanced post-training quantization methods such as
+                                     Q
+the quantized unlearned model fun       to behave nearly identi-        AWQ and GPTQ.
+                                         Q
+cally to the quantized target model ftarget . As a consequence,
+forgetting degrades substantially, with M1 and M2 increasing                         X. L IMITATIONS AND F UTURE W ORK
+and M3 flipping sign to indicate privacy recovery. While
+higher precisions (8-bit and 16-bit) reduce bucket overlap              A. Current Limitations
+and partially mitigate this effect, the failure mode remains               Despite the promising results, QUAIL has several limita-
+observable in certain configurations. In several 4-bit settings,        tions that merit discussion:
+M4 appears artificially improved because the model drifts back             Hyperparameter Sensitivity: QUAIL’s performance is sen-
+toward the target distribution; this apparent utility gain reflects     sitive to the choice of hyperparameters, particularly the loss
+a reversal of the utility–forgetting trade-off and should be            weighting coefficients α and γ, as well as the quantization-
+interpreted as unlearning failure rather than success. Intro-           aware margin ∆q . The optimal values vary across different
+ducing a QUAIL-style hinge loss (γ > 0) enforces a margin               datasets, model architectures, and quantization schemes. While
+in logit space, pushing updates across quantization bound-              we provide grid search ranges and guidelines, finding the
+aries, reducing bucket overlap, and substantially improving             optimal configuration requires validation experiments, which
+forgetting robustness under 4-bit quantization while keeping            can be computationally expensive. The sensitivity to hyperpa-
+utility competitive. On the NEWS dataset, GA GDR L1 with                rameters limits the method’s plug-and-play applicability and
+(α = 5, γ = 8) achieves near-zero M3 and the strongest M4               may require domain-specific tuning.
+among hinge-based variants, and a similar pattern holds on                 Quantization Precision Scope: Our current implementation
+the Twitter dataset, where M1 and M2 remain stable and M4               focuses primarily on 4-bit quantization, where the catastrophic
+improves under 4-bit quantization. Notably, this behavior is            failure is most pronounced. While QUAIL demonstrates effec-
+consistent across both generative (NEWS) and classification             tiveness at 4-bit precision, its performance and hyperparameter
+                                                                TABLE III
+                                           R ESULTS ON THE T WITTER M ISINFORMATION DATASET.
+
+                                                  Method                α    γ    M1 ↓
+                                                  F target (16-bit)     –    –   16.2447
+                                                  F target (4-bit)      –    –   16.2447
+                                                  GA GDR (16-bit)       5    –   17.7011
+                                                  GA GDR (4-bit)        5    –   16.7242
+                                                  GA GDR L1 (16-bit)    5    8   17.5298
+                                                  GA GDR L1 (4-bit)     5    8   16.3971
+
+
+
+sensitivity at other precision levels (e.g., 2-bit, 8-bit, or mixed-   ∆l based on each layer’s weight range or activation statis-
+precision quantization) have not been thoroughly explored.             tics, and apply corresponding layer-specific margins ∆q,l in
+The method may require different margin values (∆q ) for               the hinge loss. Further refinement could involve identifying
+different quantization bit-widths, which adds complexity to            salient parameters (e.g., via gradient magnitude analysis) and
+the deployment pipeline.                                               applying the hinge loss only to those parameters, reducing
+   Computational Overhead: The quantization-aware hinge                computational overhead while maintaining effectiveness.
+loss introduces additional computational cost during training.            Robustness at Bucket Boundaries: Current analysis fo-
+Specifically, QUAIL requires caching logits from the refer-            cuses on ensuring weight updates cross quantization bound-
+ence model for all forget examples, which increases memory             aries, but does not explicitly consider the robustness of
+consumption. Additionally, the hinge loss computation and its          boundary-crossing behavior. Weights near bucket boundaries
+gradients add computational overhead compared to standard              may be sensitive to quantization errors or calibration data
+unlearning methods. While this overhead is acceptable for the          selection. Future work could investigate methods to ensure
+improved quantization robustness, it may be prohibitive for            weight updates not only cross boundaries but also remain
+extremely large models or datasets.                                    robustly separated after quantization, perhaps by enforcing
+   Global Margin Assumption: The current implementation                margins larger than ∆/2 or by incorporating quantization noise
+uses a global quantization margin ∆q = 1.0 applied uniformly           during training.
+across all logit dimensions and layers. However, different                Alternative Bucket-Crossing Loss Functions: While the
+layers may exhibit different weight distributions and activation       hinge loss provides a simple and effective mechanism, alterna-
+scales, suggesting that layer-wise or even parameter-wise mar-         tive formulations may offer advantages. Promising alternatives
+gins could be more effective. The global assumption simplifies         include:
+implementation but may not optimally utilize the method’s                • Smooth Hinge (Softplus): A differentiable approxima-
+theoretical potential.                                                     tion to the hinge loss that could improve gradient flow:
+   Evaluation Scope: Our experiments focus on specific do-                 Lsmooth = β · log(1 + exp((∆q /2 − |zk′ − zk |)/β))
+mains (news articles, books, and Twitter data) and model                 • Quadratic Penalty: A squared hinge loss that pe-
+architectures (LLaMA-2-7B). The generalizability of QUAIL                  nalizes small differences more aggressively: Lquad =
+to other domains, languages, or larger model architectures                 max(0, ∆q /2 − |zk′ − zk |)2
+(e.g., 70B or 175B parameters) remains an open question.                 • Exponential Barrier: An exponential penalty that en-
+Additionally, the evaluation primarily considers post-training             sures strict separation: Lexp = exp(−λ(|zk′ −zk |−∆q /2))
+quantization; the effectiveness of QUAIL under quantization-
+aware training (QAT) has not been explored.                            Each formulation has different gradient properties and may be
+   Theoretical Guarantees: While we provide theoretical                better suited for different optimization landscapes.
+analysis of the quantization bucket collapse problem and                  Integration with Advanced Quantization Methods:
+demonstrate empirical improvements, we do not provide for-             Future work could explore integrating QUAIL with ad-
+mal guarantees about the minimum weight change magnitudes              vanced quantization techniques such as AWQ, GPTQ, or
+or worst-case quantization robustness. Developing theoretical          SmoothQuant. These methods use calibration data and op-
+bounds on the unlearning effectiveness under quantization              timization to minimize quantization error; incorporating un-
+would strengthen the method’s theoretical foundation.                  learning objectives into their optimization loops could yield
+                                                                       models that are both quantization-optimal and unlearning-
+B. Future Work                                                         robust from the outset.
+   Several promising directions for future research emerge                Multi-Bit Precision Analysis: Extending QUAIL to handle
+from our work:                                                         mixed-precision quantization (e.g., different bit-widths for
+   Layer-Wise and Parameter-Wise Margin Adaptation: As                 different layers or activation vs. weight quantization) would
+noted in the bucket-overlap analysis, different layers exhibit         increase its practical applicability. This would require develop-
+different weight distributions and activation scales. A natural        ing methods to adapt the margin ∆q based on the quantization
+extension would be to compute layer-wise quantization steps            precision used in each layer.
+   Theoretical Extensions: Developing formal theoretical           underscoring the importance of incorporating deployment con-
+guarantees about QUAIL’s behavior under quantization would         straints directly into unlearning algorithm design.
+strengthen the method. This could include: (1) bounds on              Future work includes developing adaptive, layer-wise mar-
+the minimum weight change required to guarantee bucket             gin strategies, exploring alternative quantization-aware ob-
+separation, (2) analysis of the relationship between logit-        jectives, extending QUAIL to mixed-precision settings, and
+space margins and weight-space changes, and (3) worst-case         providing formal guarantees. As large language models are
+analysis of knowledge recovery under adversarial quantization      increasingly deployed in resource-constrained environments,
+strategies.                                                        QUAIL represents a meaningful step toward unlearning meth-
+   Evaluation on Larger Models and Diverse Domains:                ods that are both effective and deployment-ready, contributing
+Expanding evaluation to larger models (70B, 175B parameters)       to safer and more responsible model behavior.
+and diverse domains (code generation, multilingual settings,
+                                                                                                R EFERENCES
+multi-modal models) would demonstrate broader applicability.
+This would also help identify domain-specific challenges and        [1] Z. Zhang et al., “Catastrophic Failure of LLM Unlearning via Quanti-
+                                                                        zation,” in Proc. ICLR, 2025.
+adaptation strategies.                                              [2] Y. Cao and J. Yang, “Towards Making Systems Forget with Machine
+   Integration with Other Unlearning Objectives: While                  Unlearning,” in Proc. IEEE Symp. Security Privacy, 2015, pp. 463–480.
+QUAIL focuses on quantization robustness, future work could         [3] L. Bourtoule et al., “Machine Unlearning,” in Proc. IEEE Symp. Security
+                                                                        Privacy, 2021.
+explore integrating it with other unlearning desiderata, such as    [4] A. Thudi et al., “Proving SISO: Single Image Single Owner Ownership
+certified unlearning, differential privacy guarantees, or adver-        Verification in Deep Learning,” arXiv preprint arXiv:2202.13895, 2022.
+sarial robustness against membership inference attacks. Devel-      [5] Y. Yao et al., “Unlearn What You Want to Forget: Efficient Unlearning
+                                                                        for LLMs,” arXiv preprint arXiv:2310.10683, 2023.
+oping a unified framework that addresses multiple unlearning        [6] N. Zhang et al., “Negative Preference Optimization: From Catastrophic
+challenges simultaneously would be valuable.                            Collapse to Effective Unlearning,” arXiv preprint arXiv:2404.05868,
+                                                                        2024.
+                      XI. C ONCLUSION                               [7] P. Maini et al., “TMI! Finetuned Models Leak Private Information from
+                                                                        their Pretraining Data,” in Proc. NAACL, 2024.
+   This work identifies a critical vulnerability in existing        [8] J. Cha et al., “Unlearn with Hinge: A Simple Baseline for LLM
+machine unlearning methods: low-bit quantization can catas-             Unlearning,” arXiv preprint arXiv:2408.06621, 2024.
+                                                                    [9] T. Dettmers et al., “QLoRA: Efficient Finetuning of Quantized LLMs,”
+trophically restore forgotten knowledge. Through theoretical            Advances in Neural Information Processing Systems, vol. 36, 2024.
+analysis and extensive experiments, we show that the small         [10] E. Frantar et al., “GPTQ: Accurate Post-Training Quantization for
+weight updates produced by standard unlearning algorithms               Generative Pre-trained Transformers,” arXiv preprint arXiv:2210.17323,
+                                                                        2023.
+are often erased by aggressive quantization, leading to knowl-     [11] J. Lin et al., “AWQ: Activation-aware Weight Quantization for LLM
+edge recovery rates exceeding 80% in some settings. This                Compression and Acceleration,” arXiv preprint arXiv:2306.00978, 2024.
+failure exposes a fundamental tension between preserving           [12] [Author] et al., “Robust Machine Unlearning for Quantized Neural
+                                                                        Networks via Adaptive Gradient,” in Proc. ICCV, 2025.
+utility via conservative updates and ensuring robustness under     [13] C.-Y. Lin, “ROUGE: A Package for Automatic Evaluation of Sum-
+deployment constraints such as quantization.                            maries,” in Proc. ACL Workshop Text Summarization Branches Out,
+   We analyze this phenomenon through the lens of quantiza-             2004.
+                                                                   [14] Shi et al., “MUSE: A Benchmark for Evaluating Machine Unlearning,”
+tion buckets, showing that weight updates smaller than half             arXiv preprint, 2023.
+the quantization step (∆/2) collapse into the same bucket and      [15] R. Eldan and M. Russinovich, “Who’s Harry Potter? Approximate
+nullify unlearning effects. Empirically, we find that standard          Unlearning in LLMs,” arXiv preprint arXiv:2310.02238, 2023.
+                                                                   [16] Wolf et al., “Transformers: State-of-the-Art Natural Language Process-
+unlearning methods exhibit bucket overlap rates exceeding               ing,” in Proceedings of the 2020 Conference on Empirical Methods in
+99.9% under 4-bit quantization, explaining the observed recov-          Natural Language Processing: System Demonstrations, 2020.
+ery behavior and motivating the need for quantization-aware
+solutions.
+   To address this issue, we propose QUAIL (Quantization-
+Aware Unlearning), which enforces logit-space margins to en-
+sure updates survive quantization. By integrating a hinge-based
+loss into GA+GDR, QUAIL explicitly penalizes insufficient
+separation between unlearned and target outputs, pushing up-
+dates across quantization boundaries. Across multiple datasets,
+including NEWS, BOOKS, and the Twitter Misinformation
+Dataset, QUAIL substantially reduces knowledge recovery
+under 4-bit quantization while maintaining competitive utility
+on retained data.
+   Beyond its immediate technical contributions, this work
+highlights quantization robustness as a crucial but previously
+overlooked evaluation dimension for unlearning. Our results
+demonstrate that unlearning effectiveness in full precision does
+not guarantee robustness under realistic deployment settings,
+

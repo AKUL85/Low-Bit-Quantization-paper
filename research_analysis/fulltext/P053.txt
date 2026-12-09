@@ -1,0 +1,977 @@
+                                                         Privacy-Aware Compression for Federated Data Analysis
+
+
+
+                                                       Kamalika Chaudhuri*1                           Chuan Guo*1                         Mike Rabbat1
+
+                                                                                    1
+                                                                                        Meta AI, USA. *Equal contribution.
+arXiv:2203.08134v2 [cs.LG] 9 Jun 2022
+
+
+
+
+                                                                Abstract                                   is maintaining real-time traffic statistics in a city for ride-
+                                                                                                           share demand prediction; here, a central server located at the
+                                                                                                           ride-share company collects and aggregates location data
+                                            Federated data analytics is a framework for dis-               from a large number of user devices.
+                                            tributed data analysis where a server compiles
+                                            noisy responses from a group of distributed low-               Most applications of federated data analysis involve two
+                                            bandwidth user devices to estimate aggregate statis-           major challenges – privacy and compression. Since typical
+                                            tics. Two major challenges in this framework are               use-cases involve personal data from users, it is important to
+                                            privacy, since user data is often sensitive, and com-          maintain their privacy. This is usually achieved by applying
+                                            pression, since the user devices have low network              a local differentially private (LDP) algorithm (Duchi et al.,
+                                            bandwidth. Prior work has addressed these chal-                2013; Kasiviswanathan et al., 2011) on the raw inputs at
+                                            lenges separately by combining standard compres-               the client device so that only sanitized data is transmitted
+                                            sion algorithms with known privacy mechanisms.                 to the server. Additionally, since the clients frequently have
+                                            In this work, we take a holistic look at the problem           low-bandwidth high-latency uplinks, it is also important to
+                                            and design a family of privacy-aware compression               ensure that they communicate as few bits to the server as
+                                            mechanisms that work for any given communi-                    possible. Most prior work in this area (Girgis et al., 2021;
+                                            cation budget. We first propose a mechanism for                Kairouz et al., 2021; Agarwal et al., 2021) addressed these
+                                            transmitting a single real number that has optimal             two challenges separately – first, a standard LDP algorithm
+                                            variance under certain conditions. We then show                is used to sanitize the client responses, and then standard
+                                            how to extend it to metric differential privacy for            compression procedures are used to compress them before
+                                            location privacy use-cases, as well as vectors, for            transmission. However, this leads to a loss in accuracy of the
+                                            application to federated learning. Our experiments             client responses, ultimately leading to a loss in estimation
+                                            illustrate that our mechanism can lead to better util-         or learning accuracy at the server. Moreover, each of these
+                                            ity vs. compression trade-offs for the same privacy            methods requires a very specific communication budget and
+                                            loss in a number of settings.                                  is not readily adapted to other budgets.
+                                                                                                           In this work, we take a closer look at the problem and pro-
+                                                                                                           pose designing the privacy mechanism in conjunction with
+                                        1   INTRODUCTION                                                   the compression procedure. To this end, we propose a formal
+                                                                                                           property called asymptotic consistency that any private fed-
+                                        Federated data analytics is a framework for distributed data       erated data analysis mechanism should possess. Asymptotic
+                                        analysis and machine learning that is widely applicable            consistency requires that the aggregate statistics computed
+                                        to use-cases involving continuous data collection from a           by the server converge to the non-private aggregate statistics
+                                        large number of devices. Here, a central server receives           as the number of clients grows. If the server averages the
+                                        responses from a large number of distributed clients, and          client responses, then a sufficient condition for asymptotic
+                                        aggregates them to compute a global statistic or a machine         consistency is that the clients send an unbiased estimate of
+                                        learning model. An example is training and fine-tuning a           their input. Perhaps surprisingly, many existing mechanisms
+                                        speech-to-text model for a digital assistant; here a central       are not unbiased, and thus not asymptotically consistent.
+                                        server has a speech-to-text model, which is continuously           We first consider designing such unbiased mechanisms that,
+                                        updated based on feedback from client devices about the            given any communication budget b, transmit a continuous
+                                        quality of predictions on their local data. Another example
+
+
+                                                              Accepted for the 38th Conference on Uncertainty in Artificial Intelligence (UAI 2022).
+scalar value that lies in the interval [0, 1] with local differ-   Here  is a privacy parameter where lower  implies better
+ential privacy and no public randomness. We observe that           privacy. The LDP mechanism M is run on the client side,
+many existing methods, such as truncated Gaussian, lead to         and the result is transmitted to the server. We assume that the
+biased solutions and asymptotically inconsistent outcomes          clients and the server do not share any randomness. It might
+if the inputs lie close to an end-point of the truncation inter-   appear that a local DP requirement implies that a client’s
+val. Motivated by this, we show how to convert two existing        response contains very little useful information. While each
+local differentially private mechanisms for transmitting cat-      individual response may be highly noisy, the server is still
+egorical values – bit-wise randomized response (Warner,            able to obtain a fairly accurate estimate of an aggregate
+1965) and generalized randomized response – to unbiased            property if there are enough clients. Thus, the challenge
+solutions.                                                         in private federated data analysis is to design protocols —
+                                                                   privacy mechanisms for clients and aggregation algorithms
+We then propose a novel mechanism, the Minimum Variance
+                                                                   for servers — so that client privacy is preserved, and the
+Unbiased (MVU) mechanism, that given b bits of communi-
+                                                                   server can obtain an accurate estimate of the desired statistic.
+cation, exploits the ordinal nature of the inputs to provide
+a better privacy-accuracy trade-off. We show that if the in-       A related definition is metric differential privacy (metric-
+put is drawn uniformly from the set {0, 1/(2b − 1), . . . , 1},    DP) (Chatzikokolakis et al., 2013), which is also known as
+then the MVU mechanism has minimum variance among all              geo-indistinguishability (Andrés et al., 2013) and is com-
+mechanisms that satisfy the local differential privacy con-        monly used to quantify location privacy.
+straints. We show how to adapt this mechanism to metric
+differential privacy (Andrés et al., 2013) for location privacy    Definition 2. A randomized mechanism M with domain
+applications. To adapt it to differentially private SGD (DP-       dom(M) and range range(M) is said to be -metric DP
+SGD; Abadi et al. (2016)), we then show how to extend              with respect to a metric d if for all pairs x and x0 in the
+it to vectors within an Lp -ball, and establish tight privacy      domain of M and any S ⊆ range(M), we have that:
+composition guarantees.                                                                               0
+                                                                          Pr(M(x) ∈ S) ≤ ed(x,x ) Pr(M(x0 ) ∈ S).
+Finally, we investigate the empirical performance of the
+MVU mechanism in two concrete use-cases: distributed               Metric DP offers granular privacy that is quantified by the
+mean estimation and private federated learning. In each case,      metric d – inputs x and x0 that are close in d are indistin-
+we compare our method with several existing baselines, and         guishable, while those that are far apart in d are less so.
+show that our mechanism can achieve better utility for the
+same privacy guarantees. In particular, we show that the
+MVU mechanism can match the performance of specially-              2.2   PROBLEM STATEMENT
+designed gradient compression schemes such as stochastic
+signSGD (Jin et al., 2020) for DP-SGD training of neural           In addition to balancing privacy and accuracy, a bottleneck
+networks at the same communication budget.                         of federated analytics is communication since client devices
+                                                                   typically have limited network bandwidth. Thus, the goal
+                                                                   is to achieve privacy and accuracy along with a limited
+2     PRELIMINARIES                                                amount of communication between clients and servers. We
+                                                                   formalize this problem as follows.
+In private federated data analysis, a central server calcu-
+lates aggregate statistics based on sensitive inputs from n        Problem 3. Suppose we have n clients with sensitive data
+clients. The statistics might be as simple as the prevalence       x1 , . . . , xn where each xi lies in a domain X , and a central
+of some event, or as complicated as a gradient to a large          server S seeks to approximate an aggregate statistic Tn . Our
+neural network. To preserve privacy, the clients transmit a        goal is to design two algorithms, a client-side mechanism
+sanitized version of their input to the server. Two popular        M and a server-side aggregation procedure An , such that
+privacy notions used for sanitization are local differential       the following conditions hold:
+privacy (Duchi et al., 2013; Kasiviswanathan et al., 2011)
+                                                                     1. M is -local DP (or -metric DP).
+and metric differential privacy (Andrés et al., 2013).
+                                                                     2. The output of M can be encoded in b bits.
+2.1   PRIVACY DEFINITIONS                                            3. An (M(x1 ), . . . , M(xn )) is a good approximation to
+                                                                        Tn (x1 , . . . , xn ).
+Definition 1. A randomized mechanism M with domain
+dom(M) and range range(M) is said to be -local differ-            Prior works addressed the communication challenge by mak-
+entially private (LDP) if for all pairs x and x0 in the domain     ing the clients use a standard local DP mechanism followed
+of M and any S ⊆ range(M), we have that:                           by a standard quantization process. We develop methods
+                                                                   where both mechanisms are designed together so as to ob-
+          Pr(M(x) ∈ S) ≤ e Pr(M(x0 ) ∈ S).                        tain high accuracy at the server end.
+2.3   ASYMPTOTIC CONSISTENCY                                         quantization lattice; i.e., the B points uniformly spaced by
+                                                                     ∆ = 1/(B − 1). Dithering can be seen as a random quan-
+We posit that any good federated analytics solution (M, An )         tization function Dither : [0, 1] → G that is unbiased, i.e.,
+where M is a client mechanism and An is the server-side              E[Dither(x)] = x.1 Moreover, the distribution of the quan-
+aggregation procedure should have an asymptotic consis-              tization errors Dither(x) − x can be made independent of
+tency property. Loosely speaking, this property ensures that         the distribution of x.
+the server can approximate the target statistic Tn arbitrarily
+                                                                     While there are many forms of dithered quantization (Gray
+well with clients. Formally,
+                                                                     and Stockham, 1993), we focus on the following. If x ∈
+                                                                        i     i+1                                               i
+Definition 4. We say that a private federated analytics              [ B−1  , B−1 ) where 0 ≤ i ≤ B − 1, then Dither(x) = B−1
+                                                                                                 i+1                          i+1
+protocol is asymptotically consistent if the output of the           with probability (B − 1)( B−1   − x), and Dither(x) = B−1
+server’s aggregation algorithm An (M(x1 ), . . . , M(xn ))                                             i
+                                                                     with probability (B − 1)(x − B−1 ). A simple calculation
+approaches the target statistic Tn (x1 , . . . , xn ) as n → ∞.      shows that E[Dither(x)] = x and moreover that the vari-
+In other words, for any α, δ > 0, there exists an n0 such            ance is bounded above by E[(Dither(x) − x)2 ] ≤ ∆2 /4.
+that for all n ≥ n0 , we have:                                       This procedure is equivalent to the non-subtractive dithering
+                                                                     scheme Dither(x) = minq∈G |q − (x − U )|, where U is
+Pr(|An (M(x1 ), . . . , M(xn ))−Tn (x1 , . . . , xn )| ≥ α) ≤ δ      uniformly distributed over the interval [−∆/2, ∆/2]; see,
+                                                                     e.g., (Aysal et al., 2008, Lemma 2).
+While the server can use any aggregation protocol An , the
+most common is a simple averaging Pof the client responses
+– An (M(x1 ), . . . , M(xn )) = n1 i M(xi ). It is easy to
+                                                                     3         SCALAR MECHANISMS
+show the following lemma.
+                                                                     We consider Problem 3 when the input xi is a scalar    Pnin the
+Lemma 5. If M(x) is unbiased for all x and has bounded               interval [0, 1], and the statistic2 T is the average n1 i=1 xi .
+variance, and if An computes the average of the client               Our server side aggregation protocol will also output an
+responses, then the federated analytics solution is asymptot-        average of the client responses. Our goal now is to design a
+ically consistent.                                                   client-side mechanism M that is -local DP, unbiased, and
+                                                                     can be encoded in b bits.
+While asymptotic consistency may seem basic, it is sur-
+prisingly not satisfied by a number of simple solutions. An          Notation. The inputs to our client-side mechanism M
+example is when M(x) is a Gaussian mechanism whose                   are: a continuous value x ∈ [0, 1], a privacy parameter
+output is truncated to an interval [a, b]. In this case, if xi = a    and a communication budget b. The output is a num-
+for all i, the truncated Gaussian mechanism will be biased           ber i ∈ {0, . . . , B − 1} where B = 2b , represented as
+with E[M(xi )] > xi , and consequently the server’s aggre-           a sequence of b bits. Additionally, we have an alphabet
+gate will not approach a for any number of clients.                  A = {a0 , . . . , aB−1 } shared between the clients and server;
+                                                                     a number i transmitted by a client is decoded as the letter ai
+Some of the recently proposed solutions for federated learn-         in A. The purpose of A is to ensure unbiasedness.
+ing are also not guaranteed to be asymptotically consistent.
+Examples include the truncated Discrete Gaussian mecha-
+nism (Canonne et al., 2020; Kairouz et al., 2021) as well            3.1       STRATEGY OVERVIEW
+as the Skellam mechanism (Agarwal et al., 2021). While
+these mechanisms are unbiased if the range is unbounded              Our privacy-aware compression mechanism operates in
+and there are no communication constraints, their results do         two phases. In the offline phase, it selects an input bit-
+become biased after truncation.                                      width value bin and pre-computes an output alphabet A
+                                                                     and a sampling probability matrix P ∈ RBin ×Bout , where
+                                                                     Bout = 2b , Bin = 2bin . Both P and A are shared with
+2.4   COMPRESSION TOOL: DITHERING                                    the server and all clients. In the online phase, the client-
+                                                                     side mechanism M first uses dithering to round an input
+A core component of our proposed mechanisms is dither-               x ∈ [0, 1] to the grid {0, Bin1−1 , . . . , 1} while maintaining
+ing – a popular approach to quantization with a long his-            unbiasedness, and then draws an index j from the categori-
+tory of use in communications (Schuchman, 1964; Gray
+and Stockham, 1993), signal processing (Lipshitz et al.,                   1
+                                                                           When the number of grid points B is clear from the context,
+1992), and more recently for communication-efficient dis-            we simply write Dither(x) to simplify notation; otherwise we
+tributed learning (Alistarh et al., 2017; Shlezinger et al.,         write DitherB (x) to indicate the value of B.
+2020). Suppose our goal is to quantize a scalar value                    2
+                                                                           To simplify notation, we drop the subscript n from statistics
+x ∈ [0, 1] with a communication budget of b bits. We con-            Tn and aggregation functions An , when the number of clients n is
+                                     1    2
+sider the B = 2b points G = {0, B−1    , B−1 , . . . , 1} as the     clear from the context.
+Algorithm 1 Strategy for privacy-aware compression                            The RR mechanism does not directly apply to our task as
+ 1: Input: x ∈ [0, 1], privacy budget , communication                        it is biased and applies to one bit. We obtain unbiasedness
+                                                                                                                              
+
+      budget b = bout , input bit-width bin .                                 by using the output alphabet A = {− e1−1 , ee−1 }, and re-
+ 2: Offline phase:                                                            peat the one-bit mechanism b times on each bit of x, with
+ 3: Let Bout = 2b , Bin = 2bin .                                              a privacy budget of /b each time. It is not hard to see that
+ 4: Construct sampling probability matrix P ∈ RBin ×Bout                      unbiased RR with b = 1 is a special case of Algorithm 1.
+    and output alphabet A = {a0 , . . . , aBout −1 } to satisfy               For b > 1, we can construct the resulting probability matrix
+    -DP and unbiasedness constraints.                                        P by applying unbiased RR to each bit independently and
+ 5: Online phase:                                                             similarly obtain the resulting output alphabet A.
+ 6: i = (Bin − 1) · Dither(x) ∈ {0, 1, . . . , Bin − 1}.                      We prove in Appendix A that Unbiased Bitwise Multiple
+ 7: Draw j ∈ {0, . . . , Bout − 1} from the categorical distri-               RR satisfies -local DP and is unbiased.
+    bution defined by probability vector Pi .
+ 8: Return aj .
+                                                                              3.3     UNBIASED GENERALIZED RANDOMIZED
+                                                                                      RESPONSE
+cal distribution defined by the probability vector Pi , where
+i = (Bin − 1) · Dither(x). The client then sends aj to the                    Generalized Randomized Response is a simple generaliza-
+server. Algorithm 1 summarizes the procedure in pseudo-                       tion of the one-bit RR mechanism for sanitizing a categori-
+code. Note that the strategy generalizes to any bounded                       cal value x ∈ {1, . . . , K}. The mechanism transmits x with
+input range by scaling x appropriately.                                       some probability p, and a draw from a uniform distribution
+                                                                              over {1, . . . , K} with probability 1 − p. The mechanism
+In order for M to satisfy -DP and unbiasedness, we must                                                         e −1
+                                                                              satisfies -local DP when p = K+e      −1 .
+impose the following constraints for the sampling probabil-
+                                                      out −1
+ity matrix P = [pi,j ] and output alphabet A = {aj }B
+                                                    j=0 :
+                                                                              Unbiased Generalized Randomized Response. We can
+                                                                              adapt Generalized RR to our task by dithering the input
+                            out −1
+                           BX
+                                                                              x to the grid {0, Bout1−1 , . . . , 1} where Bout = 2bout , and
+ Row-stochasticity:                  pi,j = 1 ∀i                      (1a)    then transmitting the result using Generalized RR. Alter-
+                            j=0
+                                                                              natively, we can derive the sampling probability matrix
+                                                                                         
+                                                                                           −1                  1
+      Non-negativity: pi,j ≥ 0              ∀i, j                     (1b)    P = Boute+e     −1 IBout + B +e −1 , where IBout is the identity
+                                                                                                           out
+
+                 -DP:    pi0 ,j e   −
+                                          ≤ pi,j ≤ pi0 ,j e   
+                                                                  ∀i 6= i0    matrix. However, this leads to a biased output. To address
+                                                                       (1c)   this, we change the alphabet to A = {a0 , a1 , . . . , aBout −1 }
+                                                                              such that unbiasedness is maintained. Specifically, for any
+                            out −1
+                           BX
+                                                       i                      i ∈ {0, . . . , Bout −1}, we need to ensure that when the input
+        Unbiasedness:                aj pi,j =                    ∀i. (1d)
+                            j=0
+                                                    Bin − 1                   is Bouti−1 , the expected output is also Bouti−1 , which reduces
+                                                                              to the following equation:
+Conditions (1a) and (1b) ensure that P is a probability ma-
+                                                                                                      out −1
+                                                                                                     BX
+trix. Condition (1c) ensures -DP, while condition (1d) en-                             e − 1                           1           i
+sures unbiasedness. Note that these constraints only define                   ai ·                 +         aj ·               =         .
+                                                                                     Bout + e − 1    j=0
+                                                                                                                  B out + e −1   Bout −1
+the feasibility conditions for P and A, and hence form the
+basis for a broad class of private mechanisms. In the follow-                 Writing this down for each i gives Bout linear equations,
+ing sections, we show that two variants of an existing local                  solving which will give us the values of a0 , . . . , aBout −1 . We
+DP mechanism Randomized Response Warner (1965) – bit-                         establish the privacy and unbiasedness properties of Unbi-
+wise Randomized Response and generalized Randomized                           ased Generalized RR in Appendix A. A similar unbiased
+Response – can be realized as special cases of this family of                 adaptation was also considered by Balle et al. (2019).
+mechanisms.
+
+                                                                              3.4     THE MVU MECHANISM
+3.2    UNBIASED BITWISE RANDOMIZED
+       RESPONSE                                                               A challenge with Unbiased Bitwise RR and Unbiased Gen-
+                                                                              eralized RR is that both algorithms are not intrinsically
+Randomized Response (RR) (Warner, 1965) is one of the                         designed for ordinal or numerical values, which may result
+simplest LDP mechanisms that sanitizes a single bit. Given                    in poor accuracy upon aggregation. We next propose a new
+a bit y ∈ {0, 1}, the RR mechanism outputs the y with some                    method that improves estimation accuracy by reducing the
+probability p and the flipped bit 1 − y with probability 1 − p.               variance of each client’s output while retaining unbiasedness
+If p = 1+e1 − , then the mechanism is -local DP.                            and hence asymptotic consistency.
+Unbiased Bitwise Randomized Response Mechanism.                               Our proposed method – the Minimum Variance Unbiased
+                ✏=1                                    ✏=3                             ✏=5                                ✏ = 10
+
+
+
+
+Figure 1: Optimized sampling probability matrix P (top row) and output alphabet A = {a0 , . . . , aBout −1 } (bottom row) of
+the MVU mechanism with bin = bout = 3 for  = 1, 3, 5, 10. At  = 1, the DP constraint forces entries in each column to be
+similar, and the unbiasedness constraint causes the magnitude of aj to be large. At  = 10, the weaker DP constraint allows
+the optimal P matrix to become close to the identity matrix and aj ≈ j/(B − 1).
+
+
+(MVU) mechanism – addresses this problem by directly                        in the input x by perturbing it with random noise, as  → 0,
+minimizing the variance of the client’s output. This is done                fewer bits are required to describe the noisy output M(x).
+by solving the following optimization problem:                              In the limiting case of  = 0, all information is lost and the
+                                                                            output can be described by zero bits. In Appendix B, we
+                      BX      out −1
+                       in −1 BX                                  2
+                                                                            demonstrate this argument concretely by showing that as
+                                              
+                                                     i
+        min                            pi,j               − aj        (2)    → 0, the marginal benefit of having a larger communica-
+   p∈[0,1]Bin ×Bout
+                       i=0    j=0
+                                                  Bin − 1
+      a∈RBout                                                               tion budget decreases.
+       subject to     Conditions (1a) − (1d).
+
+The objective in (2) measures the variance of the output of
+                                                                            4     EXTENSIONS
+the mechanism when the input i is uniformly distributed
+                                                                            We now show how to extend the MVU mechanism to obtain
+over the set {0, Bin1−1 , . . . , 1}. Conditions (1a)-(1d) ensure
+                                                                            privacy-aware and accurate compression mechanisms for
+that the MVU mechanism is -DP and unbiased, hence sat-
+                                                                            metric-DP and vector spaces.
+isfying requirements for our task.
+
+Solving the MVU mechanism design problem. We solve                          4.1   METRIC DP
+(2) using one of two approaches depending on size of
+the probability matrix P and . For smaller problems and                    In location privacy, client devices send their obscured loca-
+when  is not too small, we use a trust region interior-                    tions to a central server for aggregation. Metric DP (Defi-
+point solver (Conn et al., 2000). As  approaches 0, the                    nition 2) is a variation of LDP that applies to this use-case.
+problem becomes poorly conditioned and we only approx-                      We are given a position x and a metric d which measures
+imately solve the problem by relaxing the unbiasedness                      how far apart two positions are. Our goal is to output a pri-
+constraint (1d). In this case we use an alternating minimiza-               vate position x0 so that fine-grained properties of x (such as,
+tion heuristic where we alternate between fixing the values                 exact address, city block) are hidden, while coarse-grained
+aj and solving for pi,j , and holding pi,j fixed and solving                properties (such as, city, or zip-code) are preserved.
+for aj , while incorporating constraint (1d) as a soft penalty
+in the objective. Each of the corresponding subproblems is                  We show how to adapt the MVU mechanism to metric DP.
+a quadratic program and can be solved efficiently. Figure 1                 For simplicity, suppose that we measure position on the line,
+shows examples of the MVU mechanism for bin = bout = 3                      so x ∈ [0, 1]. We modify Condition (1c) to instead satisfy
+and  ∈ {1, 3, 5, 10} obtained using the trust region solver.               the metric DP constraint with respect to the metric d:
+                                                                                                   0                                            0
+Relationship between DP and compression. The MVU                            pi0 ,j e−d(i/(Bin −1),i /(Bin −1)) ≤ pi,j ≤ pi0 ,j ed(i/(Bin −1),i /(Bin −1)) .
+mechanism highlights an intriguing connection between DP                                                                                      (3)
+and compression. Since the mechanism hides information                      Thus we can get an MVU mechanism for metric DP by solv-
+ing the modified optimization problem in (2) and following        By the definition of Rényi divergence (Rényi, 1961),
+the same procedure in Algorithm 1.
+                                                                                                         d     BXin −1
+                                                                                                      1 X              pα il ,j
+                                                                            Dα (Q0 ||Q1 ) =                log           α−1 ,
+4.2   EXTENSION TO VECTOR SPACES                                                                     α−1        j=0
+                                                                                                                       p i0 ,j
+                                                                                                              l=1             l
+
+
+We next look at extending the MVU mechanism to vector             where i, i0 ∈ {0, 1, . . . , Bin −1}d are such that x = i/(Bin −
+spaces. Specifically, a client now holds a d-dimensional          1) and x0 = i0 /(Bin − 1). Let Dα denote the Bin × Bin ma-
+vector x in a domain X ⊆ Rd , and its goal is to output an                             α           1
+                                                                                                         PBin −1 α α−1
+                                                                  trix with entries Di,i  0 =
+                                                                                                α−1 log     j=0 pi,j /pi0 ,j . Then,
+-local DP version that can be communicated in bd bits. The
+                                                                  computation of the α-RDP parameter for M can be formu-
+domain X is typically a unit Lp -norm ball for p ≥ 1.
+                                                                  lated as the following combinatorial optimization problem:
+A plausible approach is to apply the scalar MVU mechanism
+independently for each coordinate of x. While this will                                     d
+                                                                                            X
+provide the optimal accuracy for p = ∞, for p < ∞, the                    max                     Diαl ,i0   s.t. ki−i0 kpp ≤ (Bin −1)p ∆p .
+                                                                  i,i0 ∈{0,1,...,Bin −1}d                l
+client’s variance will be higher. A second approach is to                                   l=1
+
+extend the MVU mechanism directly to X by using an
+                                                                  This optimization problem is in fact an instance of the
+alphabet A × A × . . . × A = Ad and then solving the
+                                                                  multiple-choice knapsack problem (Sinha and Zoltners,
+corresponding optimization problem (2). Unfortunately this
+                                                                  1979) and admits an efficient linear program relaxation by
+is computationally intractable even for moderate d.
+                                                                  converting the integer vectors i, i0 to probability vectors, i.e.,
+Instead, we show how to obtain a more computationally
+tractable approximation when X is an Lp -ball. We are moti-                                       d
+                                                                                                  X
+vated by the following lemma.                                                  max                  hDα , pl iF                         (4)
+                                                                          p∈Rd×Bin ×Bin
+                                                                                                  l=1
+Lemma 6. Let X be the unit Lp -ball with diameter ∆.                                              d
+                                                                                                  X
+Suppose M is an -metric DP scalar mechanism with                            subject to             hC, pl iF ≤ (Bin − 1)p ∆p
+d(y, y 0 ) = |y − y 0 |p . Then, the mechanism Md : X → Rd                                        l=1
+that maps x to the vector (M(x1 ), . . . , M(xd )) is ∆p -                                       X
+                                                                                                   (pl )ij ≤ 1 and pl ≥ 0 ∀l,
+local DP. Additionally, if M is unbiased, then Md is unbi-
+                                                                                                  i,j
+ased as well.
+                                                                  where h·, ·iF denotes Frobenius (vectorized) inner prod-
+Lemma 6 suggests the following algorithm: Use the MVU             uct and C denotes the distance matrix with entries Cij =
+mechanism for -metric DP with d(y, y 0 ) = |y − y 0 |p for       (i − j)p . This LP relaxation can still be prohibitively ex-
+each coordinate, then combine to get an -local DP solution       pensive to solve for large d since p contains dBin2 variables.
+for vectors with Lp -sensitivity ∆. Since k·k∞ ≤ k·kp , each      Fortunately, in such cases, we can obtain an upper bound
+coordinate of x lies in a bounded range [−∆, ∆], so we can        via the greedy solution; see Appendix A for the proof.
+scale x by x0 ← (x + ∆)/2∆ so that all entries belong to
+[0, 1] and the MVU mechanism can be applied to x0 . Note          Lemma 7. Let (i∗ , j ∗ ) = arg maxi,j Dij
+                                                                                                          α
+                                                                                                            /Cij and let
+that this scaling operation changes the Lp -sensitivity to 1/2.   d0 = (Bin − 1) ∆ /Ci j . Then (4) ≤ d0 Diα∗ j ∗ .
+                                                                                p p      ∗ ∗
+
+
+This solution is computationally tractable since we only
+need to solve an optimization problem for the scalar MVU          To summarize, for composition with RDP accounting at
+                                    2
+mechanism – so involving ≈ Bout        = 22bout variables and     order α, we can either solve the LP relaxation in (4) or
+                           2bout d                                compute the greedy solution to obtain an upper bound for
+constraints (instead of ≈ 2        ). We investigate how this
+mechanism works in practice in Section 5.                         Dα (P ||Q), and then apply the usual composition for RDP.
+
+
+4.3   COMPOSITION USING RÉNYI-DP
+                                                                  5    EXPERIMENTS
+Repeated applications of the MVU mechanism will give
+                                                                  We evaluate the MVU mechanism on two sets of exper-
+an additive sequential privacy composition guarantee as in
+                                                                  iments: Distributed mean estimation and federated learn-
+standard -DP. We next show how to get tighter composition
+                                                                  ing. Our goal is to demonstrate that MVU can attain
+bounds for the MVU mechanism using RDP accounting as
+                                                                  a better privacy-utility trade-off at low communication
+in Mironov (2017).
+                                                                  budgets compared to other private compression mecha-
+Suppose that x, x0 ∈ {0, 1/(Bin −1), . . . , 1}d are quantized    nisms. Code to reproduce our results can be found in the
+d-dimensional vectors, and let Q0 , Q1 be the output distri-      repo https://github.com/facebookresearch/
+butions of the mechanism M for inputs x, x0 , respectively.       dp_compression.
+                     ✏=1                                              ✏=3                                     ✏=5
+
+
+
+
+Figure 2: Distributed mean estimation for scalar data with LDP  = 1, 3, 5. The MVU mechanism with budget b = 1
+recovers the CLDP mechanism and the two curves coincide, while with b = 3 MVU attains a low variance across all input
+values compared to the baseline mechanisms. See text for details.
+
+
+5.1       DISTRIBUTED MEAN ESTIMATION                                  the Laplace mechanism (for setting (i) only), and the Gaus-
+                                                                       sian mechanism (for setting (ii) only). Both the Skellam and
+In distributed mean estimation (DME), a set of n clients               the Gaussian mechanisms are (, δ)-DP for δ > 0. For a
+each holds a private vector xi ∈ Rd , and the
+                                           Pnserver would              given  > 0, we set δ = 1/(n + 1) and choose the noise
+like to privately estimate the mean x̄ = n1 i=1 xi .                   parameter µ for the Skellam mechanism using the optimal
+                                                                       RDP conversion, and the noise parameter σ for the Gaus-
+Scalar DME. We first consider the setting of scalar data,              sian mechanism using the analytical conversion in Balle and
+i.e., d = 1. For a fixed value x ∈ [−1, 1], we set xi = x for          Wang (2018). For communication budget, we set b = 3 for
+all i = 1, . . . , n with n = 100, 000 and then privatize them         MVU and b = 16 for Skellam (which requires a large b in
+before taking average. We measure the squared difference               order to prevent truncation error). The CLDP mechanism
+between the private estimate and x̄ = x, which is coinci-              does not allow flexible selection of communication budget,
+dentally the variance of the mechanism at x. The baseline              and instead outputs a total number of log2 (d) + 1 bits for
+mechanisms that we evaluate against are (unbiased) Bit-                the L1 -sensitivity setting, and b = log2 (d) + 1 = 8 bits per
+wise Randomized Response (bRR), (unbiased) Generalized                 coordinate for the L2 -sensitivity setting. See Appendix B
+Randomized Response (gRR), the communication-limited                   for a more detailed explanation.
+local differentially private (CLDP) mechanism (Girgis et al.,
+                                                                       Figure 3 shows the mean squared error (MSE) for privately
+2021), and the Laplace mechanism without any compres-
+                                                                       estimating x̄ across different values of . In the left plot
+sion. The CLDP mechanism uses a fixed communication
+                                                                       corresponding to the L1 -sensitivity setting, MVU can attain
+budget of b = 1, whereas for bRR and gRR we set b = 3,
+                                                                       MSE close to the Laplace mechanism at a greatly reduced
+and for MVU we set b = 1, 3.
+                                                                       b = 3 bits per coordinate. In comparison, CLDP and Skel-
+Figure 2 shows the plot of input value x vs. variance of               lam attain MSE that is more than an order of magnitude
+the private mechanism at x. Interestingly, MVU with b =                higher than Laplace.
+1 recovers the CLDP mechanism for  = 1, 3, 5, while
+                                                                       The right plot corresponds to L2 -sensitivity. Here, the MVU
+MVU with b = 3 is consistently the lowest variance private
+                                                                       mechanism (dark green line) is significantly less competi-
+compression mechanism. For larger , it is evident that the
+                                                                       tive than the baselines. This is because the L2 -metric DP
+variance of both gRR and MVU are comparable or even
+                                                                       constraint for the MVU mechanism forces rows of the sam-
+slightly lower that of the Laplace mechanism, even when
+                                                                       pling probability matrix P to be near-identical, hence is
+compressing to only b = 3 bits in their output.
+                                                                       near-singular and does not admit a well-conditioned unbi-
+                                                                       ased solution. To address this problem, we instead optimize
+Vector DME. We next look at vector data with d = 128
+                                                                       the MVU mechanism to satisfy L1 -metric DP and use the
+and n = 10, 000. We draw the sensitive vectors from two
+                                                                       Rényi accounting in Section 4.3 to compute its RDP guaran-
+distinct distributions3 : (i) Uniform at random from [0, 1]d
+                                                                       tee, then apply RDP-to-DP conversion to give an (, δ)-DP
+and then normalize to L1 -norm of 1; and (ii) Uniform over                                 1
+                                                                       guarantee at δ = n+1  . The light green line shows the perfor-
+the spherical sector Sd−1 ∩Rd≥0 . In these settings, the vectors
+                                                                       mance of the L1 -metric DP mechanism, which now slightly
+xi have L1 - and L2 -sensitivity of 1, respectively.
+                                                                       outperforms both CLDP and Skellam at a much lower com-
+For baselines, we consider the CLDP mechanism (Girgis                  munication budget of b = 3. These results demonstrate that
+et al., 2021), the Skellam mechanism (Agarwal et al., 2021),           the MVU mechanism attains better utility vs. compression
+                                                                       trade-off for vector data as well.
+      3
+     We intentionally avoided zero-mean distributions since some
+of the private mechanisms converge to the all-zero vector as  → 0.
+                              L1, d = 128                                                      L2, d = 128
+                                            CLDP                        10 2                                CLDP
+      10 3                                  Skellam ( > 0)                                                  Skellam ( > 0)
+                                            MVU                                                             MVU
+                                            Laplace                                                         MVU ( > 0)
+                                                                        10 3                                Gaussian ( > 0)
+MSE
+
+
+
+
+                                                                   MSE
+      10 4
+
+
+      10 5                                                              10 4
+                  1          2          3         4          5                      1         2         3         4         5
+
+Figure 3: Distributed mean estimation for n = 10, 000 data vectors with L1 - (left) and L2 -sensitivity (right). Error bars
+represent standard deviation across 10 repeated runs with different private vectors. Methods that are (, δ)-DP use the same
+value of δ = 1/(n + 1). The MVU mechanism can attain an MSE close to that of the Laplace and Gaussian mechanisms
+while compressing the output to only b = 3 bits per coordinate.
+
+
+5.2   PRIVATE SGD                                                   in Appendix B, where we observe similar findings.
+
+Federated learning (McMahan et al., 2017) often employs
+DP to protect the privacy of the clients’ updates. We next          6     RELATED WORK
+evaluate the MVU mechanism for this use case and show
+that it can serve as a drop-in replacement for the Gaussian         Federated data analysis with local DP is now a standard solu-
+mechanism for FL protocols, providing similar DP guaran-            tion for analyzing sensitive data held by many user devices.
+tees for the client update while reducing communication.            A body of work (Erlingsson et al., 2014; Kairouz et al.,
+                                                                    2016; Acharya et al., 2019) provides methods for analytics
+In detail, for MNIST and CIFAR-10 (Krizhevsky et al.,
+                                                                    over categorical data. The main methods here are Random-
+2009), we train a linear classifier on top of features extracted
+                                                                    ized Response (Warner, 1965), RAPPOR (Erlingsson et al.,
+by a scattering network (Oyallon and Mallat, 2015) similar
+                                                                    2014) and the Hadamard Mechanism (Acharya et al., 2019).
+to the one used in Tramer and Boneh (2020); see Appendix
+                                                                    Chen et al. (2020) shows that the Hadamard Mechanism
+B for details. The base private learning algorithm is DP-SGD
+                                                                    uses near-optimal communication for categorical data.
+with Gaussian gradient perturbation (Abadi et al., 2016) and
+Rényi-DP accounting. The private compression baselines              In work on federated statistics or learning for real-valued
+are the MVU mechanism with budget b = 1 and stochastic              data, Cormode and Markov (2021) provides asymptotically
+signSGD (Jin et al., 2020) – a specialized private gradient         consistent algorithms for transmitting scalars. They propose
+compression scheme for federated SGD that applies the               to first sample one or a subset of indices of bits in the fixed-
+Gaussian mechanism and outputs its coordinate-wise sign.            point representation of the input, and then apply randomized
+Similar to the distributed mean estimation experiment with          response independently to each of these bits. Girgis et al.
+L2 -sensitivity, we optimize the MVU mechanism to satisfy           (2020) provides mechanisms for distributed mean estimation
+L1 -metric DP and then compute its Rényi privacy guarantee          from vectors inside unit Lp balls. Unlike our method, which
+as in Section 4.3.                                                  provides a near-optimal solution under any given commu-
+                                                                    nication budget, their methods use specific communication
+Figure 4 shows the privacy-utility trade-off curves. We
+                                                                    budgets and are not readily generalizable to any budget b.
+sweep over a grid of hyperparameters (see Appendix B
+                                                                    Finally, Amiri et al. (2021) propose to obtain a quantized
+for details) for each mechanism and plot the resulting  and
+                                                                    DP mechanism by composing subtractive dithering with the
+test accuracy as a point in the scatter plot. The dashed line is
+                                                                    Gaussian mechanism, and doing privacy accounting that
+the Pareto frontier of optimal privacy-utility trade-off. The
+                                                                    factors in both. In contrast, we simply use (non-subtractive)
+result shows that MVU mechanism outperforms signSGD—
+                                                                    dithering to initially obtain a fixed-point representation, and
+a specially-designed gradient compression mechanism for
+                                                                    then design a mechanism to quantize and provide DP.
+federated learning—at nearly all privacy budgets with the
+same communication cost of one bit per coordinate. We in-           A large body of work focuses on federated optimization
+clude an additional result for a small convolutional network        methods with compressed communication (Konečnỳ et al.,
+                1.00            MNIST                                                              CIFAR-10
+                0.95                                                             0.5
+                0.90
+
+
+
+
+                                                                 Test Accuracy
+Test Accuracy
+
+
+
+                0.85                                                             0.4
+                0.80
+                0.75               SignSGD (b = 1)                               0.3                    SignSGD (b = 1)
+                0.70               MVU (b = 1)                                                          MVU (b = 1)
+                0.65               Gaussian (b = )                               0.2                    Gaussian (b = )
+                0.60100      101             102                                            101            102
+                           DP at = 10 5
+                                                                                                DP at = 10 5
+Figure 4: DP-SGD training with Gaussian mechanism, stochastic signSGD and MVU mechanism on MNIST (left) and
+CIFAR-10 (right). Each point corresponds to a single hyperparameter setting, and dashed line shows Pareto frontier of
+privacy-utility trade-off. MVU mechanism outperforms signSGD at the same communication budget of b = 1.
+
+
+2016; Horváth et al., 2019; Das et al., 2020; Haddadpour                 not additive, further analysis is required to characterize the
+et al., 2021; Gorbunov et al., 2021). While most propose bi-             distribution of the aggregate for our mechanism, which we
+ased compression methods (e.g., top-k sparsification), such              leave for future work.
+approaches require the use of error feedback to avoid com-
+pounding errors (Seide et al., 2014; Stich and Karimireddy,
+2020). However, error feedback is inherently incompatible                ACKNOWLEDGEMENTS
+with DP (Jin et al., 2020), unlike our MVU mechanism.
+                                                                         We thank Graham Cormode, Huanyu Zhang, and anony-
+                                                                         mous reviewers for insightful comments and suggestions
+7               CONCLUSION AND LIMITATIONS                               that helped shape our final draft.
+
+We introduce the MVU framework to jointly design scalar
+compression and DP mechanisms, and extend it to the vector               References
+and metric-DP settings. We show that the MVU mechanism
+attains a better utility-compression trade-off for both scalar           Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan
+and vector mean estimation compared to other approaches                   McMahan, Ilya Mironov, Kunal Talwar, and Li Zhang.
+in the literature. Our work shows that co-designing the com-              Deep learning with differential privacy. In Proceedings
+pression and privacy-preserving components can lead to                    of the 2016 ACM SIGSAC conference on computer and
+more efficient differentially private mechanisms for feder-               communications security, pages 308–318, 2016.
+ated data analysis.
+                                                                         Jayadev Acharya, Ziteng Sun, and Huanyu Zhang.
+Limitations. Our work presents several opportunities for                   Hadamard response: Estimating distributions privately,
+further improvement. 1. For vector dithering, Appendix B                   efficiently, and with little communication. In The 22nd
+shows that the input vector’s norm can increase by a small                 International Conference on Artificial Intelligence and
+additive factor. Our current solution of conditional random                Statistics, pages 1120–1129. PMLR, 2019.
+dithering introduces a small but non-negligible bias. Future             Naman Agarwal, Peter Kairouz, and Ziyu Liu. The skellam
+work on unbiased norm-preserving vector dithering may be                   mechanism for differentially private federated learning.
+able to alleviate this issue. 2. Optimizing the MVU mecha-                 Advances in Neural Information Processing Systems, 34,
+nism for large values of the input/output bit width bin and                2021.
+bout can be prohibitively expensive, even with the alternat-
+ing minimization heuristic. In order to scale the solution               Dan Alistarh, Demjan Grubic, Jerry Li, Ryota Tomioka, and
+to higher-dimensional vectors, further effort in designing                 Milan Vojnovic. QSGD: Communication-efficient SGD
+more efficient solutions for the MVU mechanism may be                      via gradient quantization and encoding. In Advances in
+needed. 3. While our work focuses on local differential                    Neural Information Processing Systems (NeurIPS), 2017.
+privacy, it may be possible to combine our approach with
+secure aggregation protocols to derive central differential              Saba Amiri, Adam Belloum, Sander Klous, and Leon Gom-
+privacy guarantees. However, since the MVU mechanism is                    mans. Compressive differentially-private federated learn-
+  ing through universal vector quantization. In AAAI Work-      Úlfar Erlingsson, Vasyl Pihur, and Aleksandra Korolova.
+  shop on Privacy-Preserving Artificial Intelligence, 2021.       Rappor: Randomized aggregatable privacy-preserving or-
+                                                                  dinal response. In Proceedings of the 2014 ACM SIGSAC
+Miguel E Andrés, Nicolás E Bordenabe, Konstantinos                conference on computer and communications security,
+ Chatzikokolakis, and Catuscia Palamidessi.         Geo-          pages 1054–1067, 2014.
+ indistinguishability: Differential privacy for location-
+ based systems. In Proceedings of the 2013 ACM SIGSAC           Antonious Girgis, Deepesh Data, Suhas Diggavi, Peter
+ conference on Computer & communications security,                Kairouz, and Ananda Theertha Suresh. Shuffled model of
+ pages 901–914, 2013.                                             differential privacy in federated learning. In International
+                                                                 Conference on Artificial Intelligence and Statistics, pages
+T. Can Aysal, Mark J. Coates, and Michael G. Rabbat. Dis-         2521–2529. PMLR, 2021.
+   tributed average consensus with dithered quantization.
+                                                                Antonious M Girgis, Deepesh Data, Suhas Diggavi, Peter
+   IEEE Trans. Signal Processing, 56(10):4905–4918, Oct.
+                                                                  Kairouz, and Ananda Theertha Suresh. Shuffled model of
+   2008.
+                                                                  federated learning: Privacy, communication and accuracy
+Borja Balle and Yu-Xiang Wang. Improving the gaussian             trade-offs. arXiv preprint arXiv:2008.07180, 2020.
+  mechanism for differential privacy: Analytical calibration    Eduard Gorbunov, Konstantin P. Burlachenko, Zhize Li, and
+  and optimal denoising. In International Conference on           Peter Richtarik. MARINA: Faster non-convex distributed
+  Machine Learning, pages 394–403. PMLR, 2018.                    learning with compression. In International Conference
+                                                                  on Machine Learning, pages 3788–3798, 2021.
+Borja Balle, James Bell, Adrià Gascón, and Kobbi Nissim.
+  The privacy blanket of the shuffle model. In Annual           Robert M. Gray and T. G. Stockham. Dithered quantizers.
+  International Cryptology Conference, pages 638–667.             IEEE Trans. Information Theory, 39(3):805–812, May
+  Springer, 2019.                                                1993.
+
+Clément L Canonne, Gautam Kamath, and Thomas Steinke.           Farzin Haddadpour, Mohammad Mahdi Kamani, Aryan
+  The discrete gaussian for differential privacy. Advances        Mokhtari, and Mehrdad Mahdavi. Federated learning
+  in Neural Information Processing Systems, 33:15676–             with compression: Unified analysis and sharp guarantees.
+  15688, 2020.                                                    In International Conference on Artificial Intelligence and
+                                                                  Statistics (AISTATS), pages 2350–2358, 2021.
+Konstantinos Chatzikokolakis, Miguel E Andrés,                  Samuel Horváth, Dmitry Kovalev, Konstantin Mishchenko,
+  Nicolás Emilio Bordenabe, and Catuscia Palamidessi.             Sebastian Stich, and Peter Richtárik. Stochastic dis-
+  Broadening the scope of differential privacy using              tributed learning with gradient quantization and variance
+  metrics.    In International Symposium on Privacy               reduction. arXiv preprint arXiv:1904.05115, 2019.
+  Enhancing Technologies Symposium, pages 82–102.
+  Springer, 2013.                                               Richeng Jin, Yufan Huang, Xiaofan He, Huaiyu Dai,
+                                                                  and Tianfu Wu. Stochastic-sign sgd for federated
+Wei-Ning Chen, Peter Kairouz, and Ayfer Ozgur. Break-             learning with theoretical guarantees. arXiv preprint
+ ing the communication-privacy-accuracy trilemma. Ad-             arXiv:2002.10940, 2020.
+ vances in Neural Information Processing Systems, 33:
+ 3312–3324, 2020.                                               Peter Kairouz, Keith Bonawitz, and Daniel Ramage. Dis-
+                                                                  crete distribution estimation under local privacy. In Inter-
+Andrew R. Conn, Nicholas I. M. Gould, and Philippe L.             national Conference on Machine Learning, pages 2436–
+ Toint. Trust Region Methods. SIAM, 2000.                         2444. PMLR, 2016.
+                                                                Peter Kairouz, Ziyu Liu, and Thomas Steinke. The dis-
+Graham Cormode and Igor L. Markov. Bit-efficient numeri-
+                                                                  tributed discrete gaussian mechanism for federated learn-
+  cal aggregation and stronger privacy for trust in federated
+                                                                  ing with secure aggregation. In International Conference
+  analytics. arXiv preprint arXiv:2108.01521, Aug. 2021.
+                                                                  on Machine Learning, pages 5201–5212. PMLR, 2021.
+Rudrajit Das, Anish Acharya, Abolfazl Hashemi, Sujay            Shiva Prasad Kasiviswanathan, Homin K Lee, Kobbi Nis-
+  Sanghavi, Inderjit S Dhillon, and Ufuk Topcu. Faster            sim, Sofya Raskhodnikova, and Adam Smith. What can
+  non-convex federated learning via global and local mo-          we learn privately? SIAM Journal on Computing, 40(3):
+  mentum. arXiv preprint arXiv:2012.04061, 2020.                  793–826, 2011.
+John C Duchi, Michael I Jordan, and Martin J Wainwright.        Jakub Konečnỳ, H Brendan McMahan, Felix X Yu, Peter
+  Local privacy and statistical minimax rates. In 2013 IEEE       Richtárik, Ananda Theertha Suresh, and Dave Bacon.
+  54th Annual Symposium on Foundations of Computer                Federated learning: Strategies for improving communica-
+  Science, pages 429–438. IEEE, 2013.                             tion efficiency. arXiv preprint arXiv:1610.05492, 2016.
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple       Stanley L Warner. Randomized response: A survey tech-
+  layers of features from tiny images. 2009.                       nique for eliminating evasive answer bias. Journal of the
+                                                                   American Statistical Association, 60(309):63–69, 1965.
+Stanley P. Lipshitz, Robert A. Wannamaker, and John Van-
+  derkooy. Quantization and dither: A theoretical survey.        Yuxin Wu and Kaiming He. Group normalization. In Pro-
+  Journal of the Audio Engineering Society, 40(5):355–375,         ceedings of the European conference on computer vision
+  May 1992.                                                        (ECCV), pages 3–19, 2018.
+Brendan McMahan, Eider Moore, Daniel Ramage, Seth
+  Hampson, and Blaise Aguera y Arcas. Communication-
+  efficient learning of deep networks from decentralized
+  data. In Artificial intelligence and statistics, pages 1273–
+  1282. PMLR, 2017.
+Ilya Mironov. Rényi differential privacy. In 2017 IEEE 30th
+   computer security foundations symposium (CSF), pages
+   263–275. IEEE, 2017.
+Edouard Oyallon and Stéphane Mallat.            Deep roto-
+  translation scattering for object classification. In Pro-
+  ceedings of the IEEE Conference on Computer Vision
+  and Pattern Recognition, pages 2865–2873, 2015.
+Nicolas Papernot, Abhradeep Thakurta, Shuang Song, Steve
+  Chien, and Ulfar Erlingsson. Tempered sigmoid activa-
+  tions for deep learning with differential privacy. arXiv
+  preprint arXiv:2007.14191, page 10, 2020.
+Alfréd Rényi. On measures of entropy and information.
+  In Proceedings of the Fourth Berkeley Symposium on
+  Mathematical Statistics and Probability, Volume 1: Con-
+  tributions to the Theory of Statistics, volume 4, pages
+  547–562. University of California Press, 1961.
+Leonard Schuchman. Dither signals and their effect on quan-
+  tization noise. IEEE Trans. Communication Technology,
+  12(4):162–165, Dec. 1964.
+Frank Seide, Hao Fu, Jasha Droppo, Gang Li, and Dong
+  Yu. 1-bit stochastic gradient descent and its application
+  to data-parallel distributed training of speech DNNs. In
+  Fifteenth Annual Conference of the International Speech
+  Communication Association, 2014.
+Nir Shlezinger, Mingzhe Chen, Yonina C. Eldar, H. Vincent
+  Poor, and Shuguang Cui. UVeQFed: Universal vector
+  quantization for federated learning. IEEE Trans. Signal
+  Processing, 69:500–514, Dec. 2020.
+Prabhakant Sinha and Andris A Zoltners. The multiple-
+  choice knapsack problem. Operations Research, 27(3):
+  503–515, 1979.
+Sebastian U. Stich and Sai Praneeth Karimireddy. The error-
+  feedback framework: Better rates for SGD with delayed
+  gradients and compressed communication. Journal of
+  Machine Learning Research, 21(237):1–36, 2020.
+Florian Tramer and Dan Boneh. Differentially private learn-
+  ing needs better features (or much more data). arXiv
+  preprint arXiv:2011.11660, 2020.
+A    PROOFS
+
+Proof. (Of Lemma 5) Observe that in this case:
+                                                                                    n
+                                                                                1X
+                               E(An (M(x1 ), . . . , M(xn )) =                        E(M(xi ))
+                                                                                n i=1
+                                                                                    n
+                                                                                1X
+                                                                            =         xi = T (x1 , . . . , xn ).
+                                                                                n i=1
+
+Additionally,
+                                                                                   !2 
+                                                         1X                             = 1
+                                                                                                 X
+                       E  An (M(x1 ), . . . , M(xn )) −     xi                                         E(M(xi ) − xi )2 .
+                                                         n i                               n        i
+
+
+If M has bounded variance, then the variance of An (M(x1 ), . . . , M(xn )) diminishes with n. The rest of the lemma
+follows by an application of the Chebyshev’s inequality.
+
+
+Proof. (Of Lemma 6) The proof generalizes the argument that the Laplace mechanism applied independently to each
+coordinate is differentially private for vectors with bounded L1 -sensitivity. Let x ∈ Rd with kxkp ≤ ∆, and let Q0 , Q1 be
+density functions for the output distributions of M with or without the input x. Then for any output value z:
+
+                               d
+                       Q0 (z) Y Q0 (zi )
+                             =
+                       Q1 (z) i=1 Q1 (zi )
+                                   d
+                                   Y
+                               ≤         exp(xpi ) since M is -metric DP w.r.t. d(y, y 0 ) = |y − y 0 |p
+                                   i=1
+                                               d
+                                                           !
+                                               X
+                               = exp                xpi       ≤ exp(∆p ).
+                                               i=1
+
+
+The reverse inequality can be derived similarly. Unbiasedness follows from the fact that M is unbiased for each dimension
+i = 1, . . . , d.
+
+
+                                                                                               −1
+Proof. (Of Lemma 7) Let p be a feasible solution for (4). Let                           and         denote element-wise product and inverse,
+respectively. Then:
+
+                                         d
+                                         X                          d
+                                                                    X
+                                               hDα , pl iF =              hC      (Dα      C −1 ), pl iF
+                                         l=1                        l=1
+                                                                    d
+                                                                    X
+                                                                ≤         h(Diα∗ j ∗ /Ci∗ j ∗ )C, pl iF
+                                                                    l=1
+                                                                ≤ (Diα∗ j ∗ /Ci∗ j ∗ )(B − 1)p ∆p
+                                                                = d0 Diα∗ j ∗ .
+
+
+
+
+Theorem 8. Unbiased Bitwise Randomized Response satisfies -local DP and is unbiased.
+
+
+Proof. By standard proofs of the Randomized Response mechanism, transmitting bit j of z is /b-differentially private. The
+entire procedure is thus -differentially private by composition.
+                                                                                       Pb−1
+To show unbiasedness, first we observe that E[z] = x. Additionally, let us write z = j=0 2−j zj . The transmitted number
+                   Pb−1
+t is decoded as t = j=0 2−j tj . Thus, if E[tj ] = zj , then the entire algorithm is unbiased. Observe that:
+
+                               E[tj ] = a0 + (a1 − a0 )E[yj ]
+                                                                                            e−/b
+                                                                                                      
+                                                                     1
+                                      = a0 + (a1 − a0 ) zj ·           −/b
+                                                                            + (1 − zj ) ·
+                                                                   1+e                    1 + e−/b
+                                    = zj .
+
+where the last step follows from some algebra. The theorem follows by noting that E[z] = x from properties of dithering.
+
+Theorem 9. Unbiased Generalized Randomized Response satisfies -local DP and is unbiased.
+
+Proof. The proof of privacy follows from standard proofs of the privacy of the Generalized RR mechanism. To prove
+                                                                                              
+                                          i
+unbiasedness, observe that when z = B−1      , the expected output is ai with probability B+ee  −1 and aj for j 6= i with
+probability B+e1 −1 . From Equation 3.3, this expectation is also B−1
+                                                                    i
+                                                                       = z. Additionally, from properties of the dithering
+process, E[z] = x. The unbiasedness follows by combining these two.
+
+
+B     EXPERIMENTAL DETAILS
+
+B.1   VECTOR DITHERING
+
+The optimization program in the MVU Mechanism operates on numbers on a discrete grid, which are obtained by dithering.
+In the scalar case, we use the standard dithering procedure on an x in [0, 1]. For vectors, we use coordinate-wise dithering
+on each coordinate. While this leads to an unbiased solution, it might increase the norm of the vector. We show below that
+the increase in norm is not too high.
+
+Lemma 10. Let v be a vector such that kvk ≤ 1 and vi ∈ [−1, 1] for each coordinate i. Let v 0 be the vector obtained by
+                                                                                                               2
+dithering each coordinate of v to a grid of size B (so that the difference between any two grid points is ∆ = B−1 ). Then,
+with probability ≥ 1 − δ,
+                                              √                                √
+                           kv 0 k2 ≤ kvk2 + 2kvk∆ log(4/δ) + d∆2 /4 + 2d∆ log(4/δ).
+
+                    2
+Proof. Let ∆ = B−1      be the difference between any two grid points. For a coordinate i, let vi = λi + ai where λi is the
+closest grid point that is ≤ vi and ai ≥ 0. We also let vi0 = λi + Zi ; observe that by the dithering algorithm, Zi ∈ {0, ∆},
+                                               2
+with E[Zi ] = ai . Additionally, V ar(Zi ) ≤ ∆4 .
+Additionally, we observe that kvi0 k2 = i (λi + Zi )2 = i λ2i + 2λi Zi + Zi2 . By algebra, we get that:
+                                        P                   P
+
+                                                         X                        X
+                                      kv 0 k2 − kvk2 =           (Zi2 − a2i ) +       2λi (Zi − ai )
+                                                         i                        i
+
+We next bound these terms one by one. To bound the second term, we observe that E[Zi ] = ai and apply Hoeffding’s
+inequality. This gives us:          X           X                    2  P 2 2
+                                 Pr(    λi Zi ≥     λi ai + t) ≤ 2e−t /2 i λi ∆
+                                             i           i
+               p P
+Plugging in t = 2 i λ2i ∆ log(4/δ) makes the right hand side ≤ δ/2. To bound the first term, we again use a Hoeffding’s
+inequality.                           X          X                      2     2
+                                   Pr(    Zi2 ≥      E[Zi2 ] + t) ≤ 2e−t /2d∆
+                                                 i           i
+                  √
+Plugging in t =       2d∆ log(4/δ) makes the right hand side ≤ δ/4. Therefore, with probability ≥ 1 − δ,
+
+                                                                                      √
+                                        s X                      X
+                        kv 0 k2 ≤ kvk2 + 2      λ2i ∆ log(4/δ) +    (E[Zi ]2 − a2i ) + 2d∆ log(4/δ)
+                                                 i                        i
+              bout = 1    bout = 2          bout = 3                 bout = 4                      bout = 5
+
+
+
+
+Figure 5: Optimized sampling probability matrix P for the MVU mechanism with bin = 5 and different values of bout . The
+bottom right plot shows that the marginal benefit of the communication budget bout to MSE becomes lower as bout increases.
+
+
+Observe that E[Zi2 ] − a2i = V ar(Zi ) ≤ ∆2 /4; additionally,       2      2
+                                                                P
+                                                                 i λi ≤ kvk . Therefore, we get:
+
+                                                √                               √
+                             kv 0 k2 ≤ kvk2 +       2kvk∆ log(4/δ) + d∆2 /4 +       2d∆ log(4/δ)
+
+
+The lemma follows.
+
+
+In practice, given an a priori norm bound kvk ≤ R for all input vectors v, we estimate a scaling factor γ ∈ [0, 1] and apply
+dithering to the input γv so that k Dither(γv)k ≤ R with high probability. This can be done by choosing a confidence
+level δ > 0 and solving for sup{γ ∈ [0, 1] : k Dither(γv)k ≤ R w.p. ≥ 1 − δ} via binary search. Since dithering is
+randomized, we can perform rejection sampling until the condition k Dither(γv)k ≤ R is met. Doing so incurs a small bias
+that is insignificant in practical applications. We leave the design of more sophisticated vector dithering techniques that
+simultaneously preserve unbiasedness and norm bound for future work.
+
+
+B.2   CONNECTION BETWEEN DP AND COMPRESSION
+
+We highlight an interesting effect on the required communication budget as a result of adding differentially private noise.
+Figure 5 shows the optimized sampling probability matrix P for the MVU mechanism with a fixed input quantization
+level bin = 5 and various values of bout . As bout increases, the overall structure in the matrix P remains nearly the same but
+becomes more refined. Moreover, in the bottom right plot, it is evident that the marginal benefit to MSE becomes lower as
+bout increases. This observation suggests that for a given , having more communication budget is eventually not beneficial
+to aggregation accuracy since the amount of information in the data becomes obscured by the DP mechanism and hence
+requires fewer bits to communicate.
+B.3        DISTRIBUTED MEAN ESTIMATION
+
+For the vector distributed mean estimation experiment in Section 5.1, the different private compression mechanisms used
+different values of the communication budget b. We justify the choice of b as follows.
+
+L1 -sensitivity setting. CLDP outputs a total number of log2 (d) + 1 = 8 bits, which is lower than that of both Skellam
+and MVU and cannot be tuned. Skellam performs truncation to the range {−2b−1 , 2b−1 − 1} after perturbing the quantized
+input with Skellam noise, and hence requires a value of b that is large enough to prevent truncation error. We intentionally
+afforded Skellam a large budget of b = 16 so that truncation error rarely occurs, and show that even in this setting MVU can
+outperform Skellam in terms of estimation MSE. For MVU, we chose bin = 9, which is the minimum value required to
+avoid a large quantization error, and b = bout = 3.
+
+L2 -sensitivity setting. CLDP uses a communication budget of b = log2 (d) + 1 = 8 per coordinate and is not tunable.
+We used the same b = 16 budget for Skellam as in the L1 -sensitivity setting. For MVU, we chose bin = 5 and b = bout = 3
+for both the L1 - and L2 -metric DP versions, which results in a communication budget that is lower than both CLDP and
+Skellam. For the L1 -metric DP version, we found that optimizing MVU to satisfy (/2)-metric DP with respect to the L1
+metric results in an (0 , δ)-DP mechanism with 0 ≈  and δ = 1/(n + 1) after optimal RDP conversion.
+
+B.4        PRIVATE SGD
+
+In Section 5.2, we trained a linear model on top of features extracted by a scattering network4 on the MNIST dataset.
+In addition, we consider a convolutional network with tanh activation, which has been found to be more suitable for
+DP-SGD (Papernot et al., 2020). We give the architecture details of both models in Tables 1 and 2.
+
+                                                                                  Layer                           Parameters
+ Layer                                 Parameters                                 Convolution + tanh              16 filters of 8 × 8, stride 2, padding 2
+                                                                                  Average pooling                 2 × 2, stride 1
+ ScatterNet                            Scale J = 2, L = 8 angles, depth 2
+                                                                                  Convolution + tanh              32 filters of 4 × 4, stride 2, padding 0
+ GroupNorm (Wu and He, 2018)           6 groups of 24 channels each
+ Fully connected                       10 units                                   Average pooling                 2 × 2, stride 1
+                                                                                  Fully connected + tanh          32 units
+                                                                                  Fully connected + tanh          10 units
+           Table 1: Architecture for scatter + linear model.
+                                                                                   Table 2: Architecture for convolutional network model.
+
+
+Hyperparameters. DP-SGD has several hyperparameters, and we exhaustive test all setting combinations to produce the
+scatter plots in Figures 4 and 6. Tables 3 and 4 give the choice of values that we considered for each hyperparameter.
+
+ Hyperparameter                                Values                        Hyperparameter                                Values
+ Batch size                                    600                           Batch size                                    500
+ Momentum                                      0.5                           Momentum                                      0.5
+ # Iterations T                                500, 1000, 2000, 3000, 5000   # Iterations T                                1000, 2000, 3000, 5000, 10000, 15000
+ Noise multiplier σ for Gaussian and signSGD   0.5, 1, 2, 3, 5               Noise multiplier σ for Gaussian and signSGD   0.5, 1, 2, 3, 5
+ L1 -metric DP parameter  for MVU             0.25, 0.5, 0.75, 1, 2, 3, 5   L1 -metric DP parameter  for MVU             0.25, 0.5, 0.75, 1, 2, 3, 5
+ Step size ρ                                   0.01, 0.03, 0.1               Step size ρ                                   0.01, 0.03, 0.1
+ Gradient norm clip C                          0.25, 0.5, 1, 2, 4, 8         Gradient norm clip C                          0.25, 0.5, 1, 2, 4, 8
+
+
+   Table 3: Hyperparameters for DP-SGD on MNIST.                                  Table 4: Hyperparameters for DP-SGD on CIFAR-10.
+
+
+Result for convolutional network. Figure 6 shows the comparison of DP-SGD training with Gaussian mechanism,
+stochastic signSGD, and MVU mechanism with b = 1. The experimental setting is identical to that of Figure 4 except
+for the model being a small convolutional network trained end-to-end. We observe a similar result that MVU recovers the
+performance of signSGD at equal communication budget of b = 1.
+
+
+
+      4
+          We used the Kymatio library https://github.com/kymatio/kymatio to implement the scattering transform.
+                                            1.0      MNIST ConvNet
+                                            0.9
+                            Test Accuracy
+
+
+
+
+                                            0.8
+                                            0.7
+                                            0.6              SignSGD (b = 1)
+                                            0.5              MVU (b = 1)
+                                                             Gaussian (b = )
+                                            0.4100     101             102
+                                                     DP at = 10 5
+Figure 6: DP-SGD training of a small convolutional network on MNIST with Gaussian mechanism, stochastic signSGD
+and MVU mechanism. Each point corresponds to a single hyperparameter setting, and dashed line shows Pareto frontier of
+privacy-utility trade-off.
+

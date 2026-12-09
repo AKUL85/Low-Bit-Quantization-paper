@@ -1,0 +1,852 @@
+                                                 Pre-Pruning and Gradient-Dropping Improve
+                                                   Differentially Private Image Classification
+
+
+                                                   Kamil Adamczewski                         Yingchen He                   Mijung Park
+                                                    ETH Zurich, D-ITET                   Computer Science Dep.         Computer Science Dep.
+                                                MPI for Intelligent Systems, EI          Univ. British Columbia        Univ. British Columbia
+arXiv:2306.11754v1 [cs.CV] 19 Jun 2023
+
+
+
+
+                                             kamil.m.adamczewski@gmail.com                                             mijungp@cs.ubc.ca
+
+
+
+                                                                                        Abstract
+
+                                                  Scalability is a significant challenge when it comes to applying differential privacy
+                                                  to training deep neural networks. The commonly used DP-SGD algorithm struggles
+                                                  to maintain a high level of privacy protection while achieving high accuracy on
+                                                  even moderately sized models. To tackle this challenge, we take advantage of the
+                                                  fact that neural networks are overparameterized, which allows us to improve neural
+                                                  network training with differential privacy. Specifically, we introduce a new training
+                                                  paradigm that uses pre-pruning and gradient-dropping to reduce the parameter
+                                                  space and improve scalability. The process starts with pre-pruning the parameters
+                                                  of the original network to obtain a smaller model that is then trained with DP-SGD.
+                                                  During training, less important gradients are dropped, and only selected gradients
+                                                  are updated. Our training paradigm introduces a tension between the rates of
+                                                  pre-pruning and gradient-dropping, privacy loss, and classification accuracy. Too
+                                                  much pre-pruning and gradient-dropping reduces the model’s capacity and worsens
+                                                  accuracy, while training a smaller model requires less privacy budget for achieving
+                                                  good accuracy. We evaluate the interplay between these factors and demonstrate
+                                                  the effectiveness of our training paradigm for both training from scratch and fine-
+                                                  tuning pre-trained networks on several benchmark image classification datasets.
+                                                  The tools can also be readily incorporated into existing training paradigms.
+
+
+                                         1    Introduction
+                                         Differential privacy (DP) [Dwork and Roth, 2014] is a gold standard privacy notion that is widely
+                                         used in many applications in machine learning. Generally speaking, the accuracy of a model trained
+                                         with a dataset trades off with the guaranteed level of privacy of the individuals in the dataset. One of
+                                         the most popular differentially private (DP) training algorithms for deep learning is DP-SGD [Abadi
+                                         et al., 2016], which adds a carefully calibrated amount of noise to the gradients during training using
+                                         stochastic gradient descent (SGD) to provide a certain level of differential privacy guarantee for the
+                                         trained model at the end of the training. Since it adds noise to the gradients in every training step, its
+                                         natural consequence is that the accuracy of the model drops. Typically, the trade-off between privacy
+                                         and accuracy gets worse when the model size gets larger, as the dimension of the gradients increases
+                                         accordingly.
+                                         In the current state of differentially private classifier training, the performance between small and large
+                                         models with and without differential privacy guarantees is striking. A small two-layer convolutional
+                                         neural network trained on MNIST data with ϵ = 2 provides a classification accuracy of 95% [Yu
+                                         et al., 2021a]. However, a larger and more complex architecture, the ResNet-50 model, containing
+                                         50-layers, trained on ImageNet data with ϵ < 5 provides a mere classification accuracy of 2.4%, while
+                                         the same model without privacy guarantee achieves 75% accuracy [Kurakin et al., 2022]. Given that
+                                         this is more or less the current state of the art in the literature (without relying on public data), we
+
+                                         Preprint. Under review.
+cannot help but notice a disappointingly considerable gap between the differentially privately trained
+and non-privately trained classifiers.
+Why is there such a large gap between what the current state-of-the-art deep learning can do and what
+the current state-of-the-art differentially private deep learning can do? The reason is that those deep
+models that can reliably classify high-dimensional images are large-scale and DP-SGD does not
+scale well. The definition of DP requires that every parameter dimension has to be equally guarded.
+For example, consider two models, where the first model has 10 parameters and the second model
+has 1000 parameters, where these parameters are normalized by some constant (say 1) to have a
+limited sensitivity, which is required for the DP guarantee. As we need to add an equal amount of
+independent noise to each of the parameters to guarantee DP, where the parameters are normalized
+by the same constant, the signal-to-noise ratio per parameter dimension becomes roughly 100 times
+worse in the second model with 1000 parameters compared to the first model with 10 parameters.
+Existing work attempts to reduce this gap by utilizing access to public data which is similar in some
+sense to their private data. These roughly fall into two categories. In the first category, the training
+paradigm proceeds with pre-training the large classifier with public data and then fine-tuning the
+whole network or some selected portion of the network with DP-SGD using private data. In the second
+category, the training paradigm uses the public data to reduce the dimension of the parameters to
+improve the aforementioned signal-to-noise ratio in DP-SGD training. See Sec. 4 for the descriptions
+of the papers under these categories.
+In this work, we also pursue the idea of reducing the parameter dimension. However, we use neural
+network pruning techniques to study the impact of reducing the parameter space on differentially
+private training. In particular, we apply pruning in two forms: (1) pre-pruning where the set of
+trainable network parameters is decreased, prior to the private training, and (2) gradient-dropping,
+where the parameter space is preserved but only a subset of weights is updated at every iteration. Both
+forms can be combined into one paradigm which can be easily implemented with existing training
+paradigms, and can be used both when fine-tuning pre-trained networks and training from scratch.
+Experimental results prove to narrow the gap between the performance of privately trained models
+and that of non-privately trained models by improving the privacy-accuracy trade-offs in training
+large-scale classifiers. In what comes next, we start by describing relevant background information
+before introducing our method.
+
+
+2     Background
+
+This work builds on the ideas from neural network pruning. While neural network pruning has a
+broad range of research outcomes, we summarize a few relevant works that help understand the core
+ideas of our training paradigm. We then also briefly describe differential privacy for an unfamiliar
+audience.
+
+
+2.1   Neural Network Pruning
+
+The main reasoning behind neural network pruning is that neural networks are typically considered
+over-parametrized, and numerous observations indicate that pruning out non-essential parameters
+does not sacrifice a model’s performance by much. There are two types of pruning techniques:
+one-shot pruning and iterative pruning.
+In one-shot pruning, a model is given, and based on some criteria, the parameters of the model are
+pruned out all at once. This one-shot pruning can be done in a post-hoc or foresight manner. In the
+post-hoc one-shot pruning, we first train a model and then discard less important parameters. In the
+foresight one-shot pruning, before training starts, the parameters of the base model at initialization
+(the model one plans to train) are pruned out based on some criteria, which yields a sub-architecture
+of the original model. This one-shot pruning is the idea we will use in the pre-pruning step. In
+contrast to one-shot pruning, iterative pruning gradually removes a fraction of the parameters in
+multiple iterations. This idea loosely relates to gradient-dropping which we will describe in Sec. 3.2.
+The main difference between pruning literature and our work is that we do not intend to compress
+the model and therefore do not remove weights. Instead, we aim to reduce the gradient space
+
+
+                                                   2
+during training to improve the training in a differentially private manner and lessen the impact of the
+privatization mechanism on the final accuracy.
+
+2.2   Differential privacy
+
+A mechanism M, that is a modification applied to a model, provides a privacy guarantee if the
+output of the mechanism given a dataset D is similar to that given a neighboring dataset D′ where
+neighboring means D and D′ have one sample difference. The similarity is defined by a selected
+value of ϵ and δ, which quantify the privacy guarantees. Mathematically, when the following equation
+holds, we say M is (ϵ, δ)-DP: Pr[M(D) ∈ S] ≤ eϵ ⋅ Pr[M(D′ ) ∈ S] + δ, where the inequality holds
+for all possible sets of the mechanism’s outputs S and all neighboring datasets D, D′ .
+The Gaussian mechanism is one of the most widely used DP mechanisms. As the name suggests,
+the Gaussian mechanism adds noise drawn from a Gaussian distribution, where the noise scale is
+proportional to two quantities, the first one is, so-called, global sensitivity (which we denote by
+∆) and the second one is a privacy parameter (which we denote by σ). The global sensitivity of a
+function g [Dwork et al., 2006] denoted by ∆g is defined by the maximum difference in terms of
+L2 -norm ∣∣g(D) − g(D′ )∣∣2 , for neighbouring D and D′ . In the next section, we will describe the
+relationship between global sensitivity and gradient clipping in the case of neural networks. The
+privacy parameter σ is a function of ϵ and δ. Given a selected value of ϵ and δ, one can readily
+compute σ using numerical methods, e.g., the auto-dp package by Wang et al. [2019] or the jax
+privacy package by Balle et al. [2022].
+It is worth noting two properties of differential privacy. The post-processing invariance property
+Dwork et al. [2006] states that the composition of any data-independent mapping with an (ϵ, δ)-DP
+algorithm is also (ϵ, δ)-DP. The composability property Dwork et al. [2006] states that the strength of
+the privacy guarantee degrades in a measurable way with repeated use of the training data.
+
+2.3   Differentially private stochastic gradient descent (DP-SGD)
+
+Suppose a neural network model with an arbitrary architecture denoted by f , and parameterized by
+θ. In the DP-SGD algorithm [Abadi et al., 2016], the gradient of the loss l is computed. However,
+to ensure privacy, we need to bind the effect of each individual data point’s participation in the
+gradient computation (i.e., to achieve a limited global sensitivity). For this, we bound the L2-norm
+of the sample-wise gradients by some pre-chosen value, the so-called, clip-norm C. As such, the
+sample-wise gradient of a data sample b is computed, ∇C [b] = ∂θ    ∂
+                                                                      l(b) where ∇C [b] is norm-clipped
+such that ∥ ∂θ l(b)∥2 ≤ C for all b in batch B to ensure the limited sensitivity of the gradients. We then
+            ∂
+
+add noise to the average gradient using the aforementioned Gaussian mechanism such that
+
+                                                  η
+                               θ(t+1) ↤ θ(t) −      [ ∑ ∇C [b] + σCζ]                                 (1)
+                                                  B b∈B
+
+where η is the learning rate, the number of samples in a batch ∣B∣ = B, and σ is the privacy parameter,
+which is a function of a desired DP level (ϵ, δ) (larger value of σ indicates a higher level of privacy),
+and ζ is the noise such that ζ ∼ N (0, I). Note that higher clipping norms C result in higher levels of
+noise added to the gradient.
+Due to the composability of differential privacy, the cumulative privacy loss increases as we increase
+the number of training epochs (i.e., as we access the training data more often with a higher number of
+epochs). When models are large-scale, the required number of epochs until convergence increases as
+well, which imposes more challenges in achieving a good level of accuracy at a reasonable level of
+privacy. Our method, which we introduce next, provides a solution to tackle this challenge.
+
+
+3     Method
+
+We propose a differentially private training framework that first (a) reduces the size of a large-scale
+classification model by means of pre-pruning and then (b) trains the parameters of the resulting
+smaller model by updating only a few selected gradients at a time using DP-SGD. The two-step
+pipeline above is general for any way of pre-pruning and gradient dropping methods.
+
+
+                                                    3
+Notation-wise, for a given layer, let I be a list of tensors such that a tensor i ∈ I and i ∈ R4 for
+convolutional layers where the indices of i describe output, input, and two-dimensional kernel
+dimensions, and i ∈ R2 for fully-connected layers, where the indices describe output and input
+dimensions. Below we describe the procedure in detail and provide exact solutions to how sparsifying
+the training may work the best.
+
+
+3.1   Pre-pruning
+
+The first tool we use to reduce the parameter space is pre-pruning before training starts. Pre-pruning
+(sometimes referred in the literature as foresight pruning) stands for reducing the model size before
+the training begins. The idea stems from the so-called lottery hypothesis [Frankle and Carbin, 2018]
+which assumes there are subnetworks within the original network model which can be trained from
+scratch and obtain similar performance as the original large model.
+We look at the process of pre-pruning from the differential privacy perspective, which requires
+privatizing every training step where data is accessed. We select three diverse methods which are
+particularly effective and suitable for the differentially private pre-pruning, SNIP Lee et al. [2019],
+Synflow Tanaka et al. [2020] and random pre-pruning baseline. SNIP requires privatization which we
+describe below, while the latter two do not utilize data for pre-pruning, which makes it particularly
+advantageous for differentially private training. Pre-pruning selects a set of parameters which are
+discarded based on a given criterion. Let the indices of the discarded parameters be Ipp ∈ I. We
+provide the details of how each of the methods selects the parameters to be removed and create a
+slimmer network below.
+
+
+Random Pre-pruning In random pre-pruning, given an initial model (or a pre-trained model) and
+a pruning ratio p ∈ [0, 1), a fraction of p parameters for each layer is drawn uniformly at random and
+removed. This pruning does not require looking at the data at all, and therefore does not incur any
+privacy loss at this stage. However, the remaining parameters are not necessarily more informative
+than those removed.
+
+
+Pre-pruning with Synflow Tanaka et al. [2020] presents a foresight pruning method, called Synflow,
+based on the concept of synaptic flow, which is a measure of the flow of information through the
+connections in a neural network. The core idea of Synflow is to iteratively minimize the divergence
+between the synaptic flow in the original network and the pruned network. The algorithm calculates
+a saliency score for each connection based on the conservation of synaptic flow and prunes the
+connections with the lowest saliency values, without looking at any data. Mathematically, the
+synaptic saliency score is:
+                                                   ∂RSF
+                                           SSF =        ⊙ θ.                                           (2)
+                                                    ∂θ
+
+Here, RSF is the loss function defined as: RSF = 1T (∏L      l=1 ∥θ ∥)1 where 1 is the all ones vector and
+                                                                   l
+
+∥θ ∥ is the element-wise absolute value of the parameters in the lth layer. Synflow is extremely useful
+   l
+
+for differential private training, as this method is data-free, incurring zero privacy loss in pre-pruning.
+
+
+Pre-pruning with SNIP SNIP [Lee et al., 2019] explores connection sensitivity, which provides
+an estimate of how the loss function L would change if a particular connection is removed from
+the network. Formally, the effect of removing a connection j can be measured by: ∆Lj (θ; D) =
+L(1 ⊙ θ; D) − L((1 − ej ) ⊙ θ; D) where 1 is a vector of ones, ej is the indicator vector for element j
+(all zeros except the jth entry being 1), θ is a vector of parameters, ⊙ is an element-wise multiplication,
+                                                                                        ∥g (θ;D)∥
+and D represents data. Then the connection sensitivity is computed as: sj = ∑m j∥gk (θ;D)∥ where
+                                                                                       k=1
+gj (θ; D) is the derivative of L with respect to cj .
+Note that SNIP pruning requires data for computing the connection sensitivity (albeit it requires only
+one epoch of training). We apply DP-SGD on gj , given as g̃j = B1 clipC (gj )+ σC
+                                                                               B
+                                                                                  ξ, where ξ ∼ N (0, I).
+The complete algorithm for differentially-private SNIP is given in detail in the Appendix.
+
+
+                                                    4
+3.2       Gradient-dropping
+
+Once the network size is reduced, we apply the second tool, gradient-dropping similar to [Aji and
+Heafield, 2017]1 . Gradient-dropping selects which parameters are updated at a given training step
+while dropping the others from the update.
+As a result of this selection step, we split the index set I of all the weights into two groups. The first
+group is an index set Is that contains all the selected indices for the gradients that we will update in
+the following step; another index set Igd that contains all the dropped indices for the gradients that
+we will not update. Moreover, define a dropping rate p as the fraction of the gradients which are
+discarded. Then I = Is ∪ Igd
+At a training time t, we subsample a mini-batch B (t) from the private dataset and compute the
+gradients on the private mini-batch. As in DP-SGD, we clip the sample-wise gradients. However, for
+each b ∈ B, we clip only the selected weights indicated by the index set Is :
+
+                                                  ∇C [Is , b]
+                                      ∇C =                            .                                (3)
+                                             max (1, ∣∇ [I
+                                                         C
+
+                                                        C
+                                                           s ,b]∣
+                                                                  )
+
+The gradients by the index set Igd are zeroed out.
+
+Gradient-dropping with random and magnitude-based selection Unlike pruning which is done
+only once, gradient dropping is performed at every gradient update. We distinguish two criteria that
+are needed for effective differentially-private gradient -dropping. 1) It should require a minimum
+amount of computation not to hamper the training time. 2) It should not require access to the
+gradients to reduce the impact on the privacy budget. Two methods that satisfy these criteria are
+random selection and selection based on the parameter magnitude.
+Random dropping removes a fixed portion of parameters to be updated, while other gradients are
+dropped in a non-DP setting. This criterion has an advantage in that it does not require looking at the
+data for the selection, i.e., no privacy loss incurred due to the selection.
+In neural network compression magnitude-based selection is a common metric for reduing size of a
+network. Parameters that have high magnitudes are typically considered to be more important for
+changing the model’s output in non-DP settings. We also test this method in the DP-setting when it
+comes to gradient-dropping. Since in each training step we privatize the gradients, the magnitude of
+the parameters is also DP, with respect to the training data, due to the post-processing invariance.
+At each gradient update step, we select the indices which correspond to the weights with small
+magnitude. Then, as these weights are considered unimportant we do not update them and therefore
+we remove the gradients that correspond to those weights. Note that unlike in the magnitude pruning,
+we do not remove those weights from the model.
+
+3.3       Combined DP-SSGD
+
+Having described the two tools in the previous sections, we combine them to form the DP-SSGD
+(differentially-private sparse stochastic gradient descent) algorithm.
+Pre-pruning and gradient-dropping may be applied together to reinforce the specification of the DP
+training and decrease the rate of redundancies in the model during the training. The two tools are
+used subsequently in the process. First, the network is pruned with a given pre-pruning procedure
+and the pre-pruning rate πpi ∈ [0, 1]. The indices of the pre-pruned weights, Ipp are permanently
+stored-away resulting in a model with a smaller set of effective parameters. Secondly, the remaining
+model is trained with DP-SGD, where gradient-dropping is applied. At every iteration, given pruning
+rate πgd ∈ [0, 1], a different set of indices Igd is selected. Then the indices described by Ipp and Igd
+are combined as the gradients removed Irm and only the remaining gradients I ∖ Irm are applied at
+every step
+
+      1
+    While we are updating only selected gradients and zero-ing out unselected gradients, Aji and Heafield
+[2017] carry residuals which are added to the next gradient, before dropping again.
+
+
+                                                    5
+3.4   Discussion on the benefits of reducing the gradient space in the DP-training
+
+As a result of removing gradients at every step, the set of non-zero values decreases, and thereby the
+norm of the gradient set, which is of paramount importance for the effective differentially-private
+training. Smaller gradient norm benefits the DP-training in two crucial ways. Firstly, notice that
+decreasing the size of the gradients will be clipped only if ∣∇C [Is , b]∣ > C. Moreover, they are
+clipped proportionally to the value ∣∇ [I
+                                      C
+                                          s ,b]∣
+                                        C
+                                                 , therefore a small gradient norm results in less clipping.
+Reducing the parameter size results in decreasing the norm and preserving larger gradient values. In
+other words, we trade off small gradients for keeping the large signal.
+Whether we use the full-size gradients or the gradients of selected gradients, if we use the same
+clipping norm C, the sensitivity of the sum of the gradients in both cases is simply C. However,
+adding noise to a vector of longer length (when we do not select weights) has a worse signal-to-noise
+ratio than adding noise to a vector of shorter length (when we do select weights).
+Moreover, since the neural network models are typically over-parameterized and contain a high level
+of redundancy, we observe that dropping a large portion of gradients does not hamper the training.
+This means the length of Is can be significantly smaller than the length of I. This is useful in reducing
+the effective sensitivity of the sum of the gradients.
+We then update the parameter values for those selected using DP-SGD:
+                                                    ηt ⎡⎢                  ⎤
+                                                                           ⎥
+                      θ (t+1) [Is ] = θ̂ (t) [Is ] − ⎢ ∑ ∇C [Is , b] + σCζ ⎥ ,                          (4)
+                                                    B ⎢⎣b∈B(t)             ⎥
+                                                                           ⎦
+where ζ ∼ N (0, I). For the parameters corresponding to the non-selected gradients indicated by Ins ,
+we simply do not update the values for them, by
+                                        θ (t+1) [Ins ] = θ (t) [Ins ].                                  (5)
+We finally update the parameter values to the new values denoted by θ (t+1) . We repeat these steps
+until convergence. This algorithm called, differentially private sparse stochastic gradient descent
+(DP-SSGD) is given in Algorithm 1. Note that the sub-algorithms, Grad-Drop and Pre-Prune are
+in Appendix. In the Experiments section we explore the two proposed tools, pre-pruning and
+gradient-dropping, and trade-offs between them in the form of DP-SSGD.
+
+Algorithm 1 DP-SSGD
+Require: Dataset D, pruning rates πpp , πgd for pre-pruning and grad-dropping, norm clipping
+   hyperparameter Cpp , Cgd for pre-pruning (DP-SNIP only) and grad-dropping, ϵ, δ values for
+   pre-pruning and grad-dropping, indices of weights (parameterers) I.
+Ensure: Differentially private model gradients (parameters)
+ 1:
+ 2: function DP-SGD(σ, C, ∇, B)
+ 3:    We compute the average gradient matrix: g = B1 ∑Sb=1 ∇[∶, b], where b ∈ B.
+ 4:    We ensure ∥∇[Is ]∥2 ≤ C by clipping the L2-norm by C.
+ 5:    We privatize the gradients in the selected index set, ∇ ← ∇[Is ] + n, where n ∼ N (0, σ 2 C 2 I).
+          return ∇
+ 6: end function
+ 7:
+ 8: function DP-S PARSE -SGD
+ 9:    Ipp , ϵpp ← P RE - PRUNE(πpp , Cpp ),
+10:    Calculate privacy parameter σ from ϵgd , where ϵgd = ϵ − ϵpp if DP-SNIP and ϵ otherwise
+11:    for batch B ∈ D do
+12:         Igd ← G RAD - DROP(πgd , Cgd )
+13:         Irm ← Ipp ∪ Igd
+14:         I ← ∇[Irm ] = 0
+15:         ∇DP −SSGD ← DP-SGD
+16:    end for
+          return ∇DP −SSGD
+17: end function
+
+
+
+                                                      6
+4     Related Work
+
+Recently, there has been a flurry of efforts on improving the performance of DP-SGD in training
+large-scale neural network models. These efforts are made from a wide range of angles, as described
+next. For instance, Lyu [2021] developed a sign-based DP-SGD approach called DP-SignSGD
+for more efficient and robust training. Papernot et al. [2021] replaced the ReLU activations with
+the tempered sigmoid activation to reduce the bias caused by gradient clipping in DP-SGD and
+improved its performance. Furthermore, Shamsabadi and Papernot [2022] suggested modifying the
+loss function to promote a fast convergence in DP-SGD. Cheng et al. [2021] developed a paradigm
+for neural network architecture search with differential privacy constraints, while Wang and Gu
+[2019] a gradient hard thresholding framework that provides good utility guarantees. Liu et al. [2021]
+proposed a grouped gradient clipping mechanism to modulate the gradient weights. Klause et al.
+[2022] suggested a simple architectural modification termed ScaleNorm by which an additional
+normalization layer is added to further improve the performance of DP-SGD.
+De et al. [2022] proposed simple techniques like weight standardization in convolutional layers,
+leveraging data augmentation and parameter averaging, which significantly improve the performance
+of DP-SGD. De et al. [2022] also shows that non-private pre-training on public data, followed by
+fine-tuning on private datasets yields outstanding performance.
+The transfer learning idea we use in our work also has been a popular way to save the privacy budget
+in DP classification. For instance, Tramer and Boneh [2021] suggested transferring features learned
+from public data to classify private data with a minimal privacy cost. Luo et al. [2021] developed an
+architecture that consists of an encoder and a joint classifier, where these are pre-trained with public
+data and then fine-tuned with private data. When fine-tuning these models, Luo et al. [2021] also used
+the idea of neural network pruning to sparsify the gradients to update using DP-SGD. Our method is
+more general than that in Luo et al. [2021] in that we sparsify the gradients given any architecture,
+while Luo et al. [2021] focuses on the particular architecture they introduced and specific fine-tuning
+techniques for the architecture.
+Many attempts which take advantage of public data have improved the baseline performance. A recent
+work improved the accuracy of a privately trained classifier (ResNet-20) for CIFAR10 from 37% to
+60% accuracy at ϵ = 2 Yu et al. [2021a]. Existing works for reducing the dimension of gradients in
+DP-SGD also use public data for estimating the subspaces with which the dimension of the gradients
+are reduced Kairouz et al. [2021], Zhou et al. [2020], Yu et al. [2021a,b]. Zhu and Blaschko [2021]
+suggested a random selection of gradients to reduce the dimensionality of the gradients to privatize
+in DP-SGD. Unlike these works, we also reduce the dimension of the gradients by selecting the
+gradients on the magnitude of each weight or weight, inspired by neural network pruning. While
+Zhu and Blaschko [2021] proposed to freeze the parameters progressively, we combine two tools,
+pre-pruning and gradient-dropping to improve the performance.
+
+
+5     Experiments
+
+The experiments are performed on three network architectures, WideResnet 16-4, WideResnet 28-10,
+and Resnet50, and three datasets CIFAR-10, CIFAR-100 and Imagenet.
+
+5.1   Ablation study: Pre-pruning
+
+In the first experiment, we compare three pre-pruning methods presented in Sec.3, random, DP-SNIP,
+and Synflow. The three methods represent three different paradigms in terms of differentially private
+pre-pruning. DP-SNIP requires privatization of the pre-pruning procedure, which Synflow looks at
+the information flow within network but does not involve the training data. Similarly, random does
+not look at any data structures but arbitrarily selects the structure of the pre-pruned network, thereby
+does not require privatization, either.
+The results can be seen in Fig. 1. While random and Snip-DP-based pre-pruning performs better for
+smaller pruning rates, Synflow outperforms other benchmarks when the rates are higher. Moreover,
+with the increasing pruning rate, Synflow pre-pruning function has a positive correlation and overall
+the highest accuracy among the tested methods which is the most desirable for the DP-training.
+
+
+                                                   7
+Figure 1: Comparison of pre-pruning methods            Figure 2: Comparison of grad-dropping meth-
+on WideResnet-16-4 trained on CIFAR-10                 ods on WideResnet-16-4 trained on CIFAR-10.
+
+
+
+5.2   Ablation study: Gradient-dropping during DP-SGD
+
+In the second ablation study, we compare two modes of selection of gradients at every training
+iteration, random selection and selection based on the magnitude of the parameters. The study is
+performed on WideResnet-16-4 and CIFAR-10 datasets. The varying parameter is the pruning rate
+p ∈ [0, 1) (notice we cannot remove all the parameters within a layer to prevent the layer’s collapse)
+which specifies the fraction of parameters dropped at every layer.
+In the case of random selection, given the pruning rate πgd we select the binary mask for each layer
+where the set of πgd ∗ ∣I∣ indices is selected uniformly at random. In the case of magnitude pruning,
+in every iteration, we sort the parameter values of every layer and drop the gradients computed with
+respect to the smallest parameter values.
+In this ablation study, we only study dropping the gradients during training and the network is not
+pre-pruned and retains the original size. The results can be seen in Fig. 3. For both random and
+magnitude modes, the figure shows that with the increasing pruning rate, the accuracy is also rising.
+Both methods perform similarly with a slight edge towards random selection.
+
+
+
+5.3   Combining into DP-SSGD
+
+Finally, to benefit from both findings, we combine two methods, pre-pruning and grad-dropping into
+a complete DP-SSGD method. In the first step, we pre-prune the network to obtain a smaller version
+of the original model. Subsequently, we perform training on the pruned network. In the second step,
+some of the gradients of the pruned network are dropped during training. As a result of the step
+procedure, we attempt to optimize the space of updated parameters in a way that takes advantage of
+both methods, one could summarize, the best of two worlds.
+Fig. 3 summarizes the results on a three-dimensional plane where we vary both the pre-pruning rate
+and grad dropping rate. Notice that the axis where the pre-pruning rate is 0 and the grad-dropping
+rate is 0 describes two particular cases where only grad-dropping or only pre-pruning is applied (the
+cases described in two ablation subsections). The results show a form trade-off between pre-pruning
+and gradient-dropping in form of the diagonal (indicated by red rises) which let us conclude that
+it is preferably to combine small pre-pruning rate with high-gradient-dropping rate or vice versa.
+Moreover, both high pre-pruning and gradient-dropping rates are preferable to both low rates. Fig.
+3(top) shows in two dimensions the benefits of combining the two two tools. In the case of pre-
+pruning and gradient-dropping we show the base rates, in the case of combined version the base rate
+corresponds to the pre-prune rate which is combined with best performing gradient-dropping rate.
+Let us now that the combined version obtains overall the highest accuracy given all the benchmarks.
+These results are summaried in the next subsection where we compare the best results with each other
+and those existing in the literature.
+
+
+                                                  8
+                                                                       Figure 3: (left) The effect of
+                                                                       varying pre-pruning rate and
+                                                                       gradient-dropping rate on ac-
+                                                                       curacy. (top) Combing pre-
+                                                                       pruning and grad-drop versus
+                                                                       each of them in isolation.
+
+
+6      Comparison
+In the case of training from scratch, we compare the benchmarks on two datasets, CIFAR-10 and
+Imagenet on the WideResnet 16-4 and Resnet-50. We also perform experiments on networks pre-
+trained on Imagenet (which is considered to be public data). In this case, we use WideResnet 28-10,
+which is subsequently trained CIFAR-10 and CIFAR-100 (here considered to be private data).
+The results can be seen in Table 1 (no public data) and Table 2 (public data). We use De et al. [2022]
+as the baseline and implement the tools presented in this paper. We may see that both pre-pruning
+and grad-dropping on their own improve the results but when jointly used the improvements are the
+highest. We report the mean accuracies over five runs. Let us note that the higher levels of privacy
+(when the epsilon is smaller) the benefits of sparsifying the gradient are more visible.
+
+                               CIFAR-10                 Imagenet          CIFAR-10        CIFAR-100
+                       ϵ=1       ϵ=2      ϵ=4         ϵ = 0.5   ϵ=1          ϵ=1             ϵ=1
+    DP-SSGD            57.45    64.03     68.89        2.64     6.78         94.84           67.74
+    Pre-pruning        57.36    63.67     68.62        2.61     6.42         94.75           68.64
+    Grad-dropping      57.20    63.43      68.7        2.55     6.21         94.69           65.68
+    De et al. [2022]   56.8     63.49     68.58        2.43     6.09         94.65           67.40
+
+Table 1: Left two columns: CIFAR-10 / WideResnet 16-4 and Imagenet / Resnet-50 trained from
+scratch. Right two columns: CIFAR-10 and CIFAR-100 / WideResnet 28-10 pre-trained on Imagenet.
+The top-1 accuracy mean over five independent runs. For standard deviations please refer to Appendix
+                                                  .
+
+
+7      Conclusion
+As achieving high accuracies for large neural network trained in a differentially private manner
+remains difficult, we propose gradient-sparsifying algorithm, DP-SSGD to facilitate DP-training. The
+algorithm consists of two tools, pre-pruning and gradient-dropping, which can be applied each on
+their own or in combination. As a result, DP-SSGD makes the DP-training more efficient, and, due to
+the shown improvements, it casts lights on redundancies in training neural network in DP-fashion.
+
+
+
+
+                                                  9
+8   Societal impact
+Differential privacy aims to build models by ensuring the privacy of the data it was trained on. The
+inherent trade-off between privacy and accuracy is difficult to overcome but DP-SSGD aims to
+facilitate this arduous task and produce models which are both accurate and private. That being said,
+a common (δ, ϵ) definition that we utiize in this paper allows for a small controlled privacy leakage.
+Moreover, we also partially rely on public data which not always may be available.
+
+
+
+
+                                                 10
+A     Pre-prune and Grad-drop algorithms
+
+
+Algorithm 2 DP-Pre-Prune
+Require: A base model with parameter indices I, pre-pruning rate πpp , criterion: ← Random,
+   Synflow, DP-SNIP, (if DP-SNIP) dataset D, clipping norm Cp , privacy parameters, ϵp and δp .
+Ensure: Pre-pruned network
+ 1:
+ 2: function DP-P RE - PRUNE(Base model, criterion, πpp , D, Cp , ϵp , δp )
+ 3:     if criterion == Random then
+ 4:          Ipp ← Remove parameters uniformly at random with pruning rate πpp
+ 5:     else if criterion == Synflow then
+ 6:          Ipp ← Remove parameters based on Eq. 2 with pruning rate πpp
+ 7:     else if criterion == DP-SNIP then
+ 8:          Ipp ← DP-SNIP(πpp , D, Cp , ϵp , δp )
+ 9:     end if
+10: return model pre-pruned indices Ipp
+11: end function
+12:
+13: function DP-SNIP(pp , D, Cp , ϵp , δp )
+14:     Require: Loss function L, Connectivity indicator c, connection j
+15:     θ← Ð Initialization
+16:     gj (θ; D) ← Ð ∂L(c⊙θ;D)
+                          ∂c j
+                                ∣ , ∀j ∈ {1, ..., m}           ▷ Effect of connection j on the loss
+                                 c=1
+                                        σCp
+17:     g̃j ←
+            Ð B1 clipCp (gj (w; D)) +    B
+                                            ξ,   ∀j ∈ {1, ..., m}                          ▷ B = ∣D∣
+               ∣g̃ ∣
+18:     sj ←             ∀j ∈ {1, ..., m}
+           Ð ∑m j ∣g̃j ∣ ,                                                   ▷ Connection sensitivity
+              k=1
+19:    ŝ ←
+          Ð SortDescending(s)
+20:    cj ←Ð 1[sj − sˆκ ≥ 0], ∀j ∈ {1, ..., m}                  ▷ Pruning: choose the top connections
+21:    θ∗ ←Ð argminθ∈Rm L(c ⊙ θ; D)                                                ▷ Regular training
+22:    θ∗ ←Ð c ⊙ θ∗
+         return θ∗
+23: end function
+
+
+
+
+Algorithm 3 Grad-Drop
+Require: (Possibly pre-pruned) model with corresponding indices I. gradient-dropping rate πgd ,
+   criterion ← Random, Magnitude.
+Ensure: Indices to drop (or keep) in updating
+ 1:
+ 2:
+ 3: function S ELECT- INDICES(C, criterion, weights)
+ 4:     if criterion == Random then
+ 5:          Ins ← πgd ⋅ len(I) indices of I, selected uniformly at random
+ 6:     else if criterion == Magnitude then
+ 7:          Ias ← argsort(weights)
+ 8:          Ins ← bottom πgd ⋅ len(I) indices of Ias
+ 9:     end if
+10:     Is ← I ∖ Ins
+11: return Ins , Is
+12: end function
+
+
+Figure 4: Grad-drop algorithm. The indices for dropping gradients are selected at every iteration. As
+the weights in each training step are already DP, selecting indices based on the magnitude does not
+incur privacy loss.
+
+
+                                                   11
+B    Code
+Please find the anonymized repository under this link, https://anonymous.4open.science/r/dp-ssgd1/
+
+
+C     Further details on SNIP
+To elaborate on the paragraph ‘Pre-pruning with SNIP‘ in Sec. 3.1 we should note that the connection sensitivity
+cj should be a binary value where the binary value 1 stands for connection j being active. Then to take derivative,
+this constraint is allow to be relaxed so that cj can take any real value between (0,1). The derivative is an
+approximation of the effect in loss of removing connection j. Once the sensitivity is computed, only the top-k
+connections are retained, where k denotes the desired number of non-zero weights. The remaining connections
+form the pruned network. By removing the least sensitive connections, SNIP retains the connections that have a
+higher impact on the loss function, leading to a pruned network with minimal loss in accuracy. However, unlike
+random and SynFlow pre-pruning that do not necessitate data access, SNIP pruning requires a mini-batch of
+data for computing the connection sensitivity.
+
+
+
+
+                                                       12
+D    Ablation study of pre-pruning masks on (non-private) SGD training
+
+
+
+
+Figure 5: Top-1 accuracies with standard deviation across 5 runs of WRN16-4 on CIFAR 10 (left),
+CIFAR 100 (right) training from scratch with non-dp SGD and various pruning methods. ϵ stands for
+DP-SNIP pruning with (ϵ, δ = 10e − 5) privacy guarantee. (GPU: RTX A4000, Total runtime: ≈24h
+for each dataset)
+
+
+We can see that the epsilon does not affect the quality of the mask that much. Therefore, we select a smaller
+epsilon so that we do not much of our privacy budget for mask selection, and instead use it for DP training.
+SynFlow pruning demonstrates superior performance across the majority of pruning rates.As the pruning rate
+increases, the performance disparity between SynFlow and the other two methods becomes more pronounced.
+The accuracy of DP-SNIP and random pruning experience a significant decline, whereas SynFlow maintains
+superior accuracy levels.
+
+
+
+E    Standard deviations for the tables in the main text
+
+Here we present the same tables as in Table 1 in the Sec. 6. The tables presented in the main paper include the
+mean accuracy over five runs. Here, we also include the information about standard deviations.
+
+
+
+                                                              CIFAR-10
+                                       ϵ=1                  ϵ=2                 ϵ=4
+             DP-SSGD                   57.45     (0.23)    64.03     (0.19)     68.89    (0.27)
+             Pre-pruning               57.36     (0.49)    63.67     (0.17)     68.62    (0.25)
+             Grad-dropping             57.20     (0.34)    63.43     (0.15)      68.7    (0.31)
+             De et al. [2022]           56.8     (0.21)    63.49     (0.11)     68.58    (0.22)
+
+Table 2: CIFAR-10 / WideResnet 16-4 trained from scratch, GPU time: 13 days per one run for ϵ = 4
+(which includes the collection of results for lower ϵ)
+
+
+
+                                                      13
+                                                                    Imagenet
+                                                   ϵ = 0.5                    ϵ=1
+                          DP-SSGD                   2.64        (0.22)         6.78         (0.18)
+                          Pre-pruning               2.61        (0.15)         6.42         (0.17)
+                          Grad-dropping             2.55        (0.14)         6.21         (0.19)
+                          De et al. [2022]          2.43        (0.17)         6.09         (0.11)
+
+    Table 3: Imagenet / Resnet-50 trained from scratch, GPU time: 10 days per one run for ϵ = 1
+
+
+                                                    CIFAR-10                     CIFAR-100
+                                                  ϵ=1                           ϵ=1
+                       DP-SSGD                   94.84        (0.16)            67.74        (0.31)
+                       Pre-pruning               94.75        (0.14)            68.64        (0.28)
+                       Grad-dropping             94.69        (0.04)            65.68        (0.64)
+                       De et al. [2022]          94.65        (0.03)            67.40        (0.22)
+
+Table 4: CIFAR-10 / WRN-28-10 pre-trained on Imagenet, GPU time: 4 days per one run for ϵ = 1
+
+
+F    Detailed results for various pre-pruning and grad-dropping rates of the
+     DP-SGD training
+
+In this section, we present detailed numerical results presented visually in Fig. 3 in the main text. The training
+was performed from scratch with CIFAR-10 on WideResnet 16-4. The details include both accuracy and standard
+deviation.
+The numbers in bold are the highest accuracies for given pre-pruing level selected among different grad-dropping
+pruning rates. They correcpond to red peaks in Fig. 3. Correspondingly, the numbers in italics are the lowest
+accuracies for given pre-pruning rates and they are represented by blue troughs in Fig. 3. Please also refer to Sec.
+5.3 in the main text.
+  pre-prune ↓
+ grad-drop →        0.0        0.1      0.2       0.3         0.4       0.5           0.6       0.7      0.8      0.9
+      0.00         56.00     56.49    57.10     56.71      55.74       56.84     57.14         56.92    57.20    57.13
+                   (0.55)    (0.16)   (0.05)    (0.22)     (0.63)      (0.37)    (0.27)        (0.09)   (0.73)   (0.12)
+      0.10         56.23     56.62    57.09     56.74      56.38       56.36     57.06         56.93    57.02    56.57
+                   (0.68)    (0.22)   (0.55)    (0.43)     (0.16)      (0.59)    (0.07)        (0.13)   (0.24)   (0.33)
+      0.20          55.8      57.1     56.8     56.52      56.74       56.96     56.96         57.47    56.89    56.56
+                   (0.35)    (0.77)   (0.33)    (0.71)     (0.2)       (0.31)    (0.89)        (0.26)   (0.08)   (0.75)
+      0.30         56.67     57.09    56.24     55.94      55.83       57.45     55.91          56.5     56.8    57.03
+                   (0.36)    (0.24)   (0.45)    (0.14)     (0.47)      (0.09)    (0.34)        (0.70)   (0.31)   (0.24)
+      0.40         56.55     56.53    57.08      57.3      57.27       56.28     56.48          56.8     56.2    55.87
+                   (0.93)    (0.54)   (0.31)    (0.29)     (0.33)      (0.38)    (0.22)        (0.49)   (0.14)   (0.72)
+      0.50         56.92     56.12    56.11     56.37      56.68       56.51     56.89         57.08    56.52    57.04
+                   (0.29)    (0.12)   (0.25)    (1.15)     (0.62)      (0.2)     (0.54)        (0.88)   (0.29)   (0.01)
+      0.60         56.6      56.73    56.66     56.28      56.42       57.14     56.34         57.32    56.76    56.32
+                   (0.8)     (0.44)   (0.25)    (0.62)     (0.4)       (0.52)    (0.48)        (0.21)   (0.38)   (0.37)
+      0.70         56.71     57.37    56.73     56.62      56.05       56.34     57.19         56.76    56.17    57.28
+                   (0.46)    (0.74)   (0.27)    (0.35)     (0.33)      (0.51)    (0.79)        (0.49)   (0.57)   (0.24)
+      0.80         56.66     57.15     56.8     56.41      57.18       56.94     56.48         56.69    56.68     56.7
+                   (0.52)    (0.41)    (1.2)    (0.4)      (0.29)      (0.27)    (0.05)        (0.8)    (0.74)   (0.32)
+      0.90         57.06     57.04    56.48     56.92      56.75       56.62     56.46          56.4    56.47    57.32
+                   (0.49)    (0.12)   (0.59)    (0.07)     (0.43)      (0.3)     (0.32)        (0.19)   (0.41)   (0.4)
+
+
+                                                         14
+G    Detailed results for various pruning rates of the DP-SGD training of the
+     pre-trained network
+Here, we present detailed results for varying pre-pruning and grad-dropping rates for WideResnet 28-10 pre-
+trained with Imagenet and trained on CIFAR-10 and CIFAR-100. The best results are presented in Table 1 in the
+main text. Here we do not combine the two. The results are shown in Table 5.
+
+              pruning methods       Sparsity    CIFAR10                 CIFAR100
+              base (no pruning,
+              De et al. [2022])        0.0         94.65      (0.18)        67.4       (0.31)
+                Pre-pruning            0.2         94.75      (0.14)       67.64       (0.28)
+                 (Synflow)             0.4         94.60      (0.13)       67.15       (0.40)
+                                       0.6         94.69      (0.12)       67.03       (0.47)
+                                       0.8         94.35      (0.20)       66.48       (0.37)
+               Grad-dropping           0.2         94.69      (0.04)       65.85       (0.64)
+                 (Random)              0.4         94.30      (0.08)       62.84       (0.10)
+                                       0.6         94.05      (0.10)       58.08       (0.60)
+                                       0.8         92.81      (0.24)       47.56       (1.50)
+
+Table 5: Test results on CIFAR10 and CIFAR100 with WRN28-10 pretrained on Imagenet (down-
+sampled to 32 x 32). We report the median accuracy across 4 runs followed by standard deviation.
+Privacy budget for training are fixed at (ϵt = 1, δ = 1e − 5) (GPU: NVIDIA Tesla V100 16GB, Runtime:
+3-4 days for each run)
+
+
+
+
+                                                    15
+References
+Martin Abadi, Andy Chu, Ian Goodfellow, H. Brendan McMahan, Ilya Mironov, Kunal Talwar, and Li Zhang.
+ Deep learning with differential privacy. In Proceedings of the 2016 ACM SIGSAC Conference on Computer
+ and Communications Security, CCS ’16, page 308–318, New York, NY, USA, 2016. Association for Com-
+ puting Machinery. ISBN 9781450341394. doi: 10.1145/2976749.2978318.
+
+Alham Fikri Aji and Kenneth Heafield. Sparse communication for distributed gradient descent. In Proceedings of
+  the 2017 Conference on Empirical Methods in Natural Language Processing, pages 440–445, Copenhagen,
+  Denmark, September 2017. Association for Computational Linguistics. doi: 10.18653/v1/D17-1045. URL
+  https://aclanthology.org/D17-1045.
+
+Borja Balle, Leonard Berrada, Soham De, Jamie Hayes, Samuel L Smith, and Robert Stanforth. JAX-Privacy:
+  Algorithms for privacy-preserving machine learning in jax, 2022. URL http://github.com/deepmind/
+  jax_privacy.
+
+Anda Cheng, Jiaxing Wang, Xi Sheryl Zhang, Qiang Chen, Peisong Wang, and Jian Cheng. DPNAS: neural
+  architecture search for deep learning with differential privacy. CoRR, abs/2110.08557, 2021. URL https:
+  //arxiv.org/abs/2110.08557.
+
+Soham De, Leonard Berrada, Jamie Hayes, Samuel L Smith, and Borja Balle. Unlocking high-accuracy
+  differentially private image classification through scale. arXiv preprint arXiv:2204.13650, 2022.
+
+Cynthia Dwork and Aaron Roth. The algorithmic foundations of differential privacy. Found. Trends Theor.
+  Comput. Sci., 9:211–407, August 2014. ISSN 1551-305X. doi: 10.1561/0400000042. URL http://dx.
+  doi.org/10.1561/0400000042.
+
+Cynthia Dwork, Krishnaram Kenthapadi, Frank McSherry, Ilya Mironov, and Moni Naor. Our data, ourselves:
+  Privacy via distributed noise generation. In Annual International Conference on the Theory and Applications
+  of Cryptographic Techniques, pages 486–503. Springer, 2006.
+
+Jonathan Frankle and Michael Carbin. The lottery ticket hypothesis: Finding sparse, trainable neural networks.
+  arXiv preprint arXiv:1803.03635, 2018.
+
+Peter Kairouz, Mónica Ribero, Keith Rush, and Abhradeep Thakurta. Fast dimension independent private
+  adagrad on publicly estimated subspaces, 2021.
+
+Helena Klause, Alexander Ziller, Daniel Rueckert, Kerstin Hammernik, and Georgios Kaissis. Differentially
+  private training of residual networks with scale normalisation, 2022. URL https://arxiv.org/abs/2203.
+  00324.
+
+Alexey Kurakin, Shuang Song, Steve Chien, Roxana Geambasu, Andreas Terzis, and Abhradeep Thakurta.
+  Toward training at imagenet scale with differential privacy, 2022. URL https://arxiv.org/abs/2201.
+  12328.
+
+Si Kai Lee, Luigi Gresele, Mijung Park, and Krikamol Muandet. Private causal inference using propensity
+   scores. CoRR, abs/1905.12592, 2019. URL http://arxiv.org/abs/1905.12592.
+
+Haolin Liu, Chenyu Li, Bochao Liu, Pengju Wang, Shiming Ge, and Weiping Wang. Differentially private
+  learning with grouped gradient clipping. In ACM Multimedia Asia, MMAsia ’21, New York, NY, USA,
+  2021. Association for Computing Machinery. ISBN 9781450386074. doi: 10.1145/3469877.3490594. URL
+  https://doi.org/10.1145/3469877.3490594.
+
+Zelun Luo, Daniel J. Wu, Ehsan Adeli, and Li Fei-Fei. Scalable differential privacy with sparse network
+  finetuning. In 2021 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages
+  5057–5066, 2021. doi: 10.1109/CVPR46437.2021.00502.
+
+Lingjuan Lyu. Dp-signsgd: When efficiency meets privacy and robustness, 2021.
+
+Nicolas Papernot, Abhradeep Thakurta, Shuang Song, Steve Chien, and Úlfar Erlingsson. Tempered sigmoid
+  activations for deep learning with differential privacy. Proceedings of the AAAI Conference on Artificial
+  Intelligence, 35(10):9312–9321, May 2021. URL https://ojs.aaai.org/index.php/AAAI/article/
+  view/17123.
+
+Ali Shahin Shamsabadi and Nicolas Papernot. Losing less: A loss for differentially private deep learning, 2022.
+  URL https://openreview.net/forum?id=u7PVCewFya.
+
+
+                                                     16
+Hidenori Tanaka, Daniel Kunin, Daniel L. K. Yamins, and Surya Ganguli. Pruning neural networks
+  without any data by iteratively conserving synaptic flow. In Hugo Larochelle, Marc’Aurelio Ran-
+  zato, Raia Hadsell, Maria-Florina Balcan, and Hsuan-Tien Lin, editors, Advances in Neural Information
+  Processing Systems 33: Annual Conference on Neural Information Processing Systems 2020, NeurIPS 2020,
+  December 6-12, 2020, virtual, 2020. URL https://proceedings.neurips.cc/paper/2020/hash/
+  46a4378f835dc8040c8057beb6a2da52-Abstract.html.
+
+Florian Tramer and Dan Boneh. Differentially private learning needs better features (or much more data). In
+   International Conference on Learning Representations, 2021. URL https://openreview.net/forum?
+   id=YTWGvpFOQD-.
+
+Lingxiao Wang and Quanquan Gu. Differentially private iterative gradient hard thresholding for sparse learning.
+  In 28th International Joint Conference on Artificial Intelligence, 2019.
+
+Yu-Xiang Wang, Borja Balle, and Shiva Prasad Kasiviswanathan. Subsampled rényi differential privacy and
+  analytical moments accountant. PMLR, 2019.
+Da Yu, Huishuai Zhang, Wei Chen, and Tie-Yan Liu. Do not let privacy overbill utility: Gradient embedding
+  perturbation for private learning. In ICLR, 2021a. URL https://openreview.net/forum?id=7aogOj_
+  VYO0.
+Da Yu, Huishuai Zhang, Wei Chen, Jian Yin, and Tie-Yan Liu. Large scale private learning via low-
+  rank reparametrization. In Marina Meila and Tong Zhang, editors, Proceedings of the 38th International
+  Conference on Machine Learning, volume 139 of Proceedings of Machine Learning Research, pages 12208–
+  12218. PMLR, 18–24 Jul 2021b. URL https://proceedings.mlr.press/v139/yu21f.html.
+
+Yingxue Zhou, Zhiwei Steven Wu, and Arindam Banerjee. Bypassing the ambient dimension: Private SGD
+  with gradient subspace identification. CoRR, abs/2007.03813, 2020. URL https://arxiv.org/abs/2007.
+  03813.
+
+Junyi Zhu and Matthew B. Blaschko. Differentially private SGD with sparse gradients. CoRR, abs/2112.00845,
+  2021. URL https://arxiv.org/abs/2112.00845.
+
+
+
+
+                                                     17
+

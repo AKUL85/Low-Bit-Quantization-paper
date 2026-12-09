@@ -1,0 +1,1170 @@
+                                         Detectability without Interference: Efficient Canary Design for
+                                                          Privacy Auditing in One Run
+                                                          Mathieu Dagréou1∗, Valentin Dorseuil2†, Mohammad Yaghini3 ,
+                                                                     Nicolas Papernot3,4 , Aurélien Bellet1
+                                                                   1
+                                                                       PreMeDICaL team, Inria, Idesp, Inserm, Univ. de Montpellier
+arXiv:2605.27292v3 [cs.LG] 15 Oct 2026
+
+
+
+
+                                                                       2
+                                                                           DI ENS, École normale supérieure, Université PSL, CNRS
+                                                                                  3
+                                                                                      University of Toronto & Vector Institute
+                                                                                                      4
+                                                                                                          Inria
+
+
+
+
+                                                                                                    Abstract
+                                                    Privacy auditing aims to empirically assess privacy leakage in machine learning models using
+                                                membership inference attacks (MIAs), and to derive lower bounds on differential privacy (DP)
+                                                parameters. Standard privacy auditing inserts a sensitive sample (a canary) into many (≫ 100)
+                                                randomized training runs, requiring the auditor to detect whether it was included in each run. In one-
+                                                run auditing, many canaries are included in a single training run, avoiding the high computational
+                                                cost of multi-run approaches. However, recent theory shows that canaries can interfere with one
+                                                another, reducing per-canary MIA scores and thereby weakening the audit power. We propose IBIS,
+                                                a framework that optimizes canaries to maximize their own score while minimizing their impact on
+                                                others. IBIS combines influence-based greedy initialization with bilevel optimization, introducing a
+                                                novel regularization term that encourages canaries to be orthogonal in embedding space as a proxy
+                                                for reducing interference. We propose an efficient bilevel algorithm that incrementally updates
+                                                a single model at each canary update, avoiding the need to retrain the model from scratch after
+                                                every update. Experiments show that IBIS offers a better performance-cost trade-off than existing
+                                                canary crafting approaches, improving MIA metrics while reducing computational cost by up to
+                                                two orders of magnitude.
+
+
+                                         1      Introduction
+                                         Machine learning models are known to leak information about their training data (Carlini et al., 2019,
+                                         2021; Haim et al., 2022; Nasr et al., 2025; Barbero et al., 2025), motivating the need for privacy auditing.
+                                         A popular approach to assess such leakage is through Membership Inference Attacks (MIAs) (Shokri
+                                         et al., 2017; Carlini et al., 2021; Yeom et al., 2018; Zarifzadeh et al., 2024; Hayes et al., 2025): given a
+                                         data point z and access to a trained model, an adversary attempts to infer whether z was a member of
+                                         the training set, typically by constructing a confidence score derived from the model’s outputs (e.g.,
+                                         based on the loss value at z). In the context of models trained with Differential Privacy (DP) (Dwork
+                                         et al., 2006), one can further use MIA performance to obtain empirical lower bounds on the privacy
+                                         parameters (Ding et al., 2018; Jagielski et al., 2020; Nasr et al., 2021, 2023; Cebere et al., 2025). In
+                                         this sense, privacy auditing complements DP accounting, which derives worst-case upper bounds on
+                                         the same parameters.
+                                             A standard component of privacy auditing consists of inserting “canary” data points into the training
+                                         set, intentionally designed to maximize detectable leakage, and measuring how accurately an adversary
+                                             ∗ Corresponding author: mathieu.dagreou@inria.fr
+                                             † Work done while visiting the Vector Institute.
+
+
+
+
+                                                                                                           1
+can infer whether a given canary was included in or excluded from the training data. The usual multi-run
+auditing approach randomizes the inclusion of a single canary at a time and repeats independent model
+training thousands of times to obtain statistically reliable estimates. This makes auditing prohibitively
+expensive for large-scale scenarios. One-run auditing (Steinke et al., 2023; Mahloujifar et al., 2025;
+Even et al., 2026) instead considers a single training run in which m canaries are independently included
+with probability 1/2. Given the resulting model, an adversary then attempts to infer which canaries
+were included. This approach avoids the need to train a separate model for each randomized canary
+inclusion, substantially reducing the computational cost of privacy auditing.
+    In the black-box setting, where the adversary inserts sample canaries and observes only the final
+model’s outputs, accurately detecting privacy leakage remains challenging (Nasr et al., 2021, 2023). This
+challenge is particularly pronounced in the one-run paradigm, which generally yields weaker empirical
+estimates than multi-run approaches (Keinan et al., 2025; Xiang et al., 2025). Several works (Keinan
+et al., 2025; Xiang et al., 2025; Even et al., 2026) attribute this degradation to interference between
+canaries: the inclusion or exclusion of a canary z ′ can affect the MIA confidence score of another
+canary z, thereby degrading the adversary’s ability to infer the membership of z. This interference
+is particularly strong when canaries are similar, as their effects on the model are correlated. In such
+cases, including z ′ can reduce the model’s sensitivity to z and make its membership harder to detect.
+Bridging the gap with multi-run auditing therefore requires canaries that are both detectable in isolation
+and non-interfering with one another: the MIA score of each canary should change significantly
+depending on its inclusion, but remain largely unaffected by the inclusion of other canaries. Existing
+canary crafting methods designed for one-run auditing (Boglioni et al., 2026) do not explicitly promote
+non-interference, limiting audit power; moreover, they are so expensive that they can effectively negate
+the computational advantage of the one-run paradigm.
+
+Contributions. We propose IBIS, a two-stage method for crafting canary sets for one-run auditing.
+IBIS first uses influence functions (Koh & Liang, 2017) to greedily select training points that are highly
+detectable, as measured by their self-influence, while minimizing pairwise interference, as measured
+by their cross-influence. This provides a strong initialization for subsequent optimization. IBIS then
+refines the canaries through a bilevel optimization objective that jointly promotes detectability and
+orthogonality in representation space, using orthogonality as a tractable proxy for non-interference.
+    A key feature of our formulation is that it avoids evaluating canaries across the exponentially
+many possible subsets of included canaries. Instead, by promoting non-interference, we can compare
+the model trained with all canaries against a fixed reference model, requiring only a single model to
+be maintained throughout the optimization. We exploit this structure to develop an efficient bilevel
+algorithm that incrementally updates the model after each canary update, rather than retraining it
+from scratch at every outer step. This substantially reduces the cost of canary crafting while preserving
+strong attack performance.
+    We evaluate IBIS on WideResNet models trained on CIFAR-10 and CIFAR-100, and on a multilayer
+perceptron trained on MNIST. Our results show that IBIS effectively reduces interference between
+canaries, leading to higher privacy leakage estimates than prior canary crafting methods for one-run
+auditing. At the same time, IBIS is substantially more computationally efficient, reducing the cost of
+canary crafting by up to two orders of magnitude. This efficiency allows the improved audit performance
+to retain the computational advantage of one-run auditing over multi-run approaches.
+
+Related work on canary crafting. Heuristic canary crafting methods are routinely used, such
+as flipping the label of a sample or using a blank image (Nasr et al., 2023). The seminal work of
+Jagielski et al. (2020) introduced the ClipBKD technique, which optimizes the canary for multi-run
+auditing by aligning it with the lowest-variance direction of the training data covariance. Several
+follow-up works also operate primarily in the multi-run setting. Lu et al. (2022) use influence functions
+to design canaries that maximize their effect on model parameters, but instantiate them only for logistic
+regression. More recently, Yaghini et al. (2026) leverage influence functions and bilevel optimization,
+
+
+
+                                                    2
+but optimize a single canary rather than a set. Closest to us, Boglioni et al. (2026) target the one-run
+regime, but do not promote non-interference and require retraining the model at every canary update.
+Yaghini et al. (2026) and Boglioni et al. (2026) both rely on unrolling the training loop, as discussed
+in Section 4.2. In the federated setting, Maddock et al. (2023) craft a canary by penalizing the inner
+products between its gradient and the other clients’ updates, while keeping its gradient norm large. A
+related line of work considers a different threat model where the auditor injects gradients rather than
+data points, enabling tight privacy audits in certain settings (Cebere et al., 2025).
+
+
+2     Background
+2.1    Membership inference and differential privacy
+Membership Inference Attacks (MIAs) (Shokri et al., 2017; Carlini et al., 2022) are privacy attacks in
+which an adversary attempts to infer whether a given data point z was part of the training set of a
+model A(D) trained on dataset D. The adversary computes a score s(A(D), z), for instance based on
+predicted probabilities or loss values, and thresholds it to produce a binary guess. MIAs are classically
+formulated as a hypothesis test where the null hypothesis is that z ∈/ D, yielding standard performance
+metrics such as the Area Under the Curve (AUC) or the True Positive Rate (TPR) at low False Positive
+Rate (FPR) (Carlini et al., 2022): the higher these metrics, the stronger the MIA.
+    Differential Privacy (DP) is the standard framework to quantify the privacy guarantees of randomized
+algorithms (Dwork & Roth, 2014; Dwork et al., 2006). It ensures that the algorithm’s output distribution
+does not change significantly when a single input data point is added or removed.
+Definition 2.1. A randomized algorithm A : D → O satisfies (ϵ, δ)-DP if, for any datasets D, D′ ∈ D
+s.t. D′ = D ∪ {z} or D = D′ ∪ {z}, and for any set O ⊆ O, P[A(D) ∈ O] ≤ eϵ P[A(D′ ) ∈ O] + δ.
+    The parameter ϵ controls the strength of the guarantee, with smaller values providing stronger
+privacy, while δ should be a small constant that allows a negligible probability of failure. At scale, DP
+training is usually performed with DP-SGD (Song et al., 2013; Bassily et al., 2014; Abadi et al., 2016),
+which clips individual gradients and adds Gaussian noise to the update direction.
+    Importantly, DP also limits the success of any MIA (Nasr et al., 2021). MIA-based privacy auditing
+can thus provide empirical lower bounds on DP guarantees, in addition to measuring privacy leakage
+for models without formal privacy guarantees. We next recall the basics of one-run privacy auditing.
+
+2.2    Privacy auditing in one run
+    In one-run auditing (Steinke et al., 2023; Algorithm 1 Auditing in one run (Steinke et al.,
+Even et al., 2026), the auditor has a set C = 2023; Even et al., 2026)
+{z1 , . . . , zm } of canaries. A selection S = {zi :
+                                                      1: Input: Dataset D, audited algorithm A, score
+Ai = 1} is built by drawing Ai ∼ Bernoulli(1/2)
+                                                         function s, canaries C = {z1 , . . . , zm }
+independently for each canary. The model is
+                                                      2: Draw A ∼ Bernoulli(1/2)⊗m .
+then trained on D ∪ S, yielding model parame-
+                                                      3: Compute θ = A(D ∪ {zi : Ai = 1})
+ters θ. A MIA score s(θ, z) is computed for each
+                                                      4: for i = 1, . . . , m do
+canary z ∈ C. This function should be such that
+                                                      5:   Compute the score ŝi = s(θ, zi )
+s(θ, z) is high when z ∈ S and low otherwise.
+                                                      6: end for
+In our experiments, we use the loss-based score
+                                                      7: MIA_perf = TPR@α-FPR (ŝ, A)
+s(θ, z) = −ℓ(θ, z) where ℓ is the training loss (e.g.
+                                                      8: DP_lower_bound = ϵ̂(ŝ, A)
+the cross-entropy loss), which is a simple and
+                                                      9: Output: MIA_perf, DP_lower_bound
+commonly used choice. We do not use stronger
+attacks such as LiRA (Carlini et al., 2022) or RMIA (Zarifzadeh et al., 2024) since they rely on
+shadow models, which is not relevant in the one-run auditing context. The procedure is summarized in
+Algorithm 1.
+
+
+
+                                                   3
+   These scores alongside the ground-truth memberships can then be used for privacy auditing. One
+can compute standard attack performance metrics, such as TPR at low FPR (Carlini et al., 2022):
+                                   P                       P                           
+                                        i 1[ŝ   ≥ τ ] Ai    i 1[ŝ   ≥ τ ] (1 − Ai )
+               TPR@α (ŝ, A) = max         Pi             :     Pi                    ≤α .
+                                               i Ai                 i (1 − Ai )
+                                 τ
+
+
+For DP auditing, following Steinke et al. (2023), we can construct a lower bound of the privacy parameter
+ϵ. To do so, the k+ highest scores are guessed to have been included in the training set, while the k−
+lowest scores are guessed to have been excluded. From these statistics, the auditor can either directly
+estimate a lower bound on ϵ (Steinke et al., 2023), or estimate the Gaussian Differential Privacy (GDP)
+parameter (Dong et al., 2019) for a tighter bound (Nasr et al., 2023; Mahloujifar et al., 2025).
+    Audit quality depends heavily on the choice of canaries. Indeed, the inclusion of a canary should
+strongly affect its own score while minimally affecting others. Influence functions provide a proxy for
+these properties; we will use them to select a good initial set of canaries from the dataset.
+
+2.3     Influence functions
+Influence functions aim at measuring the effect of upweighting a data sample on a model. They were first
+introduced in robust statistics (Hampel, 1974) and then applied in machine learning for various purposes
+such as explainability (Koh & Liang, 2017), or to study the memorization phenomenon in neural networks
+(Feldman & Zhang, 2020; Zhang et al., 2023; Meeus et al., 2025) thanks to the notion of cross and self-
+influence. Recently, the computational cost of influence functions has been reduced so that they can be
+used at scale (Bae et al., 2022; Grosse et al., 2023). Consider a dataset D = {z1 , . . . , zn }, a loss function
+                                                                              ∗
+              Pn of the Empirical Risk Minimization (ERM) problem θ∗ (D) = arg minθ L(θ, D), where
+ℓ and the solution
+            1
+L(θ, D) ≜ n P   i=1 ℓ(θ, zi ). For α > 0 and a data point z, we denote θz (α; D) the model obtained by
+                  n
+solving minθ n1 i=1 ℓ(θ, zi ) + αℓ(θ, z). Since θ∗ (D) = θz∗ (0; D), the difference θz∗ (α; D) − θ∗ (D) can be
+approximated by the Jacobian α∂α θz∗ (0; D). Under strong convexity of the loss function ℓ, the implicit
+                                                                                               −1
+function theorem yields the influence function of z: ∂α θz∗ (0; D) = − ∇2 L(θ∗ (D), D) ∇ℓ(θ∗ (D), z).
+                                                                            
+
+Then, for a measurement function f , substituting the influence function into a first-order Taylor
+expansion yields f (θz∗ (α; D)) ≈ f (θ∗ (D)) + α∇f (θ∗ (D))⊤ ∂α θz∗ (0; D).
+
+
+3     Canary selection by influence optimization
+The work of Yaghini et al. (2026) highlights the value of influence-based initialization for gradient-based
+canary crafting in the multi-run setting. In the one-run setting, however, multiple canaries coexist in
+the same training run, making their mutual interference a key consideration. We therefore use both
+self- and cross-influence to greedily select a set of dataset points that are individually detectable while
+having low mutual interference, and use this set to initialize our subsequent bilevel optimization.
+
+3.1     Cross- and self-influence on MIA scores
+Consider any MIA score function s such that s(θ∗ (D), z) is higher when z ∈ D. To quantify detectability
+and interference, we track how the score of z changes when a point z ′ is removed from D. Applying the
+first-order approximation from Section 2.3 with α = −1/|D| gives s(θ∗ (D), z) − s(θ∗ (D \ {z ′ }), z) ≈
+  1         ′                ′
+|D| Is (z, z ), with Is (z, z ) defined in Definition 3.1.
+
+Definition 3.1 (Self- and cross-influence). The influence of z ′ on the score of z is Is (z, z ′ ) ≜
+∇θ s(θ∗ (D), z)⊤ ∂α θz∗′ (0; D). When z ′ = z, Is (z, z) is the self-influence of z; when z ′ =
+                                                                                              ̸ z, Is (z, z ′ ) is
+the cross-influence of z on z.
+                            ′
+
+
+Remark. Under strongly-convex ERM and the loss-based score s(θ, z) = −ℓ(θ, z), both reduce to
+Is (z, z ′ ) = ∇ℓ(θ∗ (D), z)⊤ [∇2 L(θ∗ (D), D)]−1 ∇ℓ(θ∗ (D), z ′ ). Self-influence Is (z, z) ≥ 0 recovers the
+
+
+                                                        4
+intuition that removing z increases its loss. A positive cross-influence Is (z, z ′ ) > 0 means that removing
+z ′ also increases the loss of z, which creates interference.
+     In the one-run auditing setting, a large Is (zi , zj ) means that the inclusion or exclusion of zj changes
+the score of zi in line 5 of Alg. 1, making its membership harder to infer. This motivates selecting
+canaries with low pairwise cross-influence.
+
+3.2    Greedy search of canary set
+In this section, we introduce the first step of our canary-crafting approach: selecting initial canary can-
+didates from the training set D. These candidates initialize the non-convex gradient-based optimization
+procedure of Section 4.
+    Our selection strategy leverages influence Algorithm 2 Greedy canary selection
+functions to identify a set C = {z1 , . . . , zm } ⊂       1: Input: Dataset D, number of canaries m, number
+D whose elements exhibit high detectability                   of preselected canaries p
+while minimizing mutual interference. Specif- 2: Let D ⊂ D be the p samples with highest self-
+ically, we require that the inclusion of each                 influence.
+canary zi ∈ C can be reliably inferred from its            3: Set C1 = {arg maxz∈D Is (z, z)}
+MIA score s(θ, zi ), and that this score remains           4: for k = 1, . . . , m − 1 do
+largely insensitive to the presence or absence             5:    Set zk+1 = arg maxz∈D\Ck max ′Is (z,z)         ′
+of any other canary zj ∈ C, with zj ̸= zi .                                                        z ∈Ck Is (z,z )
+
+    We use self-influence as a proxy for de-               6:    Update  C  k+1   = C k ∪ {z k+1 }
+                                                           7: end for
+tectability and cross-influence as a proxy for
+                                                           8: Output: Cm
+mutual interference. Consequently, we seek a
+set C in which each canary has high self-influence and low cross-influence with the other selected canaries.
+We only control cross-influence within C, since the remaining points of D are included in every training
+run. Their effect on a canary’s score is therefore constant across runs: they may shift the score, but do
+not cause it to fluctuate. Formally, for canary zi ∈ C, Is (zi , zi ) measures the change in its score induced
+by its own inclusion, whereas Is (zi , zj ) measures the change induced by another canary zj ∈ C \ {zi }.
+                   Is (zi ,zi )
+The ratio maxz ∈C\{z       } Is (zi ,zj )
+                                          therefore captures the canary’s own signal relative to its strongest
+                 j     i
+potential source of interference. This leads to the following combinatorial optimization problem:
+                                      n         X           Is (zi , zi )         o
+                              max       f (C) =                                    .                          (1)
+                           C⊂D,|C|=m                 maxzj ∈C\{zi } Is (zi , zj )
+                                                   zi ∈C
+
+Solving (1) exactly requires evaluating |D|
+                                                     
+                                                   m candidate subsets, which is computationally infeasible.
+Moreover, since f is not submodular, no efficient algorithm with approximation guarantees is known.
+We therefore adopt a greedy heuristic (Papadimitriou & Steiglitz, 1982), summarized in Algorithm 2.
+   The procedure begins with a preselection step: we construct a subset D ⊂ D containing the p
+samples with highest self-influence. This reduces the number of required cross-influence evaluations.
+We then build C iteratively. Given a partial set Ck of size k, the next canary is chosen by maximizing,
+over z ∈ D \ Ck , the ratio max ′Is (z,z)
+                                       Is (z,z ′ ) . This requires computing and storing all pairwise self- and
+                                 z ∈Ck
+
+cross-influences within D, resulting in a p × p score matrix. The computation of the influence functions,
+which involves inverse Hessian-vector products, can be made more efficient in large scale setting by
+leveraging K-FAC approximation of the Hessian (Martens & Grosse, 2015; Bae et al., 2022).
+    As we will see experimentally, this selection provides a good initialization for the gradient-based
+refinement step introduced next, which searches for canaries beyond the training set.
+
+
+4     Gradient-based refinement of canaries
+In this section, we design a bilevel objective function to craft canaries that are highly detectable and
+exhibit low mutual interference. This objective is optimized through a gradient-based method initialized
+
+
+                                                        5
+with the canary set we obtain after the greedy search (Algorithm 2).
+
+4.1     Warm-up: canary interference in least squares regression
+To build intuition, we first consider the simplest setting: least squares regression with two canaries.
+It has the advantage of admitting a closed-form solution. Let D = {zi = (xi , yi )}1≤i≤n denote the
+training set, where xi ∈ Rd represents input features and yi ∈ R the corresponding label. Denoting
+X = (x1 , . . . , xn )⊤ ∈ Rn×d the design matrix and y = (y1 , . . . , yn )⊤ ∈ Rn the target vector, we seek
+θ∗ (X, y) ∈ arg minθ∈Rd 21 ∥Xθ − y∥2 . When n ≥ d and X has full rank, the solution is unique and given
+by θ∗ (X, y) = (X ⊤ X)−1 X ⊤ y.                                                                      
+                                                                                                      X
+     Consider now two canaries zc,1 = (xc,1 , yc,1 ) and zc,2 = (xc,2 , yc,2 ). We define X̃i =               , and
+                                                                                                     xc,i
+       
+        y
+ỹi =       . Let ℓ(θ, zi ) = 12 (yi − θ⊤ xi )2 denote the least square loss. We are interested in quantifying
+       yc,i
+how the inclusion of zc,1 in the training set affects the loss evaluated at zc,2 , i.e., how ℓ(θ∗ (X̃1 , ỹ1 ), zc,2 )
+differs from ℓ(θ∗ (X, y), zc,2 ). The following proposition characterizes this effect.
+Proposition 4.1. Assume that n ≥ d and that the matrix X has rank d. Then we have
+
+                            ℓ(θ∗ (X̃1 , ỹ1 ), zc,2 ) − ℓ(θ∗ (X, y), zc,2 ) = γ x⊤
+                                                                                 c,1 K
+                                                                                       −1
+                                                                                          xc,2 ,                  (2)
+
+where K = X ⊤ X and γ is a scalar that depends on the two canaries and on θ∗ (X, y). Its closed form
+is given in Section A.1.
+    We provide the proof in Section A.1. Equation (2) vanishes as soon as x⊤  c,1 K
+                                                                                    −1
+                                                                                       xc,2 = 0, that is, as
+soon as the two canaries are K -orthogonal. This observation motivates incorporating an orthogonality
+                               −1
+
+constraint into our bilevel objective. While this derivation is specific to least squares, it transfers to
+deep models through their last layer, which fits a linear map on the learned representations. Applying
+Proposition 4.1 at that layer replaces the inputs by the embeddings φθ∗ (x) computed by the preceding
+layers, and K by their Gram matrix. We therefore promote orthogonality in the representation space
+induced by the model, rather than in raw input space.
+
+4.2     Canary optimization as a bilevel optimization problem
+Unlike Section 3, where canaries are selected from a fixed dataset D, we now treat the canary
+samples themselves as optimization variables and formulate a bilevel objective amenable to gradient-
+based optimization. Throughout this section, we slightly abuse notation and write θ∗ ≜ θ∗ (D) and
+θS∗ ≜ θ∗ (D ∪ S) for any set S, where θ∗ (D′ ) ∈ arg minθ L(θ, D′ ).
+    The canaries obtained via Algorithm 2 already exhibit low pairwise cross-influence by construction,
+implying that for any canary z ∈ C and subset S ⊂ C, the score s(θS∗ , z) is approximately determined
+only by whether z ∈ S. Under this approximation, it suffices P    to consider the full inclusion case S = C,
+yielding a simplified distinguishability objective of the form z∈C s(θ∗ , z) − s(θC   ∗
+                                                                                        , z).
+    This objective is meaningful only when interference between canaries remains sufficiently low.
+Algorithm 2 enforces this property at initialization, but subsequent gradient updates may reintroduce
+interference as the inner model and canaries evolve. We therefore introduce a regularizer Rθ∗ (C) that
+preserves this structure throughout the optimization, leading to the following bilevel problem:
+                                                                (
+                       X
+                               ∗          ∗                       θ∗ ∈ arg minθ∈Θ L(θ, D),
+          min Φ(C) ≜        s(θ , z) − s(θC , z) + Rθ∗ (C) s.t.    ∗
+                                                                                                         (3)
+           C
+                       z∈C
+                                                                  θC ∈ arg minθ∈Θ L(θ, D ∪ C).
+
+Building on the intuition from Section 4.1, we define the regularizer in terms of      Prepresentation-
+space orthogonality. Denoting by Cx the inputs of the canaries in C, we set Rθ∗ (C) = λ x,x′ ∈Cx ,x̸=x′ ⟨φθ∗ (x), φθ∗ (x′ )⟩2 ,
+                      ′
+where φθ∗ : Rd → Rd maps each input to its embedding under θ∗ , and λ > 0 trades off between
+
+
+                                                             6
+reducing mutual interference and preserving canary detectability. Using θ∗ rather than θC ∗
+                                                                                             decouples
+the regularizer from the inner optimization problem, which avoids additional complexity. In the bilevel
+                    ∗
+problem (3), only θC   depends on the canary set. The model θ∗ can therefore be computed once in
+                 ∗
+advance, while θC is updated incrementally as C evolves rather than recomputed from scratch, enabling
+amortized bilevel schemes (Ji et al., 2021; Arbel & Mairal, 2022).
+
+4.3    Efficient gradient-based canary crafting
+We now introduce an efficient algorithm to solve the bilevel optimization problem defined in the previous
+section. The optimization is initialized using the canary set obtained from Section 3, and then refined
+via gradient-based updates. To avoid discrete optimization over labels, we keep them fixed throughout
+training and optimize only the canary inputs Cx .
+    To perform gradient-based optimization of Φ, we require its gradient with respect to Cx , denoted by
+∇Cx Φ, which is referred to as the hypergradient in the bilevel optimization literature. Proposition 4.2
+provides an explicit expression for ∇Cx Φ for the case where the inner problem is strongly convex. For a
+canary z = (x, y), the notation ∇x indicates that differentiation is performed with respect to the input
+alone, the label being held fixed.
+Proposition 4.2. Assume that the score function s is differentiable w.r.t. both θ and the input sample
+x, and that the loss function ℓ is twice differentiable, strongly convex in θ and differentiable in x. Then
+Φ is differentiable and, letting n ≜ |D| + |C|, its gradient is given by
+                         X
+                               ∇x s(θ∗ , z) − ∇x s(θC
+                                                    ∗                    ∗
+                                                      , z) − n1 ∇2x,θ ℓ(θC , z)v ∗ (C) + ∇Cx Rθ∗ (C)
+                                                                                      
+            ∇Cx Φ(C) =
+                          z∈C
+
+where v ∗ (C) is the solution of the linear system ∇2θ,θ L(θC
+                                                            ∗                                   ∗
+                                                                                    P
+                                                              , D ∪ C)v = −           z∈C ∇θ s(θC , z).
+
+    Proposition 4.2 follows by applying the standard implicit differentiation result for bilevel optimization
+to our objective; we provide the proof in Section A.2. While Proposition 4.2 provides an exact expression,
+directly using it to perform gradient descent is intractable in large-scale scenarios. Indeed, it requires
+                           ∗
+repeatedly recomputing θC     as the canary set evolves, effectively retraining the model at each update,
+as well as solving a high-dimensional linear system to obtain v ∗ (C). To address this, we rely on
+Approximate Implicit Differentiation (AID) (Pedregosa, 2016; Ghadimi & Wang, 2018), which replaces
+ ∗
+θC  and v ∗ (C) with estimates updated during optimization. Although AID is theoretically grounded
+in settings with strongly convex inner problems, it has also been successfully applied in non-convex
+regimes (Grangier et al., 2024).
+    Concretely, we instantiate this approach with the SOBA algorithm, which converges to a stationary
+point of Φ when the inner problem is strongly convex (Dagréou et al., 2022, Theorems 1 and 2).
+The algorithm maintains three coupled variables θ, v and Cx . At iteration t, the iterates θt and vt
+approximate θ∗ (D ∪ Ct ) and v ∗ (Ct ) respectively. They are updated using stochastic gradient steps to
+track their respective equilibria as the canary set evolves, while Cx is updated via an approximate
+hypergradient step. The resulting recursion is:
+
+         θt+1 = θt − η∇θ L(θt , Bt )                                                                            (4)
+                       h                                            i
+         vt+1 = vt − η ∇2θ,θ L(θt , Bt )vt + z∈Ct ∇θ s(θt , z)
+                                               P
+                                                                                                                (5)
+                          hP                                                                                i
+                                             ∗                        1 2
+                                                                                        
+        Cx,t+1 = Cx,t − ρ    z∈Ct    ∇ x s(θ   , z) − ∇ x s(θt , z) −  ∇
+                                                                      n x,θ ℓ(θt , z)vt   + ∇ Cx
+                                                                                                 Rθ ∗ (Ct )     (6)
+
+where Bt ⊂ D ∪ Ct is a mini-batch of samples. Note that (6) coincides with the exact hypergradient
+                     ∗
+update when θt = θC    t
+                         and vt = v ∗ (Ct ). Moreover, although the recursion involves Hessian-vector
+products, these can be computed efficiently without explicitly forming the Hessian using the Pearlmutter
+trick (Pearlmutter, 1994; Dagréou et al., 2024). Thanks to the structure of our bilevel formulation,
+which compares the model trained with all canaries against a fixed reference model, (4)–(6) avoid full
+
+
+                                                         7
+Algorithm 3 IBIS: Influence-Bilevel canary crafting with Interference Suppression
+ 1: Input: Dataset D, score s, m, p, λ, η, ρ, T
+ 2: Get C0 via Algorithm 2; set D ← D \ C0 .
+ 3: Compute θ ∗ ≈ arg minθ L(θ, D); initialize θ0 ≈ θ ∗ (D ∪ C0 ), v0 ≈ v ∗ (C0 ).
+ 4: for t = 0, . . . , T − 1 do
+ 5:   Sample Bt ⊂ D ∪ Ct ;
+ 6:   Update θt+1 via (4).
+ 7:   Update vt+1 via (5).
+ 8:   Update Cx,t+1 via (6).
+ 9: end for
+10: Output: CT .
+
+
+
+retraining at each canary update. Instead, the model parameters θ evolve jointly with the canary
+                                                                                    ∗
+optimization. In practice, we initialize θ0 and v 0 by approximately computing θC     0
+                                                                                        and v ∗ (C0 ), ensuring
+                                                     ∗               ∗
+that for small enough step sizes, we keep θt ≈ θC      t
+                                                         and v t ≈ v   (Ct ) throughout  optimization. The
+recursion also supports per-example gradient clipping and data augmentation (see Section B.1), allowing
+our method to account for these components when auditing models that use them.
+
+4.4    IBIS — Influence-Bilevel canary crafting with Interference Suppression
+    Our full procedure, which we call IBIS, is summarized in Algorithm 3. It combines the two
+contributions of this paper into a unified pipeline: the influence-based greedy selection (Algorithm 2)
+provides an initialization with strong detectability and low pairwise interference, and the bilevel updates
+(4)–(6) further refine the canaries while preserving their diversity through the regularizer Rθ∗ . Overall,
+the procedure requires three model trainings: one for influence-based selection and two to initialize
+θ∗ and θ0 ≈ θ∗ (D ∪ C0 ) before the bilevel loop. This modest overhead relative to the cost of training
+the audited model preserves the computational advantage of one-run over multi-run auditing.
+    Difference with Boglioni et al. (2026). The canary crafting algorithm of Boglioni et al. (2026)
+can also be formulated as a bilevel optimization problem. It learns canary sets through gradient steps
+obtained by differentiating through SGD updates, which approximately solves the following problem
+by iterative differentiation (Domke, 2012; Maclaurin et al., 2015; Bolte et al., 2023):
+                           X                 X          
+                                     ∗
+         min Ψ(C) ≜ ES            s(θS , z) −   s(θS , z) s.t. θS∗ ∈ arg min L(θ, D ∪ S), ∀S ⊂ C,
+                                                    ∗
+                                                                                                        (7)
+          C                                                            θ∈Θ
+                           z∈C\S             z∈S
+
+
+where the expectation is over the random subset S, formed by including each canary independently with
+probability 1/2. Minimizing Ψ encourages included canaries to have high scores and excluded canaries to
+have low scores, averaged over subsets S. Unlike (3), this formulation requires a distinct inner solution
+θS∗ for every subset S ⊂ C. Consequently, whereas our approach performs a single gradient update
+as in (4), their approach must retrain the model for each sampled S. This computation cannot be
+amortized without maintaining a separate model for every possible subset. We compare the wall-clock
+time of the two approaches in Section 5.3, where our approach is two orders of magnitude faster.
+
+
+5     Experiments
+We audit WRN16-4 models (Zagoruyko & Komodakis, 2016) trained on CIFAR10 and CIFAR100, and
+a multilayer perceptron (MLP) trained on MNIST. Following Yaghini et al. (2026, Appendix E.8), we
+train the WRN16-4 models with per-epoch data augmentation and an exponential moving average of
+the weights to avoid blatant memorization, as shown in Section B.4. Further experimental details are
+given in Section C.
+
+
+                                                      8
+     5.1               Role of initialization and regularization in IBIS
+    We study the role of initialization and regularization in IBIS from two complementary perspectives:
+    first, through an ablation study, and second, by directly evaluating whether our orthogonality-based
+    regularization reduces interference and thereby improves audit performance.
+
+     Effectiveness of initialization and regularization. We conduct an ablation study on WRN16-4
+     trained on CIFAR10. We initialize the bilevel algorithm with m = 1000 canaries selected either
+     randomly, by maximizing self-influence, or using our proposed greedy selection strategy (Algorithm 2).
+     For each initialization strategy, we run IBIS with and without regularization (λ = 1 and λ = 0,
+     respectively) and report the resulting TPR@0.05FPR in Figure 1a. With influence-based initialization,
+     the unregularized bilevel optimization yields only a moderate improvement, whereas regularization
+     leads to a substantial performance gain. The magnitude of this gain depends on the initialization
+     strategy: with regularization, our proposed greedy selection achieves higher scores than self-influence
+     maximization. These results highlight the importance of influence-based initialization and the value of
+     accounting for cross-influence when selecting canaries for one-run privacy auditing.
+
+     Interference and audit performance. Our regularization uses orthogonality in embedding space
+     as a proxy for reducing interference. We thus vary the regularization strength λ and measure its effect
+     on both interference and downstream audit performance. For a canary z ∈ C and a subset S ⊂ C, we
+     define the score gap ∆(z, S) ≜ s(A(D ∪ S ∪ {z}), z) − s(A(D ∪ S \ {z}), z). In the absence of interference,
+     this gap is independent of S. We therefore quantify interference by VarS [∆(z, S)], normalized by the
+     squared mean gap across canaries. As shown in Figure 1b regularization reduces this measure by about
+     an order of magnitude, while increasing TPR@0.05FPR from 0.11 to 0.31.
+
+                 0.4                                                                                                                                     0.6
+                                  Initialization
+                                                                             Variance of normalized
+
+
+
+
+                                                                                                                            Variance of normalized gap
+                           Random                                                                                           TPR@0.05FPR (right axis)
+TPR @ 0.05 FPR
+
+
+
+
+                 0.3
+
+
+
+
+                                                                                                                                                           TPR @ 0.05FPR
+                                                                                 per-canary gap
+
+
+
+
+                           Self-influence maximization                                                101                                                0.4
+                           Greedy selection (Algorithm 2)
+                 0.2
+                                                                                                      100                                                0.2
+                 0.1
+                                                                                                                                                         0.0
+                       Initialization       Without             With                                          IBIS       IBIS        IBIS        IBIS
+                                         regularization     regularization                                  (no reg)   ( =0.1)     ( =0.5)      ( =1)
+    (a) Impact of initialization and regularization on the (b) Estimated interference and audit performance
+    audit performance (TPR@0.05FPR).                       (TPR@0.05FPR) for several regularization strengths λ.
+
+                        Figure 1: Role of initialization and regularization in IBIS (WRN16-4 on CIFAR10).
+
+
+
+     5.2               Comparison with Standard Canary Constructions
+    We compare IBIS with two standard canary constructions: Random and Mislabeled. The comparison
+    with the method of Boglioni et al. (2026) is deferred to Section 5.3. Random canaries are images drawn
+    uniformly at random from the dataset. Mislabeled canaries are likewise drawn at random, but their
+    labels are flipped.
+        Table 1 reports audit performance in terms of TPR@0.05FPR. Since an auditor typically performs
+    a single audit, we also report the minimum value across runs, which captures the leakage that can be
+    reliably detected. Random canaries remain close to the 0.05 level expected under random guessing,
+    indicating that typical training samples are difficult to detect in a single run. On CIFAR10, IBIS
+    canaries achieve higher mean and minimum TPR than Mislabeled canaries. On CIFAR100, IBIS
+    achieves slightly higher scores on both metrics.
+
+
+
+                                                                             9
+Table 1: Audit performance (TPR@0.05FPR) for a WRN16-4 model on CIFAR10 and CIFAR100. We
+report mean, standard deviation and minimum over 15 runs.
+
+                                           CIFAR10                CIFAR100
+                                     Mean ± std      Min     Mean ± std       Min
+                       IBIS          0.31 ± 0.07     0.17    0.35 ± 0.05      0.27
+                       Random         0.05 ± 0.01    0.02     0.06 ± 0.01     0.04
+                       Mislabeled     0.22 ± 0.06    0.12     0.33 ± 0.04     0.24
+
+Table 2: Audit performance (AUC, TPR@0.05FPR) and canary crafting runtime of IBIS and Meta-
+gradient on CIFAR10 and MNIST. We report mean and standard deviation over 15 runs. Times
+marked with * are those reported by Boglioni et al. (2026, Appendix B).
+
+                                    IBIS                    Metagradient (Boglioni et al., 2026)
+                      AUC       TPR@0.05FPR Time [h]          AUC         TPR@0.05FPR Time [h]
+        CIFAR10 0.82 ± 0.02      0.31 ± 0.07        1.2     0.76 ± 0.03     0.15 ± 0.05   96–120*
+        MNIST   0.86 ± 0.02      0.29 ± 0.07        0.1     0.75 ± 0.01     0.06 ± 0.01     30
+
+
+5.3    Comparison with Metagradient (Boglioni et al., 2026)
+We compare IBIS with its closest competitor, the method of Boglioni et al. (2026), in terms of both
+audit performance and computational cost. We refer to this method as Metagradient. For IBIS,
+crafting time includes both the greedy initialization and the bilevel optimization stage. On CIFAR10,
+we use the Metagradient canaries released with the authors’ code, as reproducing them would be
+prohibitively expensive. On MNIST, no pre-crafted canaries are available, so we craft them using the
+authors’ implementation. We do not evaluate Metagradient on CIFAR100, as crafting canaries
+with this method would require prohibitively large computational resources. Table 2 reports both
+TPR@0.05FPR and the AUC, as Metagradient’s TPR@0.05FPR is close to random guessing on
+MNIST. IBIS achieves higher audit performance in both metrics, while requiring up to two orders of
+magnitude less computation than Metagradient.
+    Additional results. In Section B.2 we provide an experiment of DP auditing. In this setting,
+IBIS and Metagradient canaries achieve comparable results. In Section B.3, we compare the whole
+pipeline of multi-run and one-run auditing, showing that crafting canaries with IBIS does not cancel
+the computational advantage of one-run auditing.
+
+
+6     Conclusion
+In this work, we studied canary crafting for one-run privacy auditing. Building on the observation
+that interference between canaries can limit the power of such audits, we propose IBIS, which uses
+influence functions to select detectable, weakly interfering canaries and a bilevel objective to further
+reduce interference by promoting orthogonality in embedding space. This low-interference regime
+allows IBIS to update a single model trained with all canaries incrementally, avoiding retraining at
+every canary update. Experiments show that IBIS improves audit performance over existing canary
+crafting methods while reducing crafting cost by up to two orders of magnitude. While one-run auditing
+substantially reduces computational cost, its audit performance remains lower than that of multi-run
+auditing, reflecting the challenges of black-box auditing from a single model. Whether improved canary
+crafting can close this gap in some settings remains an open question.
+
+
+
+
+                                                    10
+AI use statement
+In this work, large language models were used to polish the writing and format the tables of the paper.
+The LLM-generated content was reviewed by the authors, who take full responsibility for the final
+content of this work.
+
+Reproducibility statement
+Proofs of the theoretical results are given in Sections A.1 and A.2. The experimental details, including
+all hyperparameters, are given in Section C. The anonymized source code is provided as supplementary
+material.
+
+Acknowledgments
+This work is partially supported by grant ANR-22-PESN-0014 project of the Digital Health PEPR under
+the France 2030 program. AB is partially supported by ANR 22-PECY-0002 IPOP (Interdisciplinary
+Project on Privacy) project of the Cybersecurity PEPR. NP is partly supported by an Inria International
+Chair. Part of this work was performed using HPC resources from GENCI–IDRIS (Grant 2025-
+AD011016328). Part of the experiments presented were carried out using the Grid’5000 testbed,
+supported by a scientific interest group hosted by Inria and including CNRS, RENATER and several
+Universities as well as other organizations (see https://www.grid5000.fr).
+
+
+References
+Martín Abadi, Andy Chu, Ian Goodfellow, H. Brendan McMahan, Ilya Mironov, Kunal Talwar, and
+ Li Zhang. Deep Learning with Differential Privacy. In Proceedings of the 2016 ACM SIGSAC
+ Conference on Computer and Communications Security, pp. 308–318, 2016. page 3
+Michael Arbel and Julien Mairal. Amortized Implicit Differentiation for Stochastic Bilevel Optimization.
+ In International Conference on Learning Representations (ICLR), 2022. page 7
+
+Juhan Bae, Nathan Ng, Alston Lo, Marzyeh Ghassemi, and Roger Grosse. If Influence Functions are
+  the Answer, Then What is the Question? In Advances in Neural Information Processing Systems
+  (NeurIPS), 2022. pages 4, 5
+Federico Barbero, Xiangming Gu, Christopher A Choquette-Choo, Chawin Sitawarin, Matthew Jagielski,
+  Itay Yona, Petar Veličković, Ilia Shumailov, and Jamie Hayes. Extracting alignment data in open
+  models. arXiv preprint arXiv:2510.18554, 2025. page 1
+Raef Bassily, Adam Smith, and Abhradeep Thakurta. Private Empirical Risk Minimization: Efficient
+ Algorithms and Tight Error Bounds. In 2014 IEEE 55th Annual Symposium on Foundations of
+ Computer Science, pp. 464–473, Philadelphia, PA, USA, 2014. IEEE. page 3
+Matteo Boglioni, Terrance Liu, Andrew Ilyas, and Zhiwei Steven Wu. Optimizing Canaries for Privacy
+ Auditing with Metagradient Descent. In International Conference on Learning Representations
+ (ICLR), 2026. pages 2, 3, 8, 9, 10, 17
+Jérôme Bolte, Edouard Pauwels, and Samuel Vaiter. One-step differentiation of iterative algorithms. In
+  Advances in Neural Information Processing Systems (NeurIPS), 2023. page 8
+Nicholas Carlini, Chang Liu, Úlfar Erlingsson, Jernej Kos, and Dawn Song. The secret sharer: Evaluating
+  and testing unintended memorization in neural networks. In 28th USENIX security symposium
+  (USENIX security 19), pp. 267–284, 2019. page 1
+
+
+
+
+                                                  11
+Nicholas Carlini, Florian Tramer, Eric Wallace, Matthew Jagielski, Ariel Herbert-Voss, Katherine Lee,
+  Adam Roberts, Tom Brown, Dawn Song, Ulfar Erlingsson, Alina Oprea, and Colin Raffel. Extracting
+  Training Data from Large Language Models, 2021. page 1
+
+Nicholas Carlini, Steve Chien, Milad Nasr, Shuang Song, Andreas Terzis, and Florian Tramèr. Mem-
+  bership Inference Attacks From First Principles. In 2022 IEEE Symposium on Security and Privacy
+ (SP), pp. 1897–1914, San Francisco, CA, USA, 2022. IEEE. pages 3, 4
+Tudor Cebere, Aurélien Bellet, and Nicolas Papernot. Tighter Privacy Auditing of DP-SGD in the
+  Hidden State Threat Model. In International Conference on Learning Representations (ICLR), 2025.
+  pages 1, 3
+Mathieu Dagréou, Pierre Ablin, Samuel Vaiter, and Thomas Moreau. A framework for bilevel opti-
+ mization that enables stochastic and global variance reduction algorithms. In Advances in Neural
+ Information Processing Systems (NeurIPS), 2022. page 7
+Mathieu Dagréou, Pierre Ablin, Samuel Vaiter, and Thomas Moreau. How to compute Hessian-vector
+ products? In ICLR Blogposts, 2024. page 7
+Zeyu Ding, Yuxin Wang, Guanhong Wang, Danfeng Zhang, and Daniel Kifer. Detecting violations
+  of differential privacy. In Proceedings of the 2018 ACM SIGSAC Conference on Computer and
+  Communications Security, pp. 475–489, 2018. page 1
+
+Justin Domke. Generic methods for optimization-based modeling. In Conference on Artificial Intelligence
+  and Statistics (AISTATS), 2012. page 8
+Jinshuo Dong, Aaron Roth, and Weijie J. Su.            Gaussian Differential Privacy.   arXiv preprint
+  arXiv:1905.02383, 2019. page 4
+Cynthia Dwork and Aaron Roth. The Algorithmic Foundations of Differential Privacy. Foundations
+ and Trends® in Theoretical Computer Science, 9(3-4):211–407, 2014. ISSN 1551-305X, 1551-3068.
+  page 3
+Cynthia Dwork, Frank McSherry, Kobbi Nissim, and Adam Smith. Calibrating Noise to Sensitivity in
+  Private Data Analysis. In Theory of Cryptography, volume 3876, pp. 265–284, Berlin, Heidelberg,
+ 2006. Springer Berlin Heidelberg. pages 1, 3
+
+Mathieu Even, Clément Berenfeld, Linus Bleistein, Tudor Cebere, Julie Josse, and Aurélien Bellet.
+ Causal Evaluation of Membership Inference Attacks. In Advances in Neural Information Processing
+ Systems (NeurIPS), 2026. pages 2, 3
+Vitaly Feldman and Chiyuan Zhang. What Neural Networks Memorize and Why: Discovering the Long
+  Tail via Influence Estimation. In Advances in Neural Information Processing Systems (NeurIPS),
+  2020. page 4
+Saeed Ghadimi and Mengdi Wang. Approximation Methods for Bilevel Programming. arXiv preprint
+  arXiv:1802.02246, 2018. page 7
+David Grangier, Pierre Ablin, and Awni Hannun. Adaptive Training Distributions with Scalable Online
+  Bilevel Optimization. Transactions on Machine Learning Research (TMLR), 2024. page 7
+Roger Grosse, Juhan Bae, Cem Anil, Nelson Elhage, Alex Tamkin, Amirhossein Tajdini, Benoit Steiner,
+  Dustin Li, Esin Durmus, Ethan Perez, Evan Hubinger, Kamilė Lukošiūtė, Karina Nguyen, Nicholas
+  Joseph, Sam McCandlish, Jared Kaplan, and Samuel R. Bowman. Studying Large Language Model
+  Generalization with Influence Functions. arXiv preprint arXiv:2308.03296, 2023. pages 4, 18
+
+
+
+
+                                                  12
+Niv Haim, Gal Vardi, Gilad Yehudai, Ohad Shamir, and Michal Irani. Reconstructing Training Data
+  from Trained Neural Networks. In Advances in Neural Information Processing Systems (NeurIPS),
+  2022. page 1
+
+Frank R. Hampel. The Influence Curve and its Role in Robust Estimation. Journal of the American
+  Statistical Association, 69(346):383–393, 1974. ISSN 0162-1459, 1537-274X. page 4
+Jamie Hayes, Ilia Shumailov, Christopher A Choquette-Choo, Matthew Jagielski, George Kaissis,
+  Katherine Lee, Milad Nasr, Sahra Ghalebikesabi, Niloofar Mireshghallah, Meenatchi Sundaram Mutu
+  Selva Annamalai, et al. Strong membership inference attacks on massive datasets and (moderately)
+  large language models. arXiv preprint arXiv:2505.18773, 2025. page 1
+Matthew Jagielski, Jonathan Ullman, and Alina Oprea. Auditing Differentially Private Machine
+ Learning: How Private is Private SGD? In Advances in Neural Information Processing (NeurIPS),
+ 2020. pages 1, 2
+Kaiyi Ji, Junjie Yang, and Yingbin Liang. Bilevel Optimization: Convergence Analysis and Enhanced
+ Design. In International Conference on Machine Learning (ICML), 2021. page 7
+Amit Keinan, Moshe Shenfeld, and Katrina Ligett. How Well Can Differential Privacy Be Audited in
+ One Run? In Advances in Neural Information Processing Systems (NeurIPS), 2025. page 2
+Pang Wei Koh and Percy Liang. Understanding Black-box Predictions via Influence Functions. In
+  International Conference on Machine Learning (ICML), 2017. pages 2, 4
+Fred Lu, Joseph Munoz, Maya Fuchs, Tyler LeBlond, Elliott Zaresky-Williams, Edward Raff, Francis
+  Ferraro, and Brian Testa. A General Framework for Auditing Differentially Private Machine Learning.
+  In Advances in Neural Information Processing Systems (NeurIPS), 2022. page 2
+Dougal Maclaurin, David Duvenaud, and Ryan P. Adams. Gradient-based Hyperparameter Optimization
+  through Reversible Learning. In International Conference on Machine Learning (ICML), 2015. page 8
+Samuel Maddock, Alexandre Sablayrolles, and Pierre Stock. CANIFE: Crafting Canaries for Empirical
+  Privacy Measurement in Federated Learning. In International Conference on Learning Representations
+  (ICLR), 2023. page 3
+
+Saeed Mahloujifar, Luca Melis, and Kamalika Chaudhuri. Auditing $f$-Differential Privacy in One
+  Run. In International Conference on Machine Learning (ICML), 2025. pages 2, 4, 17
+James Martens and Roger Grosse. Optimizing Neural Networks with Kronecker-factored Approximate
+  Curvature. In International Conference on Machine Learning (ICML), 2015. page 5
+Matthieu Meeus, Igor Shilov, Georgios Kaissis, and Yves-Alexandre de Montjoye. Counterfactual
+ Influence as a Distributional Quantity. In ICML Workshop MemFM, 2025. page 4
+Milad Nasr, Shuang Song, Abhradeep Thakurta, Nicolas Papernot, and Nicholas Carlini. Adversary
+ Instantiation: Lower Bounds for Differentially Private Machine Learning. In IEEE Symposium on
+ Security and Privacy, 2021. pages 1, 2, 3
+Milad Nasr, Jamie Hayes, Thomas Steinke, Borja Balle, Florian Tramèr, Matthew Jagielski, Nicholas
+ Carlini, and Andreas Terzis. Tight auditing of differentially private machine learning. In 32nd
+ USENIX Security Symposium (USENIX Security 23), pp. 1631–1648, 2023. pages 1, 2, 4
+Milad Nasr, Javier Rando, Nicholas Carlini, Jonathan Hayase, Matthew Jagielski, A Feder Cooper,
+ Daphne Ippolito, Christopher A Choquette-Choo, Florian Tramer, and Katherine Lee. Scalable
+ Extraction of Training Data from Aligned, Production Language Models. In International Conference
+ on Learning Representations (ICLR), 2025. page 1
+
+
+                                                 13
+Christos H. Papadimitriou and Kenneth Steiglitz. Combinatorial Optimization: Algorithms and
+ Complexity. Prentice-Hall, Inc., USA, 1982. page 5
+Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor
+ Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison, Andreas Köpf, Edward
+ Yang, Zach DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy, Benoit Steiner, Lu Fang,
+ Junjie Bai, and Soumith Chintala. PyTorch: An Imperative Style, High-Performance Deep Learning
+ Library. In Advances in Neural Information Processing Systems (NeurIPS), 2019. page 18
+Barak A. Pearlmutter. Fast Exact Multiplication by the Hessian. Neural Computation, 6(1):147–160,
+ 1994. ISSN 0899-7667, 1530-888X. page 7
+Fabian Pedregosa. Hyperparameter optimization with approximate gradient. In International Conference
+  on Machine Learning (ICML), 2016. page 7
+Jack Sherman and Winifred J. Morrison. Adjustment of an Inverse Matrix Corresponding to a Change
+  in One Element of a Given Matrix. The Annals of Mathematical Statistics, 21(1):124–127, 1950.
+  ISSN 0003-4851. page 15
+Reza Shokri, Marco Stronati, Congzheng Song, and Vitaly Shmatikov. Membership Inference Attacks
+  against Machine Learning Models. In IEEE Symposium on Security and Privacy (S&P)., 2017.
+  pages 1, 3
+
+Shuang Song, Kamalika Chaudhuri, and Anand D. Sarwate. Stochastic gradient descent with differen-
+  tially private updates. In 2013 IEEE Global Conference on Signal and Information Processing, pp.
+  245–248, Austin, TX, USA, 2013. IEEE. page 3
+Thomas Steinke, Milad Nasr, and Matthew Jagielski. Privacy Auditing with One (1) Training Run. In
+ Advances in Neural Information Processing Systems (NeurIPS), 2023. pages 2, 3, 4, 17
+
+Zihang Xiang, Tianhao Wang, and Di Wang. Privacy Audit as Bits Transmission: (Im)possibilities for
+  Audit by One Run. In 34th USENIX Security Symposium (USENIX Security 25), 2025. page 2
+Mohammad Yaghini, Michael Aerni, Junrui Zhang, Florian Tramèr, and Nicolas Papernot. OptiFluence:
+ Principled Design of Privacy Canaries. In International Conference on Machine Learning (ICML),
+ 2026. pages 2, 3, 4, 8, 17, 18
+
+Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and Somesh Jha. Privacy risk in machine learning:
+  Analyzing the connection to overfitting. In 2018 IEEE 31st computer security foundations symposium
+  (CSF), pp. 268–282. IEEE, 2018. page 1
+Ashkan Yousefpour, Igor Shilov, Alexandre Sablayrolles, Davide Testuggine, Karthik Prasad, Mani
+  Malek, John Nguyen, Sayan Ghosh, Akash Bharadwaj, Jessica Zhao, Graham Cormode, and Ilya
+  Mironov. Opacus: User-Friendly Differential Privacy Library in PyTorch. In Advances in Neural
+ Information Processing Systems (NeurIPS), 2021. page 18
+Sergey Zagoruyko and Nikos Komodakis. Wide Residual Networks. arXiv preprint arXiv:1605.07146,
+  2016. page 8
+
+Sajjad Zarifzadeh, Philippe Liu, and Reza Shokri. Low-Cost High-Power Membership Inference Attacks.
+  In International Conference on Machine Learning (ICML). arXiv, 2024. pages 1, 3
+Chiyuan Zhang, Daphne Ippolito, Katherine Lee, Matthew Jagielski, Florian Tramèr, and Nicholas
+ Carlini. Counterfactual Memorization in Neural Language Models. In Advances in Neural Information
+ Processing Systems (NeurIPS), 2023. page 4
+
+
+
+
+                                                14
+A     Proofs
+A.1     Proposition 4.1
+For convenience, we denote θ∗ ≜ θ∗ (X, y) and θ∗ (X̃1 , ỹ1 ) = θ1∗ . We have
+                                              n
+                                             hX                         n
+                                                                  i−1 h X                   i
+                                −1 ⊤
+                 θ1∗ = X̃1⊤ X̃1                 xi x⊤          ⊤
+                      
+                                   X̃1 ỹ1 =        i + x    x
+                                                          c,1 c,1         yi xi + yc,1 xc,1
+                                                      i=1                              i=1
+
+Let us denote K = X ⊤ X. By the Sherman-Morrison formula Sherman & Morrison (1950), we have
+                                     −1 ⊤
+                      θ1∗ = X̃1⊤ X̃1
+                           
+                                         X̃1 ỹ1
+                                     K −1 xc,1 x⊤  c,1 K
+                                                          −1 
+                          = K −1 −                             X̃1⊤ ỹ1
+                                       1 + x⊤ c,1 K  −1 x
+                                                          c,1
+                                    K −1 xc,1 x⊤ c,1
+                                                         
+                          = I−                             K −1 X̃1⊤ ỹ1
+                                  1 + x⊤ c,1 K −1 x
+                                                     c,1
+                                    K −1 xc,1 x⊤ c,1
+                                                         
+                          = I−                             (θ∗ + yc,1 K −1 xc,1 )
+                                  1 + x⊤ c,1 K
+                                               −1 x
+                                                     c,1
+
+                                                           K −1 xc,1 x⊤
+                                                                      c,1
+                           = θ∗ + yc,1 K −1 xc,1 −             ⊤    −1
+                                                                            (K −1 yc,1 xc,1 + θ∗ )
+                                                        1 + xc,1 K xc,1
+                                                                                   !
+                                                yc,1 x⊤
+                                                      c,1 K
+                                                            −1
+                                                               xc,1 + ⟨θ∗ , xc,1 ⟩
+                           = θ∗ +        yc,1 −                                      K −1 xc,1
+                                                       1 + x⊤c,1 K
+                                                                   −1 x
+                                                                        c,1
+
+                                             K −1
+                           = θ∗ −                          (⟨θ∗ , xc,1 ⟩ − yc,1 )xc,1 .
+                                       1 + x⊤
+                                            c,1 K
+                                                  −1 x
+                                                       c,1
+
+    Therefore we have
+                                      1                        2
+                   ℓ(θ1∗ , zc,2 ) =     (⟨θ1∗ , xc,2 ⟩ − yc,2 )
+                                      2
+                                                                                             !2
+                                                                       x⊤
+                                                                        c,1 K
+                                                                               −1
+                                                                                  xc,2
+                                = ℓ(θ∗ , zc,2 ) + ℓ(θ∗ , zc,1 )
+                                                                     1 + x⊤c,1 K −1 x
+                                                                                      c,1
+
+                                                                                         x⊤
+                                                                                          c,1 K
+                                                                                                −1
+                                                                                                   xc,2
+                                      − (⟨θ∗ , xc,1 ⟩ − yc,1 )(⟨θ∗ , xc,2 ⟩ − yc,2 )         ⊤    −1
+                                                                                                        .
+                                                                                       1 + xc,1 K xc,1
+
+Both remaining terms carry the factor x⊤  c,1 K
+                                                −1
+                                                   xc,2 . Denoting by ri = ⟨θ∗ , xc,i ⟩ − yc,i the residual at
+the canary zc,i and factoring this term out gives ℓ(θ1∗ , zc,2 ) − ℓ(θ∗ , zc,2 ) = γ x⊤
+                                                                                      c,1 K
+                                                                                            −1
+                                                                                               xc,2 with
+
+                                        ℓ(θ∗ , zc,1 ) x⊤
+                                                       c,1 K
+                                                             −1
+                                                                xc,2        r1 r2
+                               γ=                               2 −       ⊤ K −1 x
+                                                                                       ,
+                                                  ⊤     −1
+                                          1 + xc,1 K xc,1            1 + x c,1     c,1
+
+
+which yields the result.
+
+A.2     Proposition 4.2
+Recall that the function Φ is defined as
+                                        X
+                               Φ(C) =     s(θ∗ , z) − s(θC
+                                                         ∗
+                                                           , z) + Rθ∗ (C)
+                                                z∈C
+
+
+
+                                                              15
+with θ∗ ∈ arg minθ∈Θ L(θ, D) and θC∗
+                                      ∈ arg minθ∈Θ L(θ, D ∪ C). By the chain rule, we get:
+                        Xh                                                    i
+            ∇Cx Φ(C) =       ∇x s(θ∗ , z) − ∇x s(θC
+                                                  ∗           ∗ ⊤
+                                                    , z) − (dθC         ∗
+                                                                ) ∇θ s(θC , z) + ∇Cx Rθ∗ (C)
+                          z∈C
+
+         ∗                            ∗
+where dθC  is the Jacobian of (Cx 7→ θC ). Since L( · , D) and L( · , D ∪ C) are strongly convex, the value
+                                                                        ∗
+function Φ is well-defined. Moreover, for any canary sample C, θC         verifies the following first order
+condition
+                                                 ∗
+                                          ∇θ L(θC  , D ∪ C) = 0.                                         (8)
+                            ∗
+The Hessian matrix ∇2θ,θ L(θC , D ∪ C) is positive definite by strong convexity and since ℓ is differentiable
+with respect to the input samples Cx , by the Implicit Function Theorem, we can differentiate Equation
+(8) with respect to Cx to get
+                                     ∗           ∗              ∗
+                            ∇2θ,θ L(θC , D ∪ C)dθC + ∇2Cx ,θ L(θC , D ∪ C) = 0.
+
+Rearranging yields the result.
+
+
+B     Additional experiments
+B.1     Adapting the updates to the audited training pipeline
+The update rules (4)–(6) assume that the audited model minimizes the empirical risk L(θ, D ∪ C).
+Since the inner problem of (3) models the audited training, we can adapt it to common components of
+the training pipeline, e.g. data augmentation and per-sample gradient clipping.
+
+Data augmentation. When the audited model is trained with data augmentation, we apply the
+same augmentation to each mini-batch Bt in (4) and (5). Table 3 shows that applying the augmentation
+during the crafting increases the TPR@0.05FPR from 0.21 to 0.31 when the audited model is trained
+with data augmentation.
+
+Per-example gradient clipping. DP-SGD clips each per-example gradient to a norm of at most
+C before averaging. Without noise, a model trained this way does not converge to a minimizer of
+                             ∗
+L(θ, D ∪ C), but to a point θC that satisfies
+
+                               ∗              1 X            ∗
+                                                                    
+                            G(θC , D ∪ C) ≜       ClipC ∇θ ℓ(θC , z) = 0,
+                                              n
+                                                z∈D∪C
+
+where ClipC (g) = g min(1, C/∥g∥). Applying the implicit function theorem to this equation yields the
+hypergradient of Proposition 4.2, where the Hessian ∇2θ,θ L is replaced by the Jacobian ∇θ G, and the
+cross-derivative ∇2x,θ ℓ by the derivative of the clipped gradient with respect to the canary input. We
+modify (4)–(6) accordingly. The iterate θt follows the clipped gradient, and the Jacobian-vector and
+cross-derivative products are computed through the clipping operator by automatic differentiation.
+Table 3 shows that accounting for clipping improves both the lower bound ϵ̂ and the TPR@0.05FPR
+when auditing DP-SGD at ϵ = 10.
+
+B.2     Auditing differential privacy in one run
+In this subsection, we use our canaries to perform one-run privacy auditing. In this experiment, we
+consider the WRN16-4 architecture trained on CIFAR10 with DP-SGD, and without the exponential
+moving average and data augmentation used previously. Accordingly, we craft IBIS canaries with the
+clipping-aware variant described in Section B.1. We audit models trained with ϵ ∈ {1, 2, 4, 10} and
+δ = 10−5 and compute an empirical lower bound ϵ̂ using the GDP-based one-run auditing procedure
+
+
+                                                     16
+Table 3: Effect of adapting IBIS to the audited training pipeline, on WRN16-4 trained on CIFAR10.
+Top: non-private training with data augmentation and EMA, where the adapted IBIS applies the
+augmentation during crafting. Bottom: DP-SGD training at ϵ = 10 and δ = 10−5 , where the adapted
+IBIS incorporates clipping. We report mean and standard deviation over 15 runs.
+
+                                                   IBIS         Adapted IBIS
+                           Data augmentation, non-private
+                           TPR@0.05FPR      0.21 ± 0.06         0.31 ± 0.07
+                           Clipping, DP-SGD at ϵ = 10
+                           Lower bound ϵ̂   0.72 ± 0.41         0.98 ± 0.38
+                           TPR@0.05FPR 0.074 ± 0.017           0.094 ± 0.024
+
+
+(Mahloujifar et al., 2025) since it is known to provide tighter results than the original one-run technique
+(Steinke et al., 2023). For each method, the same canaries are used for all values of ϵ.
+    For both metrics and at all privacy levels, the gap between IBIS and Metagradient canaries
+(Boglioni et al., 2026) remains within one standard deviation. At ϵ = 10, both yield clearly higher
+scores than random and mislabeled canaries. At ϵ = 1, all methods yield lower bounds close to zero.
+Overall, the lower bounds exhibit high variance across runs, which reflects the difficulty of one-run
+auditing under DP. IBIS thus reaches an audit quality comparable to Metagradient canaries at a
+fraction of their crafting cost, as shown in Section 5.3.
+
+Table 4: Empirical lower bound ϵ̂ and TPR@0.05FPR obtained by one-run auditing of WRN16-4
+trained on CIFAR10 with DP-SGD (δ = 10−5 ). We report mean and standard deviation over 15 runs.
+
+                 ϵ        IBIS         Metagradient          Random          Mislabeled
+                 Lower bound ϵ̂
+                 10   0.98 ± 0.38        0.86 ± 0.30        0.21 ± 0.20      0.45 ± 0.43
+                 4    0.21 ± 0.21        0.38 ± 0.32        0.25 ± 0.32      0.16 ± 0.16
+                 2    0.18 ± 0.26        0.32 ± 0.31        0.15 ± 0.17      0.11 ± 0.10
+                 1    0.13 ± 0.17        0.12 ± 0.13        0.08 ± 0.14      0.09 ± 0.11
+                 TPR@0.05FPR
+                 10 0.094 ± 0.024       0.088 ± 0.023      0.047 ± 0.016   0.065 ± 0.020
+                 4  0.063 ± 0.013       0.068 ± 0.013      0.050 ± 0.018   0.056 ± 0.015
+                 2  0.057 ± 0.017       0.061 ± 0.015      0.051 ± 0.015   0.049 ± 0.015
+                 1  0.055 ± 0.013       0.056 ± 0.008      0.052 ± 0.017   0.054 ± 0.012
+
+
+
+B.3     Comparison between multi-run and one-run auditing
+We compare the whole pipeline of multi-run and one-run auditing on WRN16-4 trained on CIFAR10
+with data augmentation and EMA. For multi-run auditing, we craft a single canary with Optifluence
+(Yaghini et al., 2026), which is the multi-run counterpart of IBIS, and audit it over 1288 training runs.
+For one-run auditing, we craft 1000 canaries with IBIS and audit them with a single training run.
+Table 5 reports the crafting time, the audit time and the TPR@0.05FPR. The two TPR@0.05FPR are
+not computed on the same statistics. In multi-run auditing, it is computed over training runs for a
+single canary. In one-run auditing, it is computed over canaries within a single run. Multi-run auditing
+yields a higher TPR@0.05FPR, but its audit requires more than 160 GPU hours. With IBIS, the
+whole one-run pipeline takes about 1.3 GPU hours, which is two orders of magnitude cheaper. Crafting
+canaries with IBIS therefore preserves the computational advantage of one-run auditing.
+
+
+                                                    17
+Table 5: Crafting time, audit time and TPR@0.05FPR of multi-run and one-run auditing of WRN16-4
+trained on CIFAR10 with data augmentation and EMA. Times are in GPU hours on an NVIDIA A100.
+The crafting time of Optifluence is measured in the setting without data augmentation, which uses
+the same crafting procedure. The one-run TPR@0.05FPR is averaged over 15 runs.
+
+                            Canary            Crafting [h]    Audit [h]     TPR@0.05FPR
+               Multi-run    Optifluence             2.5         167.5            0.72
+               One-run      IBIS                    1.2         0.13             0.31
+
+
+B.4     Necessity of data augmentation and exponential moving average
+Following Yaghini et al. (2026), we chose to incorporate data augmentation and an exponential moving
+average of the weights to avoid saturating the audit metrics. Indeed, when WRN16-4 is trained on
+CIFAR10 without these components, the IBIS and Mislabeled canaries saturate the TPR@0.05FPR, as
+shown in Table 6.
+
+Table 6: TPR@0.05FPR of one-run auditing of WRN16-4 trained on CIFAR10 without data augmenta-
+tion and EMA. We report mean and standard deviation over 15 runs.
+
+                                             IBIS          Random         Mislabeled
+                       TPR@0.05FPR        1.00 ± 0.00     0.06 ± 0.01   1.00 ± 0.00
+
+
+
+
+C     Experimental details
+C.1     Setting
+The experiments are run in the PyTorch framework Paszke et al. (2019). For DP-SGD, we use the
+opacus implementation Yousefpour et al. (2021). For the computation of the influence scores, we use
+the kronfluence package Grosse et al. (2023). Unless stated otherwise, we craft 5 canary sets with
+different random seeds and audit each of them with 3 independent training runs. We report mean and
+standard deviation over these 15 runs.
+
+C.2     Hyperparameters
+We report in Table 7 the hyperparameters used for model training and in Table 8 those used for the
+canary optimization pipeline. The inner learning rate η, the outer learning rate ρ and the regularization
+parameter λ are selected by grid search. For IBIS, the hyperparameters of the ablation study are given
+in Table 9. In Figure 1b, we draw 20 canaries at random from each canary set. For each of them, the
+variance VarS [∆(z, S)] is estimated from 10 random subsets S.
+
+
+
+
+                                                    18
+Table 7: Training hyperparameters of WRN16-4. The same values are used on CIFAR10 and CIFAR100.
+For DP-SGD, the noise multiplier is calibrated with opacus to reach the target (ϵ, δ).
+
+                                                     Non-private
+             Hyperparameter       Without aug.             With aug. and EMA               DP-SGD
+             Optimizer                SGD                      SGD                           SGD
+             Learning rate             0.1                      0.1                        see below
+             Momentum                  0.9                      0.9                            0
+             Weight decay             10−5                     10−5                            0
+             Batch size                256                      256                          2048
+             Epochs                     50                       20                        see below
+             Data augmentation          –            Random crop, horizontal flip              –
+             EMA decay                  –                       0.9                            –
+             Clipping norm C            –                        –                             1
+             δ                          –                        –                           10−5
+
+                                 DP-SGD, ϵ       1          2         4   10
+                                 Learning rate    1        1       2       2
+                                 Epochs          75       125     150     200
+
+
+
+
+Table 8: Hyperparameters of IBIS (Algorithm 3) on WRN16-4. The augmentation-aware and clipping-
+aware variants, described in Section B.1, are used to audit models trained with data augmentation and
+with DP-SGD, respectively.
+
+                                             Augmentation-aware            Clipping-aware
+                    Hyperparameter           CIFAR10        CIFAR100            CIFAR10
+                    Influence-based selection
+                    Num. canaries m           1000              1000               1000
+                    Preselection size p       10000             10000             10000
+                    Batch size                 256               256                256
+                    SOBA
+                    Inner learning rate η     0.05              0.05               0.05
+                    Outer learning rate ρ      1                  1                100
+                    Regularization λ           1                 0.1               100
+                    Epochs                     30                30                 30
+                    Batch size                256               256                256
+                    Clipping norm C            –                  –                 1
+
+
+
+
+Table 9: Hyperparameters of IBIS in the ablation study of Figure 1, on WRN16-4 and CIFAR10. The
+other hyperparameters are those of the CIFAR10 column of Table 8.
+
+                                                          Without reg.         With reg.
+                       Outer learning rate ρ                    100              1
+                       Regularization λ, Figure 1a               0               1
+                       Regularization λ, Figure 1b               0         {0.1, 0.5, 1}
+
+
+
+
+                                                     19
+

@@ -1,0 +1,930 @@
+                                              Robust Machine Unlearning for Quantized Neural Networks via Adaptive
+                                                           Gradient Reweighting with Similar Labels
+
+                                                Yujia Tong                      Yuze Wang                        Jingling Yuan*        Chuang Hu
+                                           Wuhan University of             Wuhan University of               Wuhan University of State Key Laboratory of
+                                                Technology                      Technology                        Technology      Internet of Things for
+                                           Hubei Key Laboratory            Hubei Key Laboratory              Hubei Key Laboratory       Smart City
+arXiv:2503.13917v1 [cs.LG] 18 Mar 2025
+
+
+
+
+                                             of Transportation               of Transportation                 of Transportation   University of Macau
+                                            Internet of Things              Internet of Things                Internet of Things   chuanghu@um.edu.mo
+                                             tyjjjj@whut.edu.cn             hbtmwyz@whut.edu.cn                                             yjl@whut.edu.cn
+
+
+
+                                                                    Abstract                                                                                            Quantized Model                                                         Quantized Model
+
+
+
+
+                                                                                                                                                                                          Performance Gap with Retain
+                                                                                                              The Ratio of Gradient Norms
+                                                                                                                                                                        FP Model
+                                                                                                                                                                                                                        3                       FP Model
+                                                                                                                                            4.0
+
+
+                                         Model quantization enables efficient deployment of deep                                            3.5                                                                         2
+                                         neural networks on edge devices through low-bit parame-
+                                                                                                                                            3.0
+                                         ter representation, yet raises critical challenges for imple-                                                                                                                  1
+
+                                         menting machine unlearning (MU) under data privacy reg-                                            2.5
+
+
+                                         ulations. Existing MU methods designed for full-precision                                                    2     4      6        8        10                                 0   FA   RA     TA      MIA       AG
+                                                                                                                                                                Epoch                                                                 Metrics
+                                         models fail to address two fundamental limitations in quan-
+                                                                                                                                                  (a) Comparison of gradient.                                 (b) Comparison of performance.
+                                         tized networks: 1) Noise amplification from label mismatch
+                                         during data processing, and 2) Gradient imbalance be-               Figure 1. We conduct Random Labels[11] on the full-precision
+                                         tween forgotten and retained data during training. These            and quantized models. (a) The ratio of gradient norms between the
+                                         issues are exacerbated by quantized models’ constrained             forgotten data and the retained data in the loss. (b) Performance
+                                         parameter space and discrete optimization. We propose Q-            gaps of FA, RA, TA, and MIA with Retrain, AG is the average gap.
+                                         MUL, the first dedicated unlearning framework for quan-             The observations are from ResNet18 on CIFAR-10.
+                                         tized models. Our method introduces two key innovations:
+                                         1) Similar Labels assignment replaces random labels with
+                                         semantically consistent alternatives to minimize noise in-          tivations, making them more suitable for edge devices. To
+                                         jection, and 2) Adaptive Gradient Reweighting dynamically           enhance performance, user-provided data can be utilized for
+                                         aligns parameter update contributions from forgotten and            periodic online fine-tuning of quantized models on edge de-
+                                         retained data. Through systematic analysis of quantized             vices. However, with the implementation of data privacy
+                                         model vulnerabilities, we establish theoretical foundations         regulations such as GDPR [15], users have the right to re-
+                                         for these mechanisms. Extensive evaluations on bench-               quest the deletion of their uploaded data, which involves
+                                         mark datasets demonstrate Q-MUL’s superiority over ex-              not only removing data from databases but also ensuring
+                                         isting approaches.                                                  that specific samples no longer influence the trained mod-
+                                                                                                             els. This raises a new challenge: How to eliminate the in-
+                                                                                                             fluence of specific data samples on quantized models?
+                                         1. Introduction                                                         Machine unlearning (MU) provides a potential pathway
+                                                                                                             to implement the right to be forgotten through parametric
+                                         Deep neural networks (DNNs) have achieved significant               influence removal. Existing MU approaches fall into two
+                                         success in fields such as computer vision [14] and natural          categories: 1) Exact unlearning [3] achieves ideal perfor-
+                                         language processing [28], but their high demand for com-            mance by retraining the model from scratch after remov-
+                                         putation and memory limits their deployment on resource-            ing the data to be forgotten, but it requires a high compu-
+                                         constrained edge devices. Model quantization [9, 22, 32]            tational cost. 2) Approximate unlearning [5] achieves com-
+                                         reduces the storage requirements and computational com-             parable unlearning performance by adjusting the parame-
+                                         plexity by lowering the bit-width of model weights and ac-          ters of a pre-trained model, requiring fewer computational
+                                           * Corresponding author                                            resources. We focus on approximate unlearning due to its
+
+
+                                                                                                         1
+speed and efficiency making it particularly well-suited for             during unlearning training.
+deployment on edge devices.                                           • We propose Q-MUL, a method that uses Similar Labels
+    Existing MU methods face two main limitations when                  to replace the labels of forgotten data samples during the
+applied to quantized models since they [8, 11] are primarily            data processing phase, thereby reducing noise. In the
+designed for full-precision models and do not adequately                unlearning training phase, we adaptively adjust the loss
+address the impact of quantization. Consequently, when                  weights for forgotten and retained data based on the gra-
+these methods (e.g., Random Labels [11] and SalUn [8])                  dients, ensuring a balanced contribution to the model pa-
+are directly applied to quantized models, their effectiveness           rameter updates.
+is reduced, particularly in two key stages: data processing           • We conduct extensive experiments on benchmark datasets
+and unlearning training. During the data processing phase,              to evaluate the performance of Q-MUL. The results
+existing methods [8, 11] simulate the forgetting process by             demonstrate that Q-MUL outperforms existing MU meth-
+assigning random labels to samples in the forgotten dataset.            ods, making it more suitable for quantized models.
+However, the introduction of random labels introduces sub-
+stantial noise that is inconsistent with the original data. Us-       2. Related Work
+ing these noisy samples in subsequent unlearning training
+                                                                      Our work bridges two distinct research domains: machine
+can cause significant deviations in the direction of model
+                                                                      unlearning for privacy compliance and model quantization
+parameter updates, thereby impairing the model’s robust-
+                                                                      for efficient deployment. We analyze their intersection and
+ness. This issue is exacerbated in quantized models, as their
+                                                                      identify critical gaps in existing literature.
+limited parameter representation space makes them more
+                                                                      Machine Unlearning has evolved from theoretical frame-
+sensitive to noise than full-precision models.
+                                                                      works to practical implementations. The seminal work by
+    Furthermore, in the unlearning training phase, we ob-
+                                                                      Ginart et al. [10] formalized unlearning requirements for
+served a substantial discrepancy in the gradient norms when
+                                                                      k-means clustering, while Bourtoule et al. [3] introduced
+training with forgotten versus retained data. This discrep-
+                                                                      the ”SISA” framework for deep neural networks through
+ancy results in uneven contributions from the two datasets
+                                                                      sharded training. Recent advances focus on approximate
+to the model’s parameter updates, thereby reducing the ef-
+                                                                      unlearning paradigms: Sekhari et al. [25] established theo-
+fectiveness of unlearning. While this issue is present in full-
+                                                                      retical guarantees for gradient-based updates, and Golatkar
+precision models, it is more pronounced in quantized mod-
+                                                                      et al. [11] proposed noise injection in parameter space
+els. As shown in Figure 1, the y-axis represents the ratio
+                                                                      for influence removal. However, these methods assume
+of gradient norms when using forgotten data to the gradient
+                                                                      continuous parameter spaces (32-bit FP) and unrestricted
+norms when using retained data. After unlearning, the aver-
+                                                                      gradient dynamics – assumptions invalidated by quantized
+age performance gap of quantized models compared to Re-
+                                                                      models’ discrete optimization landscapes. Notably, exist-
+train is 1.92%, which is significantly higher than the 1.05%
+                                                                      ing MU techniques exhibit three limitations in quantized
+gap observed in full-precision models (a smaller gap indi-
+                                                                      contexts: 1) Random label assignment [8] introduces catas-
+cates a more effective forgetting process). This suggests
+                                                                      trophic noise in low-bit regimes, 2) Uniform gradient treat-
+that current methods lead to a degradation in the effective-
+                                                                      ment [11] fails to address the amplified imbalance caused by
+ness of unlearning when applied to quantized models.
+                                                                      quantized representations, and 3) No existing work consid-
+    To address these challenges, we propose Q-MUL—a                   ers the interaction between backpropagation through quan-
+quantization-aware unlearning framework with dual inno-               tizers and machine unlearning.
+vations. During the data processing phase, we select the              Model Quantization [4, 30, 31] is a key method in deep
+label closest to the true label as the label (that we term Sim-       learning model compression technology, which reduces the
+ilar Labels) for the samples in the forgotten dataset. During         size and computational requirements of the model by low-
+the unlearning training process, we adaptively weight the             ering the bit width of model parameters. Model quantiza-
+loss of the forgotten data and the retained data to balance           tion research has progressed along two main paths: Post-
+their contributions to the updates of model parameters. We            Training Quantization (PTQ) [22] that adjusts pre-trained
+have conducted extensive experiments to validate the effec-           models, and Quantization-Aware Training (QAT) [7] that
+tiveness of Q-MUL, and when applied to quantized models,              embeds quantization during learning. PTQ directly quan-
+its performance is superior to existing methods. We sum-              tizes the model after training without additional training,
+marize our contributions below:                                       but it can lead to a significant degradation in model per-
+• To the best of our knowledge, we are the first to apply             formance. QAT simulates quantization operations during
+  unlearning techniques directly to quantized models. We              the model training process, allowing the model to adapt to
+  analyze the challenges involved, including the noise intro-         the errors introduced by quantization from the outset, which
+  duced during the data processing phase and the excessive            can alleviate the decline in model performance. PACT [6]
+  gradient discrepancy between forgotten and retained data            employs a learnable clipping threshold optimized during
+
+
+                                                                  2
+training for low-precision quantization. DSQ [12] intro-
+duces a differentiable soft tanh function to approximate                                          r                  
+                                                                                                    x
+standard quantization steps. As the most widely used and              x = q(x ) = s × clamp
+                                                                       q         r
+                                                                                                      , −2 n−1 n−1
+                                                                                                              ,2    −1 ,
+                                                                                                    s
+representative QAT method, LSQ+ [2] uses learnable quan-
+                                                                                                                           (1)
+tization parameters to achieve better accuracy. Since MU
+                                                                    where ⌊·⌉ rounds to the nearest integer, and
+methods typically require training with data, unlearning
+                                                                    clamp(x, rlow , rhigh ) ensures x is within [rlow , rhigh ].
+training can be viewed as a process of Quantization-Aware
+                                                                    In neural networks with quantized activations and weights,
+Training. This paper is committed to proposing an unlearn-
+                                                                    forward and backward propagation can be summarized as:
+ing approach suitable for Quantization-Aware Training.
+                                                                      Forward:  Output(x) = xq · wq = q(xr ) · q(wr ),
+3. Preliminaries
+                                                                                                  if x ∈ [−QxN , QxP ]
+                                                                                         ∂L
+                                                                                  ∂L
+                                                                      Backward:       =    ∂xq                         , (2)
+In this section, we first revisit the concept of machine un-                      ∂xr      0      otherwise
+learning. Subsequently, we introduce the fundamental com-                        ∂L
+                                                                                         ∂L
+                                                                                                   if w ∈ [−Qw      w
+                                                                                           ∂wq                 N , QP ] ,
+putational process of Quantization-Aware Training.                                  r
+                                                                                      =
+                                                                                           0       otherwise
+                                                                                 ∂w
+3.1. Revisiting Machine Unlearning                                  where L is the loss function, q(·) is used during forward
+Let the complete (training) dataset D = {(xi , yi )}N  i=1 be       propagation, and the straight-through estimator (STE) [1]
+with N number of samples, in which xi ∈ Rd is the ith               is employed for gradient derivation during backward prop-
+sample with the associated class label yi ∈ {1, 2, ..., K}.         agation. In image classification tasks, neural networks map
+The forgotten dataset Df ⊆ D represents a subset of the             input images x to predicted probability distributions p(x; w)
+complete dataset D, typically denoting the data that requires       via the forward function f (x; w). For any sample (xi , yi ) in
+deletion from the trained model. And we denote its com-             the dataset D = {(xi , yi )}Ni=1 , the quantized model’s out-
+plement as retained dataset Dr , which represents the data          put probability distribution (logits) is:
+we want to retain, i.e., Df ∩ Dr = ∅, Df ∪ Dr = D.
+Based on the composition of Df , machine unlearning (MU)                             pQ (xqi ; wq ) = f (xqi ; wq ),           (3)
+in image classification can be divided into two categories:
+                                                                       In order to simplify the notation, we will use xi to denote
+class-wise forgetting and random data forgetting. In class-
+                                                                    the input and w to denote the quantized model weights in
+wise forgetting, the data in Df consists entirely of sam-
+                                                                    the following text.
+ples from the same class, with the purpose of eliminating
+the influence of an entire class on the model. In random
+                                                                    4. Methodology
+data forgetting, the data in Df may include random sam-
+ples from one or multiple classes, with the purpose of elim-        In this section, we provide a comprehensive introduction to
+inating the influence of randomly selected data points from         the proposed Q-MUL. We first introduce the overview of Q-
+Df on the model. Prior to unlearning, we denote the M0              MUL. Subsequently, we provide a detailed description of
+as the original model. In the context of MU, we denote re-          two components of Q-MUL: Similar Labels and Adaptive
+trained model Mr as the model trained from scratch solely           Gradient Reweighting.
+on the retained dataset, which is regarded as the “golden
+standard” [24]. Nonetheless, retraining entails a substan-          4.1. The Overview of Q-MUL
+tial computational overhead. Therefore, approximate un-             In Figure 2, we present an overview of Q-MUL, which is di-
+learning was proposed, with the primary goal of obtaining           vided into two stages: data processing and unlearning train-
+unlearned model Mu by eliminating the influence of for-             ing. During the data processing stage, Q-MUL selects the
+gotten dataset Df from the original model M0 , thereby ap-          label closest to the true label( Similar Labels) as the train-
+proximating retrained model Mr with less computational              ing label for the samples in the forgotten dataset Df , while
+overhead.                                                           keeping the labels of the samples in the retained dataset Dr
+                                                                    unchanged, resulting in the processed datasets Df′ and Dr′
+3.2. Quantization-Aware Training                                    for the next stage of training. In the unlearning training
+Quantization-Aware Training (QAT) employs fake quanti-              stage, for each epoch, Q-MUL first calculates the gradient
+zation nodes to simulate quantization error during infer-           norms of the loss function on datasets Df′ and Dr′ , and then
+ence. These nodes perform quantization and dequantiza-              adaptively calculates their weights based on the gradient
+tion operations on floating-point numbers. For n-bit signed         norms and incorporates them into the loss function. After
+quantization, given the scale factor s, we can define a quan-       several epochs of training, an unlearned model is obtained.
+tization function q(·) to represent the operations within the       In the next two subsections of this section, we will provide
+fake quantization node:                                             a detailed introduction to the two stages of Q-MUL.
+
+
+                                                                3
+                                         Unlearning for                                           Unlearning for
+                   obtaining                                ......       obtaining
+                    D'(0)
+                                        Quantized Model
+                                           on D'(0)                        D'(t)
+                                                                                                 Quantized Model           ......
+                                                                                                    on D'(t)          Repeat E times
+
+
+
+                                             Similar Label                                                              Forgotten
+                     𝐷𝑓 𝑡                                                            𝐷𝑓′ 𝑡
+                                                   True Label                                                            dataset
+
+                                                                                                                        Retained
+         "CAT"                                                           "DOG"                                          dataset
+
+
+                                                                                                                        Fixed Model
+         "DOG"                                                    𝜃′𝑜 "CAT"          obtaining
+                                                                                      weight
+                                                                                      of 𝐷𝑓′ 𝑡                       Updated Model
+                     𝐷𝑟 𝑡                                𝐷𝑟′ 𝑡
+
+                        Labels remain
+         "DOG"            unchanged          "DOG"
+                                                                                             ℒ𝑤𝑒𝑖𝑔ℎ𝑡𝑒𝑑
+                                                                              obtaining
+                                                                           weight of 𝐷𝑟′ 𝑡
+          "CAT"                               "CAT"
+
+Figure 2. The overview of Q-MUL. Before performing the unlearning process on the model, Q-MUL first selects the label that is closest
+to the true label in the current output of the model as the new label for the data samples that need to be forgotten. During the unlearning
+process, we adaptively calculate the weights of the forgotten and retained data based on their gradient norms.
+
+
+4.2. Similar Labels                                                       parameter updates (gradient direction) with the true labels,
+                                                                          thereby avoiding the introduction of substantial random
+In MU, to achieve the forgetting of specific samples (sam-                noise. This helps to mitigate the potential over-adjustment
+ples in the forgotten dataset), it is common to train by ran-             of the model during the unlearning process.
+domly shuffling the labels of the samples in the forgotten                    Specifically, we first input the forgetting data into the
+dataset[8, 11]. However, this method has some obvious                     model. For a forgetting instance (xi , yi ) ∈ Df , the model’s
+shortcomings. Random labels (RL) do not take into account                 predicted probability distribution is pQ (xi ; w). The proba-
+the potential relationships between data, introducing a large             bility predicted by the model corresponding to the true label
+amount of noise inconsistent with the original data. As-                  is pgt = pQ (yi | xi ; w). For each class k ∈ {1, 2, ..., K}of
+sume that the true label of the data to be forgotten is “cat”.            the model output, we calculate the distance between its pre-
+If we use a random label, such as “car”, which is clearly                 dicted probability and the true label probability d(k):
+unrelated to the original data, this may lead to a signifi-
+cant difference in the direction of parameter updates when                                   d(k) = |pQ (k | xi ; w) − pgt | ,         (4)
+the model is trained on these data compared to using the
+original label, thereby affecting the overall stability and Ro-           Then, we find the similar label ksl that minimizes the dis-
+bustness of the model, causing it to forget information that              tance d(k):
+should not be forgotten.                                                                     ksl = arg min d(k).                  (5)
+                                                                                                           k̸=yi
+   To address these issues, we propose Similar Labels (SL).
+SL selects labels that are closest to the original label,                 Finally, we use these similar labels ksl instead of the origi-
+thereby achieving the forgetting of specific data while re-               nal labels yi . To better understand the selection of Similar
+ducing the negative impact on model performance. This                     Labels, we provide the pseudocode of the selection process
+method helps to maintain the consistency and logic of the                 in Algorithm 1.
+data because it reduces the amount of noise introduced and                   We conduct a theoretical analysis by comparing the dif-
+can better maintain the model’s predictive ability for simi-              ferences in gradient update directions between SL and RL.
+lar samples. Moreover, SL can more precisely control the                  Let the model parameters be w, the original label of sample
+forgetting process because it aligns the direction of model               xi be yi , the similar label be ksl , and the random label be
+
+
+                                                                     4
+Algorithm 1 Similar Labels                                                    4.3. Adaptive Gradient Reweighting
+Input:  Original complete dataset D = {(xi , yi )}N
+                                                  i=1 , The quan-             In methods based on RL [8, 11], the model is trained us-
+    tized model Mt with parameters wt at epoch t                              ing the forgotten data with labels randomly shuffled and
+Output: Training dataset D′ for unlearning                                    the retained data with labels unchanged. However, these
+                   ′        ′
+ 1: initialize Df = ∅, Dr = ∅;                                                methods are designed for full-precision models, and their
+ 2: for i ∈ [1, ..., N ] do
+                                                                              performance significantly degrades when applied to quan-
+ 3:    if (xi , yi ) ∈ Df then
+                                                                              tized models. Our experiments reveal that the degradation
+ 4:        Calculate predicted probability pQ (xi ; w) by eq.(3);
+ 5:        Calculate distance d(k) following eq.(4);
+                                                                              is due to the large gradient differences between the forgot-
+ 6:        Calculate class label ksl by eq.(5) ;                              ten and retained data during the unlearning process, lead-
+ 7:
+                                 ′
+           Add (xi , ksl ) to Df ;                                            ing to inconsistent contributions to model parameter up-
+ 8:    else                                                                   dates. As shown in Figure 1, we apply the RL method to
+ 9:
+                               ′
+           Add (xi , yi ) to Dr ;                                             both full-precision and 4-bit quantized models for unlearn-
+10:    end if                                                                 ing and compared the gradient norms of model parameters
+11: end for
+            ′        ′
+                                                                              when trained with forgetting and retained data in each epoch
+12: D ′ =Dr ∪ Df ;                                                            (the y-axis represents the gradient norm when using forgot-
+13: return D ′                                                                ten data divided by the gradient norm when using retained
+                                                                              data). Due to the limited parameter representation range,
+                                                                              the differences in gradient norms when training with forgot-
+krl . During the training process, the cross-entropy loss can                 ten and retained data are larger in quantized models than in
+be expressed as:                                                              full-precision models, leading to inconsistent contributions
+                             K
+                                                                              to model parameter updates. Therefore, the performance of
+         L=−
+                     X       X
+                                    yi,k log pQ (k | xi ; w)        (6)       these methods degrades when applied to quantized models.
+                                                                                 To address this issue, we propose Adaptive Gradient
+                  (xi ,yi )∈D k=1
+                                                                              Reweighting (AGR). AGR adaptively adjusts the contribu-
+where yi,k is the one-hot encoding of the true label yi , i.e.,               tions of forgotten data and retained data to model updates
+yi,k = 1 if and only if k = yi , otherwise yi,k = 0. There-                   to achieve balance. Specifically, we use a weighted cross-
+fore, the loss function can be simplified as follows:                         entropy loss function to adjust sample weights:
+                                                                                                        1     X
+                                                                                 Lweighted (x, y; w) =                αi · LCE (xi , yi ; w),
+                        X
+             L=−              log pQ (yi | xi ; w)         (7)                                            ′
+                                                                                                       |D |         ′
+                                                                                                           (xi ,yi )∈D
+                      (xi ,yi )∈D
+                                                                                                                                        (10)
+where pQ (yi | xi ; w) is the probability that the model pre-                 where LCE is the cross-entropy loss function used to cal-
+dicts the true class yi for the sample xi . For the sample                    culate the loss of each sample, D′ is the training dataset for
+(xi , yi ), the gradient of the loss function is:                             unlearning, y is the true label and αi are the weights of each
+                                                                              sample used to adjust the contribution of each sample to the
+               ∇w L = −∇w log pQ (yi | xi ; w)                      (8)       total loss. To achieve adaptive adjustment, we design a gra-
+                                                                              dient norm balancing strategy. Before each training epoch,
+We measure the difference in gradient directions using co-                    the expected gradient norms of the two types of data are
+sine similarity. The cosine of the angle θsl between the gra-                 calculated separately:
+dients when using SL and the original label is:
+                                                                                       Gf = E(x,y)∼D′ f [∥∇w Lforget (x, y; w)∥2 ]       (11)
+            ∇w log pQ (yi | xi ; w) · ∇w log pQ (ksl | xi ; w)
+cos θsl =                                                                               Gr = E(x,y)∼D′ r [∥∇w Lretain (x, y; w)∥2 ]      (12)
+          ∥∇w log pQ (yi | xi ; w)∥ · ∥∇w log pQ (ksl | xi ; w)∥
+                                                               (9)            where Lforget and Lretain are the loss functions for the forgot-
+The cosine of the angle θrl between the gradients when                        ten and retained data, respectively. The weight coefficients
+using RL and the original label has an approximate form.                      are dynamically allocated based on the gradient norms:
+Since the selection of ksl makes pQ (ksl | xi ; w) close to
+pgt , the angle θsl between the gradient directions of SL and                                      Gr                      Gf
+                                                                                          αf =           ,      αr =                     (13)
+the true label is small, hence cos θsl ≈ 1. This indicates that                                  Gf + Gr                 Gf + Gr
+the gradient update direction of similar labels is highly con-                During the forgetting training process, when using Stochas-
+sistent with the gradient direction of the true label, avoiding               tic Gradient Descent (SGD) to update the model parameters,
+the gradient conflicts that may arise from random labels.                     the parameter update at time t can be expressed as:
+From the perspective of gradient update directions, this en-
+sures the robustness of quantized models after unlearning.                          wt+1 = wt − ηt (αf ∇Lforget + αr ∇Lretain )          (14)
+
+
+                                                                          5
+Algorithm 2 The overall pipeline of Q-MUL                                   the forget dataset and updates the parameters of the orig-
+Input: The original quantized model Mo with parameters w0 ,                 inal model in the direction of gradient ascent. Influence
+    Original complete dataset D = {(xi , yi )}N  i=1 , Total training       Unlearning (IU) [17, 18]: Using influence functions to es-
+    epochs T                                                                timate the impact of Df on the M0 , and then applying a
+Output: The unlearned quantized model Mu with parameters                    Newton-one-step-update to the parameters, eliminating the
+    wu                                                                      influence of specific data points. Random Labels (RL) [11]:
+ 1: for t ∈ [0, . . . , T − 1] do                                           Train on the complete dataset after assigning random labels
+ 2:    Process the original dataset D to obtain the training dataset        to the targets in the forgotten dataset. ℓ1 -sparse [21]: Infuse
+       D′ following Algorithm 1;
+                                                                            weight sparsity into approximate unlearning through model
+ 3:    Calculate gradient norms Gf by eq.(11);
+                                                                            pruning. SalUn [8]: Integrate the gradient-based weight
+ 4:    Calculate gradient norms Gr by eq.(12);
+ 5:    Calculate weight of D′ r and D′ f by eq.(13);                        saliency map with the RL method.
+ 6:    Update the parameters wt of quantized model Mt by                    Evaluation Metrics. Consistent with ℓ1 -sparse [21] and
+       eq.(14);                                                             SalUn [8], we select multiple evaluation metrics, as follows:
+ 7: end for                                                                 Forget Accuracy (FA), which evaluates the model’s accu-
+ 8: return Unlearned Quantized model Mu with parameters wu                  racy on the forget dataset after undergoing machine unlearn-
+                                                                            ing. Retain Accuracy (RA), which evaluates the model’s ac-
+                                                                            curacy on the retained dataset after undergoing machine un-
+In SGD, model parameters are updated based on the gra-                      learning. Test Accuracy (TA), which measures the model’s
+dient direction, while the gradient magnitude (norm) de-                    accuracy on the testing dataset, which can be used to as-
+termines the update step size. If the gradient magnitudes                   sess the generalization ability of the model after undergoing
+of different data points vary significantly, the model may                  MU. Membership Inference Attack (MIA) [26], which is
+overemphasize certain data points while neglecting others,                  an attack method aimed at determining whether a particu-
+leading to instability. Therefore, the weighted gradient                    lar data sample was used to train a given machine learning
+∇Lweighted is obtained by combining the gradients of the                    model. MIA can be used to assess whether a model still
+forgotten and retained data with their respective weights. If               retains residual information of certain data after attempt-
+the gradient norm of the forgotten data is greater than that                ing to forget them. Please note that the above four metrics
+of the retained data, then the weight for the forgotten data                are not simply the higher the better or the lower the better,
+will be relatively smaller, and vice versa. This complemen-                 but rather, they should have as little gap as possible com-
+tarity ensures a more balanced contribution of both types of                pared to the Retrain. Finally, we introduce the Average
+data in the model parameter updates, thereby enhancing the                  Gap (AG), which calculates the average gaps between the
+robustness of the quantized model after unlearning.                         baseline method and Retrain in terms of the four metrics:
+    To help better understand the unlearning process, we                    FA, RA, TA, and MIA after unlearning. The closer the AG
+provide the overall pipeline of Q-MUL in Algorithm 2.                       is to 0, the better the unlearning effect.
+                                                                            Implementation details. We use the LSQ+ [2] quantiza-
+5. Experiments                                                              tion method unless specified. The original model is trained
+                                                                            from scratch for 182 epochs using SGD with a cosine-
+5.1. Experimental Setup                                                     annealed learning rate (initial 0.1). The Retrain method fol-
+Datasets and Networks. We choose CIFAR-10 [19],                             lows the same optimizer configuration but reduces training
+CIFAR-100 [19], SVHN [23] and Tiny-Imagenet[20] as the                      to 160 epochs. We conduct experiments under two unlearn-
+datasets. We evaluate our method on two mainstream deep                     ing scenarios: random data forgetting and class-wise forget-
+neural networks, MobileNetV2 [16] and ResNet-18 [14].                       ting, with a primary focus on random data forgetting due to
+We quantize the weights of MobileNetV2 to 2 bits, while                     its prevalence in real-world applications. Other MU train-
+keeping the activations in full-precision, and quantize both                ing details and additional experimental results are provided
+the weights and activations of ResNet-18 to 4 bits.                         in the Appendix.
+Baselines. To demonstrate the superiority of Q-MUL, we
+                                                                            5.2. Performance Evaluation
+choose different types of baselines, which can be classi-
+fied as: Retrain: Using the retained dataset to retrain a                   As presented in Table 1, we demonstrate the performance of
+model from scratch is the most effective method for ma-                     various MU methods for quantized ResNet18 under random
+chine unlearning, yet it consumes a significant amount of                   data forgetting scenario. Compared to all the baseline meth-
+time. Fine-Tuning (FT) [11, 29]: Using the retained dataset                 ods, the performance of Q-MUL is the best. Specifically,
+to slightly fine-tune the original model, unlike retraining,                On CIFAR-10, existing methods have already achieved rel-
+FT requires only a few training epochs. Gradient Ascent                     atively small average gaps, but Q-MUL is still able to fur-
+(GA) [13, 27]: Contrary to gradient descent, GA trains on                   ther reduce the gap compared to Retrain. On CIFAR-100,
+
+
+                                                                        6
+                                    CIFAR-10                                                     CIFAR-100
+ Method        FA             RA            TA          MIA        AG↓         FA          RA           TA          MIA      AG↓
+                                    The proportion of forgotten data samples to all samples is 10%
+ Retrain      93.38          100.0        92.64        13.36         0      74.76        99.98        72.43         56.36       0
+    FT     99.42 (6.04)   99.96 (0.04) 93.05 (0.41) 2.82 (10.54)   4.26 91.82 (17.06) 94.12 (5.86) 65.29 (7.14) 16.69 (39.67) 17.43
+    GA     99.38 (6.00)   99.38 (0.62) 93.35 (0.71) 1.22 (12.14)   4.87 95.02 (20.26) 96.86 (3.12) 71.84 (0.59) 9.56 (46.80) 17.69
+    IU     95.64 (2.26)   95.53(4.47) 87.85(4.79) 7.93(5.43)       4.24 3.69(71.07) 4.03(95.95) 3.85(68.58) 98.8 (42.44) 69.51
+    RL     96.29 (2.91)   98.96 (1.04) 92.23 (0.41) 16.67 (3.31)   1.92 68.51 (6.25) 98.91 (1.07) 69.47(2.96) 85.62 (29.26) 9.89
+ℓ1 -sparse 98.71 (5.33)   99.88 (0.12) 92.92 (0.28) 5.29 (8.07)    3.45 88.20 (13.44) 99.65 (0.33) 70.80 (1.63) 29.64 (26.72) 10.53
+  SalUn 96.82 (3.44)      99.45 (0.55) 92.32 (0.32) 14.27(0.91)    1.31 82.22 (7.46) 98.71 (1.27) 67.38 (5.05) 66.78(10.42) 6.05
+ Q-MUL 97.11(3.73)        99.67(0.33) 92.39(0.25) 12.49(0.87)      1.30 75.71(0.95) 97.89(2.09) 67.27(5.16) 52.11(4.25) 3.11
+                                    The proportion of forgotten data samples to all samples is 30%
+ Retrain       91.61        99.97        91.29        16.11      0      67.67        99.98        67.54         58.47       0
+    FT     99.19 (7.58) 99.95 (0.02) 92.94 (1.65) 3.10 (13.01) 5.57 96.24 (28.57) 99.94 (0.04) 71.49 (3.95) 20.57 (37.90) 17.62
+    GA     99.35 (7.74) 99.38 (0.59) 93.39 (2.10) 1.28 (14.83) 6.32 96.73 (29.06) 97.30 (2.68) 73.35 (5.81) 6.19 (52.28) 22.46
+    IU     76.21 (15.40) 75.93(24.04) 71.48(19.81) 24.53(8.42) 16.92 2.81(64.86) 3.19(96.79) 3.09(64.45) 96.33(37.86) 65.99
+    RL     93.96 (2.35) 96.03(3.94) 90.34 (0.95) 19.07 (2.96) 2.55 75.50 (7.83) 99.58(0.40) 66.56(0.98) 87.33 (28.86) 9.52
+ℓ1 -sparse 99.06 (7.45) 99.90 (0.07) 93.01 (1.72) 4.54 (11.57) 5.20 88.59 (20.92) 99.79 (0.19) 70.72 (3.18) 33.16 (25.31) 12.40
+  SalUn 96.17(4.56) 97.78(2.19) 91.57(0.30) 15.50(0.66) 1.93 79.60 (11.93) 96.70 (3.28) 63.41 (4.13) 57.73 (0.74) 5.02
+ Q-MUL 93.57 (1.96) 96.77 (3.20) 90.24 (1.05) 15.59 (0.52) 1.68 73.90(6.23) 97.63(2.35) 65.80(1.74) 63.76(5.29) 3.90
+                                    The proportion of forgotten data samples to all samples is 50%
+ Retrain      90.75        100.0        90.28        18.76      0       65.40        99.99        65.74         68.19       0
+    FT     99.29 (8.54) 99.96 (0.04) 93.28 (3.00) 2.85 (15.91) 6.87 97.10 (31.70) 99.98 (0.01) 72.82 (7.08) 16.86 (51.33) 22.71
+    GA     99.34 (8.59) 99.34 (0.66) 93.44 (3.16) 1.27 (17.49) 7.48 96.82 (31.42) 97.33 (2.66) 73.37 (7.63) 5.93 (62.26) 25.99
+    IU     16.12(74.63) 16.02(83.98) 16.22(74.06) 16.36(2.40) 58.77 0.96(64.44) 1.04(98.95) 1.00(64.74) 98.96(30.77) 64.73
+    RL     95.32 (4.57) 97.17 (2.83) 90.85 (0.57) 21.33 (2.57) 2.64 69.20 (3.80) 85.60 (14.39) 64.39 (1.35) 54.58 (13.61) 8.29
+ℓ1 -sparse 99.25 (8.50) 99.95 (0.05) 92.67 (2.39) 3.91 (14.85) 6.45 96.48 (31.08) 99.98 (0.01) 72.26 (6.52) 25.11 (43.08) 20.17
+  SalUn 96.56 (5.81) 98.03 (1.97) 91.55 (1.27) 18.05 (0.71) 2.44 87.75 (22.35) 98.99 (1.00) 64.69(1.05) 73.12(4.93) 7.33
+ Q-MUL 91.09 (0.34) 93.94 (6.06) 89.12 (1.16) 18.68 (0.08) 1.91 67.25(1.85) 89.65(10.34) 61.38(4.36) 56.52(11.67) 7.06
+
+Table 1. Performance of various MU methods for MobileNetV2 with activations kept at full precision and weights quantized to 2 bits
+on CIFAR-10 and CIFAR-100. The unlearning scenario is random data forgetting. Bold indicates the best performance and underline
+indicates the runner-up. A performance gap against Retrain is provided in (•).
+
+
+ Method      FA            RA          TA         MIA     AG↓            and retained data to the model parameter updates. For the
+                                                                         MIA metric, Q-MUL is 52.11% (with a gap of 4.25% from
+Retrain   74.76       99.98       72.43        56.36      0
+Q-MUL 75.71 (0.95)97.89 (2.09) 67.27(5.16) 52.11 (4.25) 3.11             Retrain) and SalUn is 66.78% (with a gap of 10.42% from
+ w/oSL 73.67 (1.09)96.46 (3.52)65.91 (6.52) 51.09(5.27) 4.10             Retrain), showing that the forgetting effect of Q-MUL is
+w/oAGR 69.84 (4.92)92.08 (7.90)68.62 (3.81)58.00 (1.64) 4.57             closer to the optimal machine unlearning method Retrain.
+                                                                         Although the TA metric of Q-MUL has a slightly higher
+Table 2. Impact of Removing Components of Q-MUL. Ablation                gap than SalUn, the average gap of the four metrics from
+study is from ResNet18 on CIFAR-100. The unlearning scenario             Retrain is 3.11%, which is significantly lower than the ex-
+is random data forgetting(10%).                                          isting baseline methods. When the proportion of forgotten
+                                                                         data samples to all samples is 30% and 50%, Q-MUL can
+                                                                         also achieve the smallest average gaps of 3.90% and 7.06%.
+when the proportion of forgotten data samples to all sam-
+ples is 10%, the FA and RA of Q-MUL are 75.71% and
+97.89% respectively (with gaps of 0.95% and 2.09% from
+Retrain), while the previous state-of-the-art (SOTA) method                 In the appendix, we provide experiments on quantized
+SalUn has FA and RA of 82.22% and 98.71% respectively                    ResNet18 on the larger dataset Tiny-Imagenet and the class-
+(with gaps of 7.46% and 1.27% from Retrain). This indi-                  wise forgetting scenario, as well as experiments on quan-
+cates that Q-MUL balances the contributions of forgotten                 tized MobileNetV2 across different datasets.
+
+
+                                                                   7
+                         FA                                              RA                                                TA                                              MIA                                                  Summary
+   20                                                                                                                                                  50
+                                                                                                    4                                                  40                                                    60
+                                                    3
+   15                                                                                               3                                                  30                                                    40
+   10                                               2
+                                                                                                    2                                                  20
+    5                                               1                                               1                                                                                                        20
+                                                                                                                                                       10
+    0        L FT             RL          rse lUn
+                                                    0                                     rse lUn
+                                                                                                    0                                       rse lUn
+                                                                                                                                                        0                                          rse lUn
+                                                                                                                                                                                                              0                                       rse lUn
+          MU        GA   IU                                 UL FT   GA   IU   RL                          MU
+                                                                                                               L FT   GA   IU   RL                               MU
+                                                                                                                                                                   L FT   GA   IU   RL                                 MU
+                                                                                                                                                                                                                         L FT   GA   IU   RL
+        Q-                             spa Sa           Q-
+                                                           M                           spa Sa           Q-                               spa Sa             Q-                                  spa Sa            Q-                               spa Sa
+                                   ` 1-                                            ` 1-                                              ` 1-                                                ` 1-                                                  ` 1-
+
+
+
+Figure 3. Performance gaps of Full-precision ResNet18 on CIFAR-100. The unlearning scenario is random data forgetting (10%). A
+shorter bar (smaller gap) indicates performance is closer to that of the Retrained model. The average gap for each method is calculated by
+dividing the values in the Summary bar chart by 4.
+
+                    QAT                   Df /D         Bit Width                         MU                      FA                              RA                           TA                            MIA                     AG↓
+                                                           4w4a                Retrain                      66.64                              94.90                     65.84                              40.78                      0
+                                                           4w4a                   RL                     71.87(5.23)                        80.28(14.62)              60.56(5.28)                        34.18(6.60)                 7.93
+               PACT[6]                     10%             4w4a               ℓ1 -sparse                78.69(12.05)                        85.42(9.48)               65.90(0.06)                       24.44(16.34)                 9.48
+                                                           4w4a                 SalUn                    75.13(8.49)                        81.21(13.69)              61.16(4.68)                       30.60(10.18)                 9.26
+                                                           4w4a                Q-MUL                     73.51(6.87)                        84.73(10.17)              66.10(0.26)                        34.09(6.69)                 6.00
+                                                           4w4a                Retrain                     65.24                                99.22                    63.62                             44.42                       0
+                                                           4w4a                   RL                    80.42(15.18)                         90.28(8.94)              60.54(3.08)                       32.09(12.33)                 9.88
+               DSQ [12]                    10%             4w4a               ℓ1 -sparse                89.11(23.87)                         97.11(2.11)              65.36(1.74)                       19.82(24.60)                 13.08
+                                                           4w4a                 SalUn                   82.73(17.49)                        87.04(12.18)              58.50(5.12)                       21.75(22.67)                 14.37
+                                                           4w4a                Q-MUL                    78.18(12.94)                         92.28(6.94)              65.31(1.69)                       32.89(11.53)                 8.26
+
+Table 3. ResNet18 with both activations and weights quantized to 4 bit on CIFAR-100. We conduct unlearning across different QAT
+methods. The unlearning scenario is random data forgetting(10%).
+
+
+5.3. Ablation Studies                                                                                                           shown in Figure 3. The issues of noise introduction and
+                                                                                                                                gradient imbalance also exist in the full-precision model,
+The Impact of Different Components. To further demon-                                                                           although they are not as severe as in the quantized model.
+strate the effectiveness of different components of Q-MUL,                                                                      However, Q-MUL can still address these two issues. Specif-
+we conduct ablation experiments using two variants of Q-                                                                        ically, the average gap of Q-MUL can reach 5.46%, which
+MUL: (a) w/o Similar Labels (SL) and (b) w/o Adaptive                                                                           is significantly lower than that of existing methods. This
+Gradient Reweighting (AGR). As shown in Table 2, using                                                                          demonstrates that Q-MUL can achieve superior unlearning
+the complete Q-MUL enables the performance of the un-                                                                           performance even in full-precision models.
+learned model to be closest to that of the retrained model,                                                                     Q-MUL with Different QAT Methods. In addition to
+with an average gap of only 3.11%. When SL is removed,                                                                          LSQ+, we also validate the performance of different MU
+the gap in the RA metric increases from 2.09% to 3.52%,                                                                         methods under other QAT methods. As shown in Table
+indicating a decline in the discriminative ability of the un-                                                                   3, Q-MUL can achieve SOTA performance in other QAT
+learned model on the retained data. This is attributed to                                                                       methods as well. Specifically, for PACT, the gaps between
+the introduction of noise inconsistent with the original data                                                                   Q-MUL and Retrain in FA and TA are 6.87% and 10.17%,
+during the data processing phase, which leads to excessive                                                                      respectively, with an average gap of 6.00%. For DSQ, the
+model adjustments and the forgetting of information that                                                                        gaps between Q-MUL and Retrain in FA and TA are 12.94%
+should not have been forgotten. When AGR is removed, the                                                                        and 6.94%, respectively, with an average gap of 8.26%. Q-
+forgotten model’s FA and RA are 69.84% and 92.08%, re-                                                                          MUL effectively reduces the RA gap while balancing the
+spectively, with gaps of 4.92% and 7.90% compared to the                                                                        FA gap and RA gap as much as possible.
+retrained model’s FA and RA (which increased by 3.97%
+and 5.81% when using AGR, respectively). This indicates
+that AGR is crucial for balancing the contributions of for-                                                                     6. Conclusions
+gotten and retained data to the model parameter updates.                                                                        This paper is the first to directly apply machine unlearning
+Q-MUL with Full-precision Models. To more compre-                                                                               to quantized models. We analyze the challenges of machine
+hensively evaluate Q-MUL, we compare the effects of dif-                                                                        unlearning in quantized models: noise introduced during
+ferent unlearning methods on the full-precision model, as                                                                       the data processing phase and the large gradient difference
+
+
+                                                                                                                           8
+of the loss function between forgotten and retained data. To             [11] Aditya Golatkar, Alessandro Achille, and Stefano Soatto.
+address these challenges, we propose Q-MUL. This method                       Eternal sunshine of the spotless net: Selective forgetting in
+reduces noise by replacing the labels of forgotten data with                  deep networks. In Proceedings of the IEEE/CVF Conference
+similar labels during the data processing phase. During                       on Computer Vision and Pattern Recognition, pages 9304–
+training, it adaptively adjusts the weights of the loss from                  9312, 2020. 1, 2, 4, 5, 6
+                                                                         [12] Ruihao Gong, Xianglong Liu, Shenghu Jiang, Tianxiang Li,
+forgotten and retained data based on the gradient to balance
+                                                                              Peng Hu, Jiazhen Lin, Fengwei Yu, and Junjie Yan. Differ-
+their contributions to model parameter updates. Experimen-
+                                                                              entiable soft quantization: Bridging full-precision and low-
+tal results show that Q-MUL is more suitable for quantized                    bit neural networks. In Proceedings of the IEEE/CVF inter-
+models than existing methods.                                                 national conference on computer vision, pages 4852–4861,
+                                                                              2019. 3, 8
+References                                                               [13] Laura Graves, Vineel Nagisetty, and Vijay Ganesh. Amne-
+ [1] Yoshua Bengio, Nicholas Léonard, and Aaron Courville.                   siac machine learning. In Proceedings of the AAAI Confer-
+     Estimating or propagating gradients through stochastic                   ence on Artificial Intelligence, pages 11516–11524, 2021. 6
+     neurons for conditional computation.         arXiv preprint         [14] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+     arXiv:1308.3432, 2013. 3                                                 Deep residual learning for image recognition. In Proceed-
+ [2] Yash Bhalgat, Jinwon Lee, Markus Nagel, Tijmen                           ings of the IEEE conference on computer vision and pattern
+     Blankevoort, and Nojun Kwak. Lsq+: Improving low-bit                     recognition, pages 770–778, 2016. 1, 6
+     quantization through learnable offsets and better initializa-       [15] Chris Jay Hoofnagle, Bart Van Der Sloot, and Fred-
+     tion. In Proceedings of the IEEE/CVF conference on com-                  erik Zuiderveen Borgesius. The european union general data
+     puter vision and pattern recognition workshops, pages 696–               protection regulation: what it is and what it means. Infor-
+     697, 2020. 3, 6                                                          mation & Communications Technology Law, 28(1):65–98,
+ [3] Lucas Bourtoule, Varun Chandrasekaran, Christopher A                     2019. 1
+     Choquette-Choo, Hengrui Jia, Adelin Travers, Baiwu Zhang,           [16] Andrew G Howard, Menglong Zhu, Bo Chen, Dmitry
+     David Lie, and Nicolas Papernot. Machine unlearning. In                  Kalenichenko, Weijun Wang, Tobias Weyand, Marco An-
+     2021 IEEE Symposium on Security and Privacy (SP), pages                  dreetto, and Hartwig Adam. Mobilenets: Efficient convolu-
+     141–159. IEEE, 2021. 1, 2                                                tional neural networks for mobile vision applications. arXiv
+ [4] Yaohui Cai, Zhewei Yao, Zhen Dong, Amir Gholami,                         preprint arXiv:1704.04861, 2017. 6
+     Michael W Mahoney, and Kurt Keutzer. Zeroq: A novel                 [17] Zachary Izzo, Mary Anne Smart, Kamalika Chaudhuri, and
+     zero shot quantization framework.        In Proceedings of               James Zou. Approximate data deletion from machine learn-
+     the IEEE/CVF conference on computer vision and pattern                   ing models. In International Conference on Artificial Intelli-
+     recognition, pages 13169–13178, 2020. 2                                  gence and Statistics, pages 2008–2016. PMLR, 2021. 6
+ [5] Eli Chien, Chao Pan, and Olgica Milenkovic. Certified graph         [18] Pang Wei Koh and Percy Liang. Understanding black-box
+     unlearning. arXiv preprint arXiv:2206.09140, 2022. 1                     predictions via influence functions. In International confer-
+ [6] Jungwook Choi, Zhuo Wang, Swagath Venkataramani,                         ence on machine learning, pages 1885–1894. PMLR, 2017.
+     Pierce I-Jen Chuang, Vijayalakshmi Srinivasan, and Kailash               6
+     Gopalakrishnan.     Pact: Parameterized clipping activa-            [19] Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple
+     tion for quantized neural networks.          arXiv preprint              layers of features from tiny images. 2009. 6
+     arXiv:1805.06085, 2018. 2, 8                                        [20] Yann Le and Xuan Yang. Tiny imagenet visual recognition
+ [7] Steven K Esser, Jeffrey L McKinstry, Deepika Bablani,                    challenge. CS 231N, 7(7):3, 2015. 6
+     Rathinakumar Appuswamy, and Dharmendra S Modha.                     [21] Jiancheng Liu, Parikshit Ram, Yuguang Yao, Gaowen Liu,
+     Learned step size quantization. In International Conference              Yang Liu, PRANAY SHARMA, Sijia Liu, et al. Model spar-
+     on Learning Representations, 2020. 2                                     sity can simplify machine unlearning. Advances in Neural
+ [8] Chongyu Fan, Jiancheng Liu, Yihua Zhang, Dennis Wei,                     Information Processing Systems, 36, 2024. 6
+     Eric Wong, and Sijia Liu.        Salun: Empowering ma-              [22] Markus Nagel, Rana Ali Amjad, Mart Van Baalen, Chris-
+     chine unlearning via gradient-based weight saliency in                   tos Louizos, and Tijmen Blankevoort. Up or down? adap-
+     both image classification and generation. arXiv preprint                 tive rounding for post-training quantization. In International
+     arXiv:2310.12508, 2023. 2, 4, 5, 6                                       Conference on Machine Learning, pages 7197–7206. PMLR,
+ [9] Jun Fang, Ali Shafiee, Hamzah Abdel-Aziz, David Thorsley,                2020. 1, 2
+     Georgios Georgiadis, and Joseph H Hassoun. Post-training            [23] Yuval Netzer, Tao Wang, Adam Coates, Alessandro Bis-
+     piecewise linear quantization for deep neural networks. In               sacco, Baolin Wu, Andrew Y Ng, et al. Reading digits in
+     Computer Vision–ECCV 2020: 16th European Conference,                     natural images with unsupervised feature learning. In NIPS
+     Glasgow, UK, August 23–28, 2020, Proceedings, Part II 16,                workshop on deep learning and unsupervised feature learn-
+     pages 69–86. Springer, 2020. 1                                           ing, page 4. Granada, 2011. 6
+[10] Antonio Ginart, Melody Guan, Gregory Valiant, and                   [24] Thanh Tam Nguyen, Thanh Trung Huynh, Phi Le Nguyen,
+     James Y Zou. Making ai forget you: Data deletion in ma-                  Alan Wee-Chung Liew, Hongzhi Yin, and Quoc Viet Hung
+     chine learning. Advances in neural information processing                Nguyen. A survey of machine unlearning. arXiv preprint
+     systems, 32, 2019. 2                                                     arXiv:2209.02299, 2022. 3
+
+
+                                                                     9
+[25] Ayush Sekhari, Jayadev Acharya, Gautam Kamath, and
+     Ananda Theertha Suresh. Remember what you want to for-
+     get: Algorithms for machine unlearning. Advances in Neural
+     Information Processing Systems, 34:18075–18086, 2021. 2
+[26] Reza Shokri, Marco Stronati, Congzheng Song, and Vitaly
+     Shmatikov. Membership inference attacks against machine
+     learning models. In 2017 IEEE symposium on security and
+     privacy (SP), pages 3–18. IEEE, 2017. 6
+[27] Anvith Thudi, Gabriel Deza, Varun Chandrasekaran, and
+     Nicolas Papernot. Unrolling sgd: Understanding factors in-
+     fluencing machine unlearning. In 2022 IEEE 7th European
+     Symposium on Security and Privacy (EuroS&P), pages 303–
+     319. IEEE, 2022. 6
+[28] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+     reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia
+     Polosukhin. Attention is all you need. Advances in neural
+     information processing systems, 30, 2017. 1
+[29] Alexander Warnecke, Lukas Pirch, Christian Wressnegger,
+     and Konrad Rieck. Machine unlearning of features and la-
+     bels. arXiv preprint arXiv:2108.11577, 2021. 6
+[30] Shoukai Xu, Haokun Li, Bohan Zhuang, Jing Liu, Jiezhang
+     Cao, Chuangrun Liang, and Mingkui Tan. Generative low-
+     bitwidth data free quantization. In Computer Vision–ECCV
+     2020: 16th European Conference, Glasgow, UK, August 23–
+     28, 2020, Proceedings, Part XII 16, pages 1–17. Springer,
+     2020. 2
+[31] Xiangguo Zhang, Haotong Qin, Yifu Ding, Ruihao Gong,
+     Qinghua Yan, Renshuai Tao, Yuhang Li, Fengwei Yu, and
+     Xianglong Liu. Diversifying sample generation for accurate
+     data-free quantization. In Proceedings of the IEEE/CVF con-
+     ference on computer vision and pattern recognition, pages
+     15658–15667, 2021. 2
+[32] Yiren Zhou, Seyed-Mohsen Moosavi-Dezfooli, Ngai-Man
+     Cheung, and Pascal Frossard. Adaptive quantization for deep
+     neural network. In Proceedings of the AAAI Conference on
+     Artificial Intelligence, 2018. 1
+
+
+
+
+                                                                   10
+     Robust Machine Unlearning for Quantized Neural Networks via Adaptive
+                  Gradient Reweighting with Similar Labels
+                                               Supplementary Material
+The organization of the appendix is as follows:
+• Appendix A: Additional Implementation Details;                                        20
+• Appendix B: ResNet18 on Tiny-Imagenet dataset;
+• Appendix C: ResNet18 under Class-wise Forgetting;
+
+
+
+
+                                                                           Time (min)
+                                                                                        15
+
+• Appendix D: MobileNetV2 on CIFAR-10, CIFAR-100,
+                                                                                        10
+  SVHN datasets;
+• Appendix E: Efficiency Analysis.                                                       5
+
+
+A. Additional Implementation Details                                                     0
+                                                                                                        in   FT   GA   IU   RL          rse      Un        L
+                                                                                                  tra                                spa      Sal       MU
+                                                                                             Re                                  ` 1-                 Q-
+We adopte the experimental settings of SalUn and ℓ1 -sparse
+for the baseline methods. All experiments use the SGD op-
+timizer. For FT and RL, we train for 10 epochs within the             Figure 4. Efficiency Analysis. The experimental scenario in-
+interval [1e-3, 1e-1]. For GA, we train for 5 epochs with             volves MobileNetV2 performing random data forgetting (10%) on
+                                                                      CIFAR-100.
+learning rate within the interval [1e-5, 1e-3]. For IU, we ex-
+plore the parameter α associated with the woodfisher Hes-
+sian Inverse approximation within the range [1, 20]. For
+                                                                      100. For the class-wise forgetting scenario, RL, ℓ1 -sparse,
+ℓ1 -sparse, a learning rate search for the parameter γ is exe-
+                                                                      SalUn, and Q-MUL all perform very close to Retrain.
+cuted within the range [1e-6, 1e-4], while searching for the
+                                                                      Specifically, on the CIFAR-10, the average gaps of these
+learning rate within the range [1e-3, 1e-1]. For SalUn , we
+                                                                      methods from Retrain are 0.13%, 0.08%, 0.10%, and 0.11%
+train for 10 epochs with learning rates in the range [5e-4, 5e-
+                                                                      respectively. On the CIFAR-100, the average gaps of
+2] and sparsity ratios in the range [0.1, 0.9]. For Q-MUL,
+                                                                      these methods from Retrain are 0.76%, 0.55%, 0.97%, and
+we train the unlearned model using the SGD optimizer with
+                                                                      0.32%, respectively.
+a batch size of 256. In the random data forgetting scenario,
+for ResNet-18, we train for 10 epochs with learning rates
+in the range [1e-3, 1e-1]. For MobileNetV2, train for 10
+                                                                      D. MobileNetV2 on CIFAR-10, CIFAR-100,
+epochs with learning rates in the range [1e-2, 1e-1]. In the             SVHN datasets
+classwise forgetting scenario, for ResNet-18, we train for            We present the experiments of the quantized MobileNetV2
+10 epochs with learning rates in the range [1e-3, 1e-1]. All          on CIFAR-10, CIFAR-100, and SVHN in Tables 7, 8, and 9.
+experiments are conducted on a single NVIDIA RTX 4090                 For MobileNetV2 on CIFAR-10, Q-MUL achieves the best
+GPU.                                                                  or second-best performance. For MobileNetV2 on CIFAR-
+                                                                      100, the average gaps of Q-MUL from Retrain at data for-
+B. ResNet18 on Tiny-Imagenet dataset                                  getting ratios of 10%, 30%, and 50% are 6.52%, 9.07%, and
+Table 4 shows the experimental results of the quantized               10.53%, respectively. Compared to the previous state-of-
+ResNet18 on the larger dataset Tiny-ImageNet. On the                  the-art method, these gaps are reduced by 2.77%, 3.19%,
+larger dataset, Q-MUL can also demonstrate superior per-              and 0.70% respectively. For MobileNetV2 on SVHN, at
+formance. Specifically, the gaps between Q-MUL and Re-                data forgetting ratios of 10%, 30%, and 50%, the average
+train in the four metrics FA, RA, TA, and MIA are 9.95%,              gaps of Q-MUL from Retrain are 0.92%, 1.73%, and 3.49%
+7.47%, 6.32%, and 8.95%, respectively. Compared with                  respectively.
+other methods, the average gap is as low as 8.17%. This in-
+dicates that Q-MUL can also exhibit excellent performance             E. Efficiency Analysis
+on the larger datasets.
+                                                                      We conduct an efficiency analysis of various unlearning
+                                                                      methods. As shown in Figure 4, Retrain consumes a sig-
+C. ResNet18 under Class-wise Forgetting
+                                                                      nificant amount of time, requiring 22.05 minutes. Although
+Tables 5 and 6 show the experiments of the quantized                  GA and IU have minimal time overhead, these two meth-
+ResNet18 under Class-wise forgetting scenario. We con-                ods perform extremely poorly on quantized models during
+duct experiments on two datasets: CIFAR-10 and CIFAR-                 unlearning, making them almost unusable. Q-MUL, due to
+
+
+                                                                  1
+                                                                Tiny-Imagenet
+                       Method
+                                        FA               RA               TA              MIA          AG↓
+                       Retrain         62.15            99.46            62.65           51.51          0
+                          FT        74.45(12.30)     91.99(7.47)      56.57(6.08)    33.67(17.84)     10.92
+                          GA        92.95(30.8)      93.01(6.45)      57.19(5.46)    11.77(39.74)     20.61
+                          IU        0.45(61.70)      0.51(98.95)      0.50(62.15)     0.45(51.06)     68.47
+                          RL        60.05(2.10)     82.60(16.86)     51.59(11.06)     45.13(6.38)      9.10
+                      ℓ1 -sparse    60.89(1.26)     75.44(24.02)      56.41(6.24)     46.94(4.57)      9.02
+                        SalUn       65.28(3.13)     81.70(17.76)     51.77(10.88)    37.08(14.43)     11.55
+                       Q-MUL        72.10(9.95)      91.99(7.47)      56.53(6.32)     42.56(8.95)      8.17
+
+Table 4. Performance of various MU methods for ResNet18 with 4-bit quantization on Tiny-Imagenet. The unlearning scenario is random
+data forgetting(10%). Bold indicates the best performance and underline indicates the runner-up.
+
+
+                                                                    CIFAR-10
+                       Method
+                                         FA              RA               TA              MIA         AG↓
+                        Retrain         0.00            99.99            93.34           100.0          0
+                           FT       62.40(62.40)    99.95(0.04)       93.59(0.25)     94.67(5.33)    17.02
+                           GA       11.20(11.20)    92.28(7.71)       85.49(7.85)     92.13(7.87)     8.66
+                           IU        0.00(0.00)     29.75(70.24)      28.92(64.42)    100.0(0.00)    33.67
+                           RL        0.00(0.00)      99.87(0.12)      93.74(0.40)     100.0(0.00)     0.13
+                       ℓ1 -sparse    0.00(0.00)      99.85(0.14)      93.51(0.17)     100.0(0.00)     0.08
+                         SalUn       0.04(0.04)      99.84(0.15)      93.56(0.22)     100.0(0.00)     0.10
+                        Q-MUL        0.00(0.00)      99.69(0.30)      93.21(0.13)     100.0(0.00)     0.11
+
+Table 5. Performance of various MU methods for ResNet18 with 4-bit quantization on CIFAR-10. The unlearning scenario is class-wise
+forgetting (one class is forgotten.). Bold indicates the best performance and underline indicates the runner-up.
+
+
+                                                                 CIFAR-100
+                       Method
+                                        FA               RA               TA              MIA          AG↓
+                       Retrain          0.00            99.96            70.63          100.0           0
+                          FT         7.11(7.11)      99.79(0.27)     71.10(0.47)     100.0(0.00)       1.96
+                          GA        37.56(37.56)    88.69(11.27)      61.75(8.88)    79.78(20.22)     19.48
+                          IU         0.00(0.00)     72.25(17.71)     51.22(19.41)    100.0(0.00)       9.28
+                          RL         0.89(0.89)      99.97(0.01)     72.78(2.15)     100.0(0.00)       0.76
+                      ℓ1 -sparse     0.00(0.00)      98.33(1.63)     70.06(0.57)     100.0(0.00)       0.55
+                        SalUn        1.33(1.33)      99.92(0.04)     73.12(2.49)     100.0(0.00)       0.97
+                       Q-MUL         0.00(0.00)      99.50(0.46)     69.79(0.84)     100.0(0.00)       0.32
+
+Table 6. Performance of various MU methods for ResNet18 with 4-bit quantization on CIFAR-100. The unlearning scenario is class-wise
+forgetting (one class is forgotten). Bold indicates the best performance and underline indicates the runner-up.
+
+
+the need to calculate the gradients of the forgotten dataset
+and the retained dataset on the loss, has a slightly larger
+time overhead compared to methods like SalUn and RL,
+but the unlearning effect is significantly improved. Q-MUL
+achieves a trade-off between unlearning effectiveness and
+time overhead.
+
+
+
+
+                                                                2
+                                                                      CIFAR-10
+                      Method            FA               RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 10%
+                      Retrain         85.97            94.39              85.49             18.60             0
+                         FT        93.64 (7.67)     95.42 (1.03)       87.37 (1.88)      9.62 (8.98)        4.89
+                         GA        93.97 (8.00)     94.87 (0.48)       87.21 (1.72)     8.49 (10.11)        5.08
+                         IU        13.13(72.84)     14.28(80.11)       13.97(71.52)     84.51(66.91)       75.85
+                         RL        85.82 (0.15)     87.46 (6.93)       84.05 (1.44)     17.27 (1.33)        2.46
+                     ℓ1 -sparse    93.17 (7.20)     95.15 (0.76)       87.66 (2.17)      9.89 (8.71)        4.71
+                       SalUn       90.87(4.90)      92.08(2.31)        86.63(1.14)      15.71(2.89)         2.81
+                      Q-MUL        90.71(4.74)      93.60(0.79)        87.51(2.02)      15.00(3.60)         2.79
+                                                                      CIFAR-10
+                      Method            FA               RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 30%
+                      Retrain         84.87             93.87              84.19            19.90             0
+                         FT        91.53 (6.66)     93.17 (0.70)       86.21 (2.02)     12.07 (7.83)        4.30
+                         GA        89.16 (4.29)     89.40 (4.47)       82.79 (1.40)     15.20 (4.70)        3.72
+                         IU        12.67(72.20)     13.11(80.76)       12.65(71.54)     86.47(66.57)       72.77
+                         RL        88.04 (3.17)     88.86 (5.01)       84.26 (0.07)     21.81(1.91)         2.54
+                     ℓ1 -sparse    92.90 (8.03)     94.53 (0.66)       86.80 (2.61)     10.76 (9.14)        5.11
+                       SalUn       95.20(10.33)      96.83(2.96)        90.49(6.30)      16.87(3.03)        5.66
+                      Q-MUL        87.56(2.69)      89.24(4.63)        85.63(1.44)      18.56(1.34)         2.53
+                                                                      CIFAR-10
+                      Method            FA               RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 50%
+                      Retrain         82.27             94.76              82.17            22.17             0
+                         FT        89.50 (7.23)      91.26 (3.50)      84.32 (2.15)      13.05 (9.12)       5.5
+                         GA        75.99 (6.28)     76.07 (18.69)      72.07 (10.10)     24.30 (2.13)        9.3
+                         IU        21.89(60.38)     22.03(72.73)       21.67(60.50)     78.52(56.35)       62.49
+                         RL        86.81 (4.54)      87.85 (6.91)       83.70(1.53)      17.98 (4.19)       4.29
+                     ℓ1 -sparse    6.64 (11.09)      95.70 (0.94)      87.11 (4.94)     10.00 (12.17)       7.29
+                       SalUn       87.98(5.71)       88.95(5.81)        84.56(2.39)      15.04(7.13)        5.26
+                      Q-MUL        87.08(4.81)       89.48(5.28)        84.76(2.59)      22.24(0.07)        3.19
+
+Table 7. Performance of various MU methods for MobileNetV2 with activations kept at full precision and weights quantized to 2 bits on
+CIFAR-10. The unlearning scenario is random data forgetting. Bold indicates the best performance and underline indicates the runner-up.
+A performance gap against Retrain is provided in (•).
+
+
+
+
+                                                                  3
+                                                                     CIFAR-100
+                      Method            FA                RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 10%
+                      Retrain          61.53            89.44              60.90             40.20            0
+                         FT        82.89 (21.36)     88.18 (1.26)       63.56 (2.66)     19.11 (21.09)      11.59
+                         GA        83.82 (22.29)     85.20 (4.24)       61.80 (0.90)     17.33 (22.87)      12.58
+                         IU         2.40(59.13)      2.81(86.63)        2.76(58.14)       2.62(37.58)       60.37
+                         RL        81.53 (20.00)     88.41 (1.03)       63.26 (2.36)     26.38 (13.82)      9.30
+                     ℓ1 -sparse    81.31 (19.78)     85.97 (3.47)       62.33 (1.43)     19.98 (20.22)      11.23
+                       SalUn       82.22(20.69)      88.15(1.29)        63.26(2.36)      27.38(12.82)       9.29
+                      Q-MUL         69.96(8.43)      80.25(9.19)        62.29(1.39)       33.15(7.05)       6.52
+                                                                     CIFAR-100
+                      Method            FA                RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 30%
+                      Retrain          53.90             83.38             54.97             46.46            0
+                         FT        79.36 (25.46)      86.34 (2.96)      62.04 (7.07)     22.03 (24.43)      14.98
+                         GA        66.02 (12.12)     66.34 (17.04)      51.44 (3.53)     24.67 (21.79)      13.62
+                         IU         6.68(47.22)       7.30(76.08)       6.75(48.22)      94.62(48.16)       54.92
+                         RL        77.16 (23.26)      83.49(0.11)       61.31 (6.34)     25.43(21.03)       12.69
+                     ℓ1 -sparse    82.53 (28.63)      88.77 (5.39)      63.30 (8.33)     19.75 (26.71)      17.27
+                       SalUn       76.26(22.36)       83.46(0.08)       61.19(6.22)      26.08(20.38)       12.26
+                      Q-MUL        67.77(13.87)       79.60(3.78)       61.99(7.02)      34.87(11.59)       9.07
+                                                                     CIFAR-100
+                      Method            FA                RA                 TA               MIA           AG↓
+                                  The proportion of forgotten data samples to all samples is 50%
+                      Retrain          49.20             85.03             50.21             51.44           0
+                         FT        83.76 (34.56)     91.24 (6.21)      63.92 (13.71)     20.10(31.34)      18.65
+                         GA         41.20 (8.00)     40.60 (44.43)     33.94 (16.27)      46.70 (5.44)     18.54
+                         IU         1.40(47.80)       1.51(83.52)       1.26(48.95)        22(29.44)       52.43
+                         RL        75.36 (26.16)      80.92(4.11)      60.57(10.36)      33.59(17.85)      14.62
+                     ℓ1 -sparse    18.69 (19.78)     85.97 (3.47)       62.33 (1.43)     19.98 (20.22)     11.23
+                       SalUn       73.56(24.36)       79.50(5.53)       59.31(9.10)      34.78(16.66)      13.91
+                      Q-MUL        67.93(18.73)       78.83(6.20)      60.38(10.17)       44.41(7.03)      10.53
+
+Table 8. Performance of various MU methods for MobileNetV2 with activations kept at full precision and weights quantized to 2 bits on
+CIFAR-100. The unlearning scenario is random data forgetting. Bold indicates the best performance and underline indicates the runner-up.
+A performance gap against Retrain is provided in (•).
+
+
+
+
+                                                                   4
+                                                                     SVHN
+                        Method            FA              RA              TA              MIA          AG↓
+                                The proportion of forgotten data samples to all samples is 10%
+                        Retrain         94.25           99.99           94.17             9.33            0
+                           FT        99.12 (4.87)    99.98 (0.01)    94.71 (0.54)      2.18 (7.15)      3.14
+                           GA        99.21 (4.96)    99.43 (0.56)    94.84 (0.67)     10.77 (1.44)      1.91
+                           IU        98.65 (4.40)    98.83 (1.16)    93.96 (0.21)      2.43 (6.90)      3.17
+                           RL        96.81 (2.56)    98.36 (1.63)    94.46 (0.29)     20.20 (10.87)     3.84
+                       ℓ1 -sparse    99.07 (4.82)    99.97 (0.02)    94.67 (0.50)      2.68 (6.65)      3.00
+                         SalUn       96.42 (2.17)    98.19 (1.80)    94.51 (0.34)     20.39 (11.06)     3.84
+                        Q-MUL        96.47 (2.22)    99.48 (0.51)    94.96 (0.79)      9.16 (0.17)      0.92
+                                                                     SVHN
+                        Method            FA              RA              TA              MIA          AG↓
+                                The proportion of forgotten data samples to all samples is 30%
+                        Retrain         93.12           100.0           93.81             11.21           0
+                           FT        99.28 (6.16)    99.98 (0.02)    94.72 (0.91)      2.13 (9.08)      4.04
+                           GA        99.27 (6.15)    99.46 (0.54)    94.77 (0.96)     1.08 (10.13)      4.45
+                           IU        98.63 (5.41)    98.83 (1.17)    93.05 (0.76)      2.92 (8.29)      3.91
+                           RL        94.55 (1.43)    96.99 (3.01)    93.79 (0.02)     22.33 (11.12)     3.90
+                       ℓ1 -sparse    99.21 (6.09)    99.96 (0.04)    94.81 (1.00)      2.53 (8.68)      3.95
+                         SalUn       95.33 (2.21)    96.75 (3.25)    93.88 (0.07)     25.44 (14.23)     4.94
+                        Q-MUL        96.80 (3.68)    99.46 (0.54)    94.95 (1.14)     12.77 (1.56)      1.73
+                                                                     SVHN
+                        Method            FA              RA              TA              MIA          AG↓
+                                The proportion of forgotten data samples to all samples is 50%
+                        Retrain         92.57           95.83           93.19             12.46           0
+                           FT        99.26 (6.69)    99.98 (4.15)    94.59 (1.40)     2.03 (10.43)      5.67
+                           GA        99.31 (6.74)    99.48 (3.65)    94.75 (1.56)     10.53 (1.93)      3.47
+                           IU        97.82 (5.25)    97.87 (2.04)    92.90 (0.29)      3.92 (8.54)      4.03
+                           RL        94.23 (1.66)    95.36 (0.47)    93.05 (0.14)     32.43 (19.97)     5.56
+                       ℓ1 -sparse    99.27 (6.70)    99.97 (4.14)    94.57 (1.38)     2.44 (10.02)      5.56
+                         SalUn       93.93 (1.36)    95.02 (0.81)    92.87 (0.32)     33.78 (21.32)     5.95
+                        Q-MUL        95.30 (2.73)    98.50 (2.67)    94.31 (1.12)     19.90 (7.44)      3.49
+
+Table 9. Performance of various MU methods for MobileNetV2 with activations kept at full precision and weights quantized to 2 bits on
+SVHN. The unlearning scenario is random data forgetting. Bold indicates the best performance and underline indicates the runner-up. A
+performance gap against Retrain is provided in (•).
+
+
+
+
+                                                                 5
+

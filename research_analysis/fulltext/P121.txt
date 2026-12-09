@@ -1,0 +1,1608 @@
+                    Understanding the Unfairness in Network Quantization
+
+
+Bing Liu 1 2 3 Wenjun Miao 1 Boyu Zhang 1 Qiankun Zhang B 1 2 3 Bin Yuan 1 3 4 5 Jing Wang 6 Shenghao Liu 1
+                                             Xianjun Deng 1
+
+
+                          Abstract                                    1. Introduction
+                                                                      In recent years, with the advancements in computer perfor-
+       Network quantization, one of the most widely                   mance and the maturation of data processing technologies,
+       studied model compression methods, effectively                 deep neural networks have made significant strides in fields
+       quantizes a floating-point model to obtain a fixed-            such as computer vision and natural language processing,
+       point one with negligible accuracy loss. Although              achieving impressive results. However, high computational
+       great success was achieved in reducing the model               time consumption and large memory overheads pose sig-
+       size, it may exacerbate the unfairness in model                nificant challenges to the efficient implementation of deep
+       accuracy across different groups of datasets. This             neural networks on resource-limited devices. To address
+       paper considers two widely used algorithms: Post-              these challenges, neural network quantization (Huang et al.,
+       Training Quantization (PTQ) and Quantization-                  2024; Jha et al., 2024; Gholami et al., 2022) is one of the
+       Aware Training (QAT), with an attempt to under-                highly effective methods to reduce the power and latency of
+       stand how they cause this critical issue. Theoret-             neural network inference.
+       ical analysis with empirical verifications reveals             To achieve these savings, quantization stores weights and
+       two responsible factors, as well as how they in-               activation tensors as low-bit fixed-point numbers (e.g. 4 or
+       fluence a metric of fairness in depth. A compar-               8-bit) instead of original 32-bit floating-point representation.
+       ison between PTQ and QAT is then made, ex-                     This greatly reduces data storage requirements, as well as
+       plaining an observation that QAT behaves even                  the size and energy consumption of MAC operations, speed-
+       worse than PTQ in fairness, although it often pre-             ing up network execution. There are generally two main
+       serves a higher accuracy at lower bit-widths in                classes of algorithms: Post-Training Quantization (PTQ)
+       quantization. Finally, the paper finds out that                (He et al., 2024; Yao et al., 2022) and Quantization-Aware
+       several simple data augmentation methods can                   Training (QAT) (Xie et al., 2024; Nagel et al., 2022). While
+       be adopted to alleviate the disparate impacts of               PTQ quantizes the model after training and requires no re-
+       quantization, based on a further observation that              training, QAT requires fine-tuning and access to training
+       class imbalance produces distinct values of the                data. Notably, Nagel et al. (2021) show that both methods
+       aforementioned factors among different attribute               do not suffer significantly in terms of model accuracy when
+       classes. We experiment on either imbalanced                    compared to their original floating-point counterparts.
+       (UTK-Face and FER2013) or balanced (CIFAR-
+       10 and MNIST) datasets using ResNet and VGG                    Although quantization causes little degradation to overall
+       models for empirical evaluation.                               accuracy on a test set, previous studies (Hooker et al., 2019;
+                                                                      2020) observe that disproportionately high errors may ap-
+                                                                      pear among different groups of datasets. As a first glimpse,
+   1
+                                                                      we experiment on a facial recognition task with UTK-Face
+     School of Cyber Science and Engineering, Huazhong Univer-        dataset (Zhang et al., 2017) and VGG19 model (Simonyan
+sity of Science and Technology, Wuhan, China 2 Key Laboratory
+of Cyberspace Security, Ministry of Education, Zhengzhou, China       & Zisserman, 2014), focusing on the accuracy of quantized
+3
+  Hubei Key Laboratory of Distributed System Security, Wuhan,         models by PTQ and QAT from 32-bit to 4-bit.
+China 4 Songshan Laboratory, Zhengzhou, China 5 Visiting re-
+searcher with the Lion Rock Labs of Cyberspace Security, CTlHE,       We summarize our key observations in Figure 1 as follows:
+Hong Kong, China 6 School of Software Engineering, Huazhong
+University of Science and Technology, Wuhan, China. Correspon-           • While models are unfair in accuracy before quantiza-
+dence to: Qiankun Zhang <qiankun@hust.edu.cn>.                             tion among different groups of individuals, quantiza-
+Proceedings of the 42 nd International Conference on Machine               tion exacerbates such unfairness as bit-widths get lower.
+Learning, Vancouver, Canada. PMLR 267, 2025. Copyright 2025                For example, 4-bit QAT barely decreases accuracy in
+by the author(s).                                                          group White, but group Others suffers a dramatic drop.
+
+                                                                  1
+                                                                Understanding the Unfairness in Network Quantization
+
+           0.9                                                                          0.9
+           0.8                                                                          0.8
+           0.7                                                                          0.7                                                                            Others
+                                                                                                                                                                       7.0%
+           0.6                                                                          0.6                                                                                     Asian
+                                                                                                                                                                                15.0%
+Accuracy
+
+
+
+
+                                                                             Accuracy
+                                                                                                                                                            White
+           0.5                                                                          0.5                                                                 42.0%
+           0.4                                                                          0.4                                                                                      Indian
+                                                                                                                                                                                 17.0%
+           0.3              White                                                       0.3              White
+                            Black                                                                        Black                                                        Black
+           0.2              Indian                                                      0.2              Indian                                                       19.0%
+           0.1              Asian                                                       0.1              Asian
+                            Others                                                                       Others
+           0.0                                                                          0.0
+                 float 32            int 16             int 8        int 4                    float 32            int 16         int 8       int 4
+                                              (a) PTQ                                                                  (b) QAT                       (c) Percentages of five samples groups
+Figure 1. Experiments on UTK-Face dataset on the accuracy of each subgroup of individuals using ResNet50 for an ethnicity classification
+task. Both PTQ and QAT are evaluated as bit-widths get lower.
+
+      • Though QAT has a better guarantee of accuracy than                                                                   the gradient norm of the group loss function and (2)
+        PTQ, PTQ behaves better in fairness preservation. For                                                                the trace of the group loss function’s Hessian matrix,
+        example, from 32-bit to 4-bit, accuracy in group Others                                                              regardless of whether PTQ or QAT is used,
+        decreases with a smaller percentage in PTQ than QAT.
+                                                                                                                           • class imbalance induces distinct values of both factors
+These observations should receive great attention, because                                                                   among classes. Both the gradient norm and trace of
+such facial recognition tasks have been deployed in some                                                                     the Hessian matrix increase as the size of a subgroup
+resource-limited devices, e.g., mobile phones or access con-                                                                 decreases, indicating a positive correlation between
+trol systems, and they could potentially harm fairness and                                                                   the two factors,
+privacy. This constitutes our biggest motivation in this paper
+                                                                                                                           • the unfairness caused by QAT is more severe than PTQ,
+for a better understanding and elimination of such unfairness
+                                                                                                                             because besides being influenced by the above two
+caused by quantization for equality protection and privacy
+                                                                                                                             factors separately, QTA is additionally influenced by
+preservation. An intuitive understanding seems not difficult:
+                                                                                                                             their interactions.
+quantization involves loss of parameter information by rep-
+resenting weights and activation tensors as low-precision
+fixed-point numbers, and thus for underrepresented groups,                                                           Based on the theoretical analysis, we empirically validate
+whose available feature information is already relatively lim-                                                       our findings on different datasets (UTK-Face, FER2013,
+ited, the loss of parameter information can further prevent                                                          CIFAR-10 and MNIST) and models (ResNet and VGG). Fi-
+accurate learning of their features. For an in-depth study,                                                          nally, to mitigate the unfairness caused by quantization and
+our paper makes a step toward answering the following                                                                validate our main findings that a balanced dataset is crucial
+questions:                                                                                                           for fairness preservation, a natural idea is to utilize data
+                                                                                                                     augmentation techniques for training data. Two simple but
+  Our Research Questions                                                                                             effective augmentation methods are empirically evaluated
+           • What are the factors that exacerbate the unfairness                                                     for both PTQ and QAT.
+             in model quantization?
+           • How do these factors influence the disparate pro-                                                       2. Related Work
+             portions of accuracy degradation among different                                                        As two main keywords of this paper, both quantization (Jha
+             groups of data?                                                                                         et al., 2024; Yang et al., 2024b; Gholami et al., 2022; Nagel
+           • How can we mitigate such unfairness to address                                                          et al., 2021; Jacob et al., 2018) and fairness (Caton & Haas,
+             the effect of these factors?                                                                            2024; Lalor et al., 2024; Zhang et al., 2024a; Mehrabi et al.,
+                                                                                                                     2021) are well studied separately. For quantization, exten-
+                                                                                                                     sive efforts have been devoted to improving quantization
+Our contributions. We present a theoretical analysis in                                                              performance using either QAT (Liu et al., 2023; Nagel et al.,
+disparate impacts of both PTQ and QAT on models’ fairness                                                            2022; Esser et al., 2020; Choi et al., 2018) or PTQ (Xiao
+separately. Our main findings are:                                                                                   et al., 2023; Frantar & Alistarh, 2022; Wei et al., 2022; Li
+                                                                                                                     et al., 2021). For fairness, studies vary in research fields,
+      • accuracy disparities come from two main factors: (1)                                                         for example, federated learning (Badar et al., 2024; Li et al.,
+
+                                                                                                              2
+                                    Understanding the Unfairness in Network Quantization
+
+2019), graph neural networks (Yang et al., 2024a; Dong                in the realms of QAT and PTQ.
+et al., 2022), generative adversarial networks (Zhang et al.,
+                                                                      Building upon the experimental observations mentioned
+2024b; Xu et al., 2018), and etc.
+                                                                      above, this article delves deeper into the specific factors
+Our work falls under the broad umbrella of studying the so-           behind the degradation of model fairness caused by neural
+cial impacts of ML techniques. Much more related to ours,             network quantization and provides an effective mitigation
+previous studies have observed through empirical experi-              strategy to alleviate this unfairness.
+ments that various neural network compression techniques
+can cause unfairness in different learning tasks, where the           3. Preliminaries
+classification accuracy of certain categories may be more
+affected than others (Jha et al., 2019; Joseph et al., 2020).         This section presents necessary background on model quan-
+Most of these observations lie in CV tasks. Hooker et al.             tization, a formal definition of our research problem and the
+(2020) use visualization methods to study the disparate bi-           metric we use for fairness measure.
+ases introduced by quantization and pruning on different
+datasets; Tran et al. (2022) elucidate the theoretical factors        3.1. Quantization and Error Bound
+that exacerbate model unfairness due to pruning in face
+recognition classification tasks and proposes a mitigation            Signed symmetric uniform quantization. In this pa-
+strategy; Hooker et al. (2019) compare the different fairness         per, we focus on quantizations only on weights w ∈
+impacts of pruning and quantization and find that high lev-           [wmin , wmax ] rather than activations. Since the distribu-
+els of pruning incur a far higher disparate impact than is            tion of the neural network parameters is usually symmetric
+observed for the quantization techniques; and Blakeney et al.         about 0 (Glorot & Bengio, 2010), we assume wmin =
+(2021) propose two simple yet effective metrics, Combined             −wmax . Thus, we base on a widely-used signed symmet-
+Error Variance (CEV) and Symmetric Distance Error (SDE),              ric uniform quantizer, which is parameterized by a scale
+to quantitatively evaluate the induced bias prevention quality        s = 2wb−1 −1 (0 < s < 1) which specifies the step size of the
+                                                                              max
+
+
+of pruned models and demonstrate that knowledge distilla-             quantizer, and the bit-width b. It maps a real-valued vector
+tion can mitigate induced bias in pruned neural networks,             w to an integer-valued vector wint by 1 :
+even with imbalanced datasets. The fairness impact of com-
+pression has also been evaluated in NLP tasks. For example,                                            w
+                                                                                                         ⌉; −2b−1 , 2b−1 − 1 ,
+                                                                                                                            
+                                                                                   wint = clamp ⌊
+Du et al. (2021) and Xu et al. (2021) measure the robustness                                           s 
+of compressed large language models based on experience,                                                    a w <a;
+                                                                                                                                   (1)
+while Ahia et al. (2021) study how compression schemes                          where clamp(w; a, c) =         w     a≤w≤c;
+affect data restriction mechanisms. Xu & Hu (2022) in-                                                       
+                                                                                                             
+                                                                                                               c     w>c.
+vestigate a method to improve fairness by compressing the
+generated language model.                                             Note that Eqn. (1) maps floating-point 0 to integer 0.
+Mitigating unfairness through data augmentation is a widely           Floating-point weight vector w is stored as integral wint .
+used strategy, particularly effective in addressing accuracy          An approximation of w, denoted as w,
+                                                                                                         e can be de-quantized
+disparities arising from data imbalances. For datasets en-            from wint by:
+compassing a protected attribute, Sharma et al. (2020) de-
+fine an “ideal world dataset” as data where different groups                                  e = s · wint ≈ w .
+                                                                                              w                                     (2)
+within the protected attribute attain the same label, irrespec-
+tive of other feature values. By implementing this data aug-          Combining Eqn. (1) and Eqn. (2) gives a quantization func-
+mentation technique, it effectively reduces bias in line with         tion q from w to w:
+                                                                                       e
+two key fairness metrics: statistical parity difference and
+                                                                                                            w
+                                                                                                              ⌉; −2b−1 , 2b−1 − 1 . (3)
+                                                                                                                                 
+average odds difference. Furthermore, to improve the gener-            e = q(w; s, b) = s · clamp ⌊
+                                                                       w
+alizability of fair classifiers, Mroueh et al. (2021) propose                                               s
+“Fair Mixup”, a data augmentation strategy for imposing the
+fairness constraint. In particular, they show that fairness can       Quantization error. Eqn. (3) indicates a certain error, de-
+                                                                      fined as ∆w = w e −w, between w and w   e after quantization.
+be achieved by regularizing the models on paths of interpo-
+lated samples between the groups. However, distinct from              The error comes from two parts.One comes         from the ⌊·⌉
+the aforementioned methods, based on our theoretical and              operator, lying within a range of − 12 si , 21 si (Nagel et al.,
+empirical findings, we extend data augmentation techniques            2021) for each component i of w. The other comes from
+geometric transformation and random erasing (Zhong et al.,            the clipping error, but our quantization scheme does not
+2020) by empirically demonstrating the utility of data aug-           introduce this error, as the quantization factor s = 2w   max
+                                                                                                                               b−1 −1
+
+
+mentation in mitigating bias in quantized models, especially             1
+                                                                             ⌊·⌉ is the round-to-nearest operator.
+
+                                                                  3
+                                         Understanding the Unfairness in Network Quantization
+
+ensures that the quantized integers lie between −2b−1 and                  vary among all protected attributes a ∈ A? (3) Do QAT
+2b−1 − 1. Thus the ℓ2 norm 2 of ∆w can be upper bounded                    and PTQ behave differently with respect to φ(D)? (4) Any
+by:                                                                        mitigation strategies can be proposed to minimize φ(D)?
+                              1√ 2                                         The following sections address all these issues.
+                   ∥∆w∥ ≤         nsmax ,                (4)
+                              2
+where n is the number of dimensions of w and smax is the                   4. Fairness in Post-Training Quantization
+largest scale used in the quantization among all parameters.
+See Appendix A.1 for detailed proof of Eqn.(4). We point                   In this section, we discuss the degradation of fairness caused
+out that readers may easily verify that s is inversely pro-                by PTQ, which takes a pre-trained 32-bit floating-point
+portional to b, meaning that quantization to lower bits will               network and converts it directly into a fixed-point network
+induce larger errors.                                                      without fine-tuning. Recall that in Eqn. (1) the weight vector
+                                                                           w is first quantized into wint , and then calculations are
+3.2. Problem Definition and Fairness Metric                                based on the approximation
+                                                                                                 √       w
+                                                                                                         e defined in Eqn. (2), inducing
+                                                                           an error bound of 12 ns2max in Eqn. (4). We assume that
+Empirical risk minimization (ERM). We consider a                           the loss function ℓ is twice differentiable, e.g., MSE loss.
+classification task over a dataset D that learns a classifier              To see what factors influence the excessive loss G(a) of a
+fw : X → Y parameterized by w using ERM. D consists                        specific group a ∈ A, the following upper bound 3 is useful:
+of m individual data points (xi , ai , yi ) for each i ∈ [m],
+drawn i.i.d. from an unknown distribution. xi ∈ X repre-                   Theorem 4.1. Let ℓ be a twice differentiable loss function
+sents an input feature vector, ai ∈ A represents a (private or             and consider w∗ is quantized to low bits using PTQ. The
+protected) attribute of subgroups, and yi ∈ Y represents the               excessive loss for group a ∈ A is upper bounded by:
+label. We take the facial recognition task on UTK-Face in                               1√ 2                1
+Figure 1 as an example for explanations. xi is a face photo                  G(a) ≤        ns   · ∥g D∗a ∥ + ns4max · Tr(H D
+                                                                                                                           w∗ )
+                                                                                                                             a
+
+                                                                                        2  max  w         8                   (8)
+of an individual, ai is the ethnicity (White, Black, Indian,                                    3
+Asian, and Others) of each individual, and yi is also the                             + O ∥∆w∗ ∥ ,
+label of ethnicity attributes. (In this task, we let A = Y, but
+they are not necessarily identical.) w is an n-dimensional                 where g D                ∗
+                                                                                    w∗ = ∇w L(w ; D a ) is the vector of gradient
+                                                                                      a
+
+
+real-valued vector, and it is trained by:                                  associated with the ERM function L evaluated at w∗ and
+                                                                           computed using group data D a , Tr(H D w∗ ) is the trace of
+                                                                                                                     a
+                                                  m
+                                 1 X                                       the Hessian matrix H D   a
+                                                                                                   w∗  = ∇ 2
+                                                                                                             L(w ∗
+                                                                                                                   ; D a ) of the ERM
+w∗ = arg min L(w; D) = arg min           ℓ(fw (xi ), yi ) ,                                                w
+            w                 w m                                          function L, at the optimal parameter vector w∗ , computed
+                                     i=1
+                                                       (5)                 using the group data D a , and ∆w∗ is the quantized error
+where ℓ : Y × Y → R+ is a non-negative loss function.                      of the optimal parameter vector w∗ .
+
+                                                                           The main ingredient of our proof for Theorem 4.1 is a
+Metric of fairness. To measure the fairness impacts
+                                                                           second-order Taylor expansion of the objective function
+caused by quantization, first recall that w∗ can only be
+                                                                           L at w∗ with the assistance of several inequalities and the
+approximated as in Eqn. (3), the error leads to a difference
+                                                                           consistency of ℓ2 norms between matrices and vectors.
+between risk functions, which is called an excessive loss.
+That is, for each group a ∈ A, we define:
+                                                                           Relationship to φ(D). In Theorem 4.1, except for a neg-
+               G(a) = L(w̃∗ ; D               ∗
+                                    a ) − L(w ; D a ) ,          (6)       ligible term, G(a) is related to the sum of: (1) the product
+                                                                           of error bounds determined by smax and the gradient norm
+where D a denotes the subset of D containing exclusively                   ∥g D
+                                                                              w∗ ∥ for group D a ; (2) the product of a term positively
+                                                                                a
+
+
+samples whose group attribute ai = a, w̃∗ denotes the quan-                correlated to error bounds and the trace of the Hessian ma-
+tized model parameters while w∗ = argminw L(w; D).                         trix Tr(H Dw∗ ) for group D a . Let’s consider a data group
+                                                                                        a
+
+
+Further, fairness can be measured by the largest gap of ex-                D a with protected attribute a. If the corresponding gra-
+cessive losses among all pairs of protected attributes in A:               dient norm ∥g D                                         Da
+                                                                                          w∗ ∥ and trace of Hessian matrix Tr(H w∗ )
+                                                                                            a
+
+
+                                                                           are larger than other attributes, G(a) grows faster as the
+                 φ(D) = max
+                         ′
+                            |G(a) − G(a′ )| .                    (7)       bit-width b gets lower (because smax ∝ 1b ). Conversely, if
+                           a,a ∈A
+                                                                           ∥g D               Da
+                                                                              w∗ ∥ and Tr(H w∗ ) are small, G(a) is not that sensitive
+                                                                                a
+
+
+Eqn. (7) gives our metric of fairness. Our main goal in                    to smax (or b). As a consequence, as the quantization bit-
+this paper is to study: (1) What factors are responsible for               width b decreases, the gap in G(a) values between different
+quantized models with φ(D) > 0? (2) Why does G(a)                          groups will further widen, leading to an increase in φ(D)
+   2                                                                          3
+       Unless stated otherwise, ∥ · ∥ means ℓ2 norm in this paper.                All proofs in this paper are presented in Appendix A.
+
+                                                                       4
+                                        Understanding the Unfairness in Network Quantization
+
+
+Table 1. Fairness metric φ(D) across various quantization methods and bit-widths for different models and datasets. A higher φ(D)
+indicates more severe unfairness. Note: φ(D) are presented as percentages due to their originally small magnitudes for improved clarity.
+
+                                                                                    φ(D) (%)
+        Quantization                                ResNet50                            VGG19                       ResNet18
+                            Bit-width
+          Method
+                                            UTK-Face        FER2013           UTK-Face        FER2013        CIFAR-10         MNIST
+                               int 16           2.4             2.9              11.2           0.6               0.9            0.8
+              PTQ               int 8           3.6             6.9              12.4           1.5               1.0            1.1
+                                int 4           18.8            13.4             54.6           50.7              1.3            1.2
+                               int 16           3.3             3.6              11.7           1.4               1.1            1.0
+              QAT               int 8           6.0             9.9              18.9           2.9               1.3            1.1
+                                int 4           25.4            44.4             84.1           65.7              1.5            1.4
+
+and consequently exacerbating unfairness. The results are                   of subgroups, i.e., |D a |. Details will be discussed in the rest
+consistent with those shown in Table 1.                                     of this section.
+Our experimental results echo the arguments above. 4 We
+                                                                            The effect of gradient norms. The next lemma provides
+set up experiments using ResNet50 on the UTK-Face dataset                                         Da
+for an ethnicity classification task. Experiments in Fig-                   an upper bound for ∥g w∗ i ∥, revealing the factor contribut-
+ure 1(a) and Figure 2 are towards the relationship between                  ing to the disparity in gradient norms among different
+the gradient norm, the trace of the Hessian matrix, and the                 groups.
+model accuracy, for five demographic attributes and their                   Lemma 4.2. For a given group D ai with a protected at-
+corresponding subgroups, at three different bit-widths in                   tribute ai ∈ A = {a1 , a2 , · · · , ak }, its gradient norm as-
+PTQ. Figure 1(a) and Figure 2 illustrate Theorem 4.1 in                     sociated with the ERM function L evaluated at w∗ can be
+the following way 5 : (1) Consider a specific bit-width, for                upper bounded by:
+example, int 8. While the gradient norms and the traces of                                                    k
+the Hessian matrices are larger over different groups, e.g.,                             Da           1 X                     Da
+                                                                                      ∥g w∗ i ∥ ≤                |D aj | · ∥g w∗ j ∥ ,   (9)
+comparing group White and Indian, there is an opposite                                              2|D ai | j=1
+numerical relationship in accuracy; (2) Consider a specific
+demographic group, for example, group White. While its                      where i ∈ [k] and k = |A| ≥ 2.
+gradient norm accounts for the smallest percentage, its accu-               Corollary 4.3. Consider two groups a and b in A. If
+                                                                                                               Db
+racy decreases the most slowly. Similar phenomena happen                    |D a | ≤ |D b |, then ∥g D
+                                                                                                     w∗ ∥ ≥ ∥g w∗ ∥.
+                                                                                                       a
+
+
+in traces of the Hessian matrices. Based on Theorem 4.1 and
+the observations from Figure 1(a) and Figure 2, we conclude                 Lemma 4.2 associates the gradient norm of a specific group
+our main findings as follows:                                               with its size, followed by a direct corollary when A only con-
+                                                                            tains two subgroups. Figure 2 illustrates Corollary 4.3 by re-
+Takeaway 1: In post-training quantization, gradient                                                                             Da
+                                                                            vealing the relationship between gradient norms ∥g w∗ i ∥ and
+norms and traces of the Hessian matrices should pay
+                                                                            sizes of groups |D ai | on the UTK-Face dataset. There exists
+for the exacerbation of unfairness. As bit-widths get
+                                                                            a strong trend between decreasing group sizes and increas-
+lower, the accuracy after quantization on a demographic                                                                     Da
+group with larger values of the two factors drops more                      ing gradient norms for such groups, i.e., ∥g w∗ i ∥ ∝ |D1a | .
+                                                                                                                                        i
+
+dramatically.                                                               This demonstrates that groups with smaller sizes of data
+                                                                            points tend to have larger gradient norms than larger groups
+Taking a further step, we introduce that both ∥g D   w∗ ∥ and
+                                                       a
+                                                                            and vice-versa, leading to severer unfairness for underrep-
+     Da
+Tr(H w∗ ) are negatively correlated to the size of the dataset              resented groups. The observation is actually not surprising
+   4
+      We only present the accuracy results for training on UTK-             because of an intuitive understanding: when a model con-
+Face dataset using ResNet50 in the main body of the paper for               verges at a local optimal, it learns little features from a
+illustration, and leave similar experiments on other datasets and           disadvantaged group, inducing a low accuracy on this group.
+models to Appendix C.3.                                                     Now if we fine-tune the model individually on this disadvan-
+    5
+      For a clear presentation, both gradient norms and traces of the       taged group, the loss is large at the beginning and declines
+Hessian matrices are scaled as a proportion of the sum among all
+                                                                            sharply, indicating a large norm of the corresponding gradi-
+demographic groups in this paper.
+                                                                            ent in this group.
+
+                                                                        5
+                                                            Understanding the Unfairness in Network Quantization
+                 50.0
+                                                                         Gradient Norm           with 10 groups and 10% of the total for each group. Fig-
+                                                                         Trace of Hessian        ure 4(a) in Appendix C.1 reports our results and shows that
+                                                                         Group Size
+                 40.0                                                                            as the bit-width gets lower in PTQ, accuracy gaps between
+                                                                                                 10 groups on the CIFAR-10 are relatively stable, while they
+                                                                                                 grow larger on UTK-Face in Figure 1(a). As summarized in
+Proportion (%)
+
+
+
+
+                 30.0                                                                            Table 1, the deterioration of unfairness on the two datasets is
+                                                                                                 as follows: on CIFAR-10, the increase in φ(D) is minimal,
+                 20.0
+                                                                                                 rising from 0.9% to 1.3%, whereas on the UTK-Face dataset,
+                                                                                                 the increase in φ(D) is much more substantial, rising from
+                                                                                                 2.4% to 18.8%.
+                 10.0
+                                                                                                 Takeaway 2: Class imbalance is to blame for unfairness,
+                                                                                                 because of negative correlations between the group size
+                  0.0                                                                            and the gradient norm as well as the trace of Hessian.
+                         White        Black        Indian        Asian       Others
+Figure 2. Proportions of gradient norms, traces of Hessian and
+group sizes for five demographic groups using the full-precision
+                                                                                                 5. Fairness in Quantization-Aware Training
+ResNet50 (fw∗ ) on the UTK-Face dataset in an ethnicity classifi-                                This section extends the analysis to the context of QAT. QAT
+cation task.
+                                                                                                 models quantization during training and usually provides
+                                                                                                 higher accuracy than PTQ schemes at lower bit-widths. The
+The effect of traces of the Hessian matrices. A simi-                                            bound of excessive loss in QAT shares a large similarity
+lar lemma establishes a connection between the trace of a                                        to that in PTQ, but differs in two additional terms that are
+group’s Hessian and the size of the corresponding dataset.                                       not negligible. To see details, let us consider one iteration
+Lemma 4.4. For a given group D ap with a protected at-                                           t + 1 of updating parameters using a widely-used optimizer,
+tribute ap ∈ A = {a1 , a2 , · · · , ak }, its trace of Hessian                                   mini-batch SGD.
+associated with the ERM function L evaluated at w∗ can
+                                                                                                 Recall that quantization stores the floating-point parameter
+be upper bounded by:
+                                                                                                 vector w as a fixed-point wint and computations are based
+                                 Da       1                                                         e The update 7 is given by Krishnamoorthi (2018):
+                                                                                                 on w.
+                        Tr(H w∗ p ) ≤           n|D|λmax (H D  w∗ )
+                                        |D ap |
+                                                                                                                             |B|
+                                         k                                            (10)                               η X ∂ℓ                    
+                                        X                Da
+                                                                                                              et −
+                                                                                                        wt+1 = w                     fwe t (xi ), yi ,         (11)
+                                      −      |D aj |Tr(H w∗ j ) ,                                                       |B| i=1 ∂ w
+                                                                                                                                  et
+                                          j̸=p,q
+
+                                                                                                 where ℓ is assumed as a twice differentiable and convex loss
+where i ∈ [k], k = |A| ≥ 2 and aq is any attribute in A
+                                                                                                 function, η is the learning rate, and B is the mini-batch.
+except ap .
+                                                                                                 And wt is approximated by w   e t after the quantization and
+                                                                                                 de-quantization process, which is given by:
+Lemma 4.4 also indicates that the trace of the Hessian ma-
+trix for a specific group is related to the size of that group.                                                             wt
+                                                                                                                               ⌉; −2b−1 , 2b−1 − 1 ,
+                                                                                                                                                  
+Experiments in Figure 2 give evidence: groups with smaller                                              e t = s · clamp ⌊
+                                                                                                        w                                                      (12)
+                                                                                                                            s
+sizes have larger traces of Hessians and vice-versa, i.e.,
+       Da
+Tr(H w∗ i ) ∝ |D1a | . This suggests that groups with fewer                                      where s is the scale inversely proportional to bit-width b.
+                    i
+data points generally exhibit larger traces of Hessians com-                                                           √ induces an error ∆wt = w
+                                                                                                 Further, recall that this                         e t − wt
+pared to larger groups and vice-versa, resulting in more                                         upper bounded by 12 ns2max .
+pronounced unfairness towards underrepresented groups.                                           The following result sheds light on the unfairness induced
+                                                                                                 by QAT and provides a useful upper bound for a group’s
+Experiments on a balanced dataset. To further support                                            excessive loss.
+our findings in Lemma 4.2 and Lemma 4.4, we experiment
+                                                                                                 Theorem 5.1. Let ℓ be a twice differentiable loss function
+on a balanced dataset 6 CIFAR-10 (Krizhevsky et al., 2010)
+                                                                                                 and consider a training process as defined in Eqn. (11) and
+    6                                                                                            a quantization process as defined in Eqn. (12). Then, the
+      We also experiment on another balanced dataset MNIST with
+similar findings. Besides, for a clear comparison, we set up experi-                             excessive loss gap for group a ∈ A at iteration t + 1 is
+ments on artificial Imbalanced-CIFAR-10 and Imbalanced-MNIST,
+                                                                                                    7
+whose training data is constructed by sampling different portions                                    The update relies on a straight-through estimator (STE) (Ben-
+of images among different classes. Details and results are in Ap-                                gio et al., 2013), i.e. ∂ w
+                                                                                                                           e t /∂wt = 1. Details are in the proof of
+pendix C.1 and Appendix C.2.                                                                     Theorem 5.1.
+
+                                                                                             6
+                                     Understanding the Unfairness in Network Quantization
+
+upper bounded by:                                                   ent updates must adapt to quantization-induced noise, lead-
+                                                                    ing to optimization in a more distorted loss landscape. In
+               1√ 2                 1 4         Da
+  Gt+1 (a) ≤     nsmax · ∥g D
+                            wt ∥ + nsmax · Tr(H wt )
+                              a                                     regions with high Hessian traces, the steep loss surface am-
+               2
+               |                 {z 8              }                plifies the effect of large gradient norms, causing uneven
+                      the upper bound of G(a) under PTQ             updates across subgroups. In contrast, PTQ quantizes only
+                                                  (13a)             after full-precision training, avoiding these interaction ef-
+            1√ 2                               Da                   fects and resulting in relatively lower unfairness.
+              nsmax · ∥g D
+                                                   
+          +               wt ∥ · 1 + 3η · Tr(H wt )
+                            a
+            2                                                       Takeaway 3: Although quantization-aware training al-
+            1
+          + ns4max η · Tr2 (H D          2
+                              wt ) + O(η ) ,
+                                a
+                                                  (13b)             ways provides a better overall performance guarantee,
+            2                                                       deterioration in fairness induced by imbalanced datasets
+where ∥g D             Da                                           towards protected attributes is much more severe than
+         wt ∥ and Tr(H wt ) are defined in the same way
+           a
+
+as in Theorem 4.1.                                                  that in post-training quantization.
+
+Although Eqn. (13a) and Eqn. (13b) give a larger bound              6. Mitigation Scheme and Evaluation
+than that in Theorem 4.1, they also shed light on a relation
+between fairness and the gradient norm ∥g D
+                                          wt ∥ and the trace
+                                            a                       To further validate our main findings from theoretical and
+                      Da
+of the Hessian Tr(H wt ) in QAT. Similar theoretical con-           experimental analyses, that is, imbalanced datasets induce
+clusions can be carried over from Theorem 4.1, Lemma 4.2,           unfairness in model quantization, we adopt several data
+and Lemma 4.4. We only present our empirical results here           augmentation techniques as mitigation schemes. Data aug-
+as a verification.                                                  mentation is viewed as a very powerful method to improve
+                                                                    the generalizability of a deep model, especially in vision
+Figure 1(b) and Figure 2 show the relationship between              tasks, basically because the augmented data often provides
+the gradient norm, the trace of the Hessian matrix, and             a more comprehensive representation of data points, thus
+the model accuracy, for five demographic attributes and             minimizing the distance between the training and validation
+their corresponding subgroups, at three different bit-widths        set. In addition, data augmentation is also investigated as an
+in QAT. Observations are quite similar to those from Fig-           effective way to alleviate class imbalance. We refer readers
+ure 1(a) and Figure 2: (1) For a fixed bit-width, groups with       to a survey by Leevy et al. (2018) for details.
+smaller gradient norms and traces of Hessians tend to have
+higher accuracy and vice-versa; (2) The accuracy of each            We consider two commonly used methods for image aug-
+group decreases as the bit-width gets lower, however, the           mentations: geometric transformations and random erasing
+accuracy decreases faster for groups with larger gradient           (Zhong et al., 2020) :
+norms and traces of the Hessian matrices and vice-versa. In
+addition, we also conduct an experiment on CIFAR-10 in                   Geometric Transformations (GT). For each class,
+Figure 4(b), in which unfairness in accuracy is not worsened             randomly pick an image each time, and adopt one
+significantly. As presented in Table 1, the value of φ(D)                transformation from: (1) a rotation with a maximum
+only increases slightly, from 1.1% to 1.5%.                              degree of 20; (2) zooming with a factor between 1.1
+                                                                         and 1.2; (3) horizontal flipping, until enough images
+                                                                         are generated.
+Comparison to PTQ: a larger gap in Eqn. (13b). Recall
+that Theorem 5.1 decomposes the excessive loss Gt+1 (a) at               Random Erasing (RE). For each class, randomly pick
+t + 1-th iteration into two key components: the first term               an image to be augmented each time. How to choose a
+(13a) is identical to that in PTQ in Theorem 4.1, and the                mask of size n×m is crucial in the effectiveness of such
+extra term (13b) relates together with gradient norms and                method. To simplify the process, we adopt a random
+traces of Hessian, which gives a larger bound than PTQ.                  strategy for selecting the mask size by enforcing a
+To provide a clear comparison of this, we demonstrate in                 square mask, i.e., setting n = m. This is appropriate
+Table 1 on how fairness metric φ(D) changes as bit-widths                for datasets such as UTK-Face and FER2013, where
+get lower. As shown, φ(D) in QAT grow significantly                      images are uniformly sized at 48 × 48 pixels. During
+larger than PTQ, echoing the difference in the theoreti-                 each augmentation step, a mask size parameter n is
+cal bound. For instance, on the UTK-Face dataset with                    randomly sampled from the set {3, 4, . . . , 20}, derived
+ResNet50, φ(D) rises from 2.4% at int 16 to 18.8% at int 4               from the optimal configuration in (Zhong et al., 2020).
+for PTQ, while for QAT, it increases from 3.3% to 25.4%.                 A patch of size n × n is then randomly selected from
+To provide more intuition, QAT exacerbates unfairness more               the image and masked with random values.
+than PTQ due to the dynamic interaction between gradient
+norms and Hessian traces under quantization constraints.            We evaluate the effectiveness of both methods by training
+Since QAT applies quantization throughout training, gradi-          ResNet-50 and VGG19 on UTK-Face and FER2013. We
+
+                                                                7
+                                                                       Understanding the Unfairness in Network Quantization
+
+           0.90                                                      0.90                                                     0.90                                                       0.90
+                                                White                                                   White                                                       White                                                 White
+                                                Black                                                   Black                                                       Black                                                 Black
+           0.88                                 Indian               0.88                               Indian                0.88                                  Indian               0.88                             Indian
+                                                Asian                                                   Asian                                                       Asian                                                 Asian
+                                                Others                                                  Others                                                      Others                                                Others
+Accuracy
+
+
+
+
+                                                          Accuracy
+
+
+
+
+                                                                                                                   Accuracy
+
+
+
+
+                                                                                                                                                                              Accuracy
+           0.86                                                      0.86                                                     0.86                                                       0.86
+
+           0.84                                                      0.84                                                     0.84                                                       0.84
+
+           0.82                                                      0.82                                                     0.82                                                       0.82
+
+           0.80                                                      0.80                                                     0.80                                                       0.80
+              float 32      int 16     int 8      int 4                 float 32    int 16    int 8        int 4                 float 32      int 16     int 8       int 4                 float 32    int 16    int 8        int 4
+                  (a) Geometric Transformations in PTQ                         (b) Random Erasing in PTQ                             (c) Geometric Transformations in QAT                          (d) Random Erasing in QAT
+
+Figure 3. Mitigation schemes: Accuracy across five groups using ResNet50 on UTK-Face dataset by PTQ ((a) and (b)) and QAT ((c) and
+(d)). Both GT and RE are adopted on for data augmentation.
+
+                                 Table 2. Fairness metric φ(D) for ResNet50 with data augmentation methods (GT and RE) applied.
+
+                                                                                                                                                φ(D) (%)
+                                Augmentation                         Quantization                           UTK-Face                                                     FER2013
+                                  Method                               Method
+                                                                                               int 16                  int 8                 int 4         int 16               int 8                  int 4
+                                                                             PTQ                  2.4                   3.6                   18.8            2.9                  6.9                 13.4
+                              Non-Mitigation
+                                                                             QAT                  3.3                   6.0                   25.4            3.6                  9.9                 44.4
+                                                                             PTQ                  0.8                   1.1                    2.6            1.8                  2.3                  2.9
+                                       GT
+                                                                             QAT                  1.3                   1.7                    2.7            2.1                  2.5                  3.2
+                                                                             PTQ                  1.0                   1.2                    1.7            2.0                  3.2                  4.8
+                                       RE
+                                                                             QAT                  1.1                   1.3                    2.0            2.8                  3.9                  4.9
+
+present the results of training ResNet50 on UTK-Face using                                                                As shown, whether under PTQ or QAT, fixing n = 3 or
+both PTQ and QAT, and leave other empirical evaluations                                                                   n = 20 is almost ineffective in mitigating unfairness. The
+to Appendix C.4. The UTK-Face dataset contains 18,964                                                                     fixed n = 10 strategy offers a slight improvement in fairness,
+images in training set, with 8,108 for White, 3,611 for Black,                                                            but none of these fixed approaches are as effective as the
+3,176 for Indian, 2,718 for Asian, and 1,351 for Others. We                                                               random selection strategy for n. This suggests that, beyond
+balance them by augmenting training images until each                                                                     the amount of augmented data, its quality also plays a crucial
+containing 8,108 images.                                                                                                  role in mitigating unfairness.
+Figure 3 presents the accuracy across five groups by PTQ                                                                  Takeaway 4: Data augmentation helps mitigate the un-
+((a) and (b)) and QAT ((c) and (d)). Both GT and RE are                                                                   fairness caused by quantization.
+adopted for data augmentation. Comparing to Figure 1,
+unfairness is significantly mitigated for both cases. For ex-                                                             7. Conclusion and Future Work
+ample, in QAT, the accuracy of group Others drops from
+42% for 32-bit to 7% for 4-bit without data augmentation,                                                                 Starting from an observation in an experiment on quantiza-
+while they drop from 82% and 83.2% for 32-bit to 80.3%                                                                    tion and accuracy across different subgroups of UTK-Face,
+and 82% for 4-bit when GT and RE are adopted, respec-                                                                     we are aware of a significant concern for equality protection
+tively. Furthermore, as shown in Table 2, the values of φ(D)                                                              and privacy preservation. To the best of our knowledge, this
+are significantly reduced after applying data augmentation                                                                is the first paper to both address this issue and go in-depth
+methods, effectively mitigating unfairness.                                                                               on its causes and mitigation theoretically and empirically.
+                                                                                                                          Our main findings are concluded in “Takeaways”. For fu-
+Besides, as another evidence, our experiments on CIFAR-10
+                                                                                                                          ture work, we will validate our findings in other vision tasks,
+(and Imbalanced-CIFAR-10) and MNIST (and Imbalanced-
+                                                                                                                          such as detection, or other areas where compressed deep
+MNIST) also support the effectiveness of data augmentation.
+                                                                                                                          models are needed, such as NLP. Besides, we aim to explore
+See Appendix C.1 and Appendix C.2 for details.
+                                                                                                                          solutions beyond data augmentation to mitigate unfairness.
+We also compare the above random selection strategy of RE
+to some fixed choices of n, including n = 3, n = 10 and
+n = 20. The corresponding results are presented in Table 3.
+
+                                                                                                                   8
+                                        Understanding the Unfairness in Network Quantization
+
+
+Table 3. Fairness metric φ(D) for ResNet50 with fixed patch sizes n over the range {3, 10, 20}, compared with the random selection
+strategy of n from the range {3, 4, . . . , 20} (referred to as the Optimal Strategy) and no data augmentation (referred to as the Baseline), in
+random erasing.
+
+                                                                                         φ(D) (%)
+                                         Quantization                 UTK-Face                             FER2013
+                   Patch Size
+                                           Method
+                                                             int 16        int 8      int 4      int 16       int 8       int 4
+                                              PTQ              2.4         3.6        18.8         2.9         6.9        13.4
+                    Baseline
+                                              QAT              3.3         6.0        25.4         3.6         9.9        44.4
+                                              PTQ              1.0         1.2         1.7         2.0         3.2         4.8
+               Optimal Strategy
+                                              QAT              1.1         1.3         2.0         2.8         3.9         4.9
+                                              PTQ              2.2         3.3        18.8         2.5         6.3        12.1
+                      n=3
+                                              QAT              3.1         5.8        25.0         3.2         8.7        40.3
+                                              PTQ              1.4         2.1        10.6         2.3         4.3         8.7
+                      n = 10
+                                              QAT              1.5         2.4        11.9         3.0         5.6        10.5
+                                              PTQ              2.3         3.6        18.7         2.7         6.5        12.8
+                      n = 20
+                                              QAT              3.3         5.9        25.2         3.3         9.1        41.9
+
+Acknowledgements                                                             3316–3333, 2021.
+Qiankun Zhang is supported by the National Natural Science                 Badar, M., Sikdar, S., Nejdl, W., and Fisichella, M. Fair-
+Foundation of China (Grant 62302183), Open Foundation of                     trade: Achieving pareto-optimal trade-offs between bal-
+Key Laboratory of Cyberspace Security, Ministry of Educa-                    anced accuracy and fairness in federated learning. In
+tion of China (Grant KLCS20240401), Ant Group Research                       Proceedings of the AAAI Conference on Artificial Intelli-
+Fund (Grant 20242452) and CCF-DiDi GAIA Collaborative                        gence, volume 38, pp. 10962–10970, 2024.
+Research Funds (Grant CCF-DiDi GAIA 202412). Jing
+Wang is supported by the National Natural Science Foun-                    Bengio, Y., Léonard, N., and Courville, A. Estimating or
+dation of China (Grant 62202197), and the Major Research                     propagating gradients through stochastic neurons for con-
+Project of Hubei Province (Grant 2023BAA027). Bin Yuan                       ditional computation. arXiv preprint arXiv:1308.3432,
+is supported by the National Natural Science Foundation                      2013.
+of China (Grant 62372191), the Open Topics from The                        Blakeney, C., Huish, N., Yan, Y., and Zong, Z. Simon
+Lion Rock Labs of Cyberspace Security (Grant LRL24013),                      says: Evaluating and mitigating bias in pruned neural
+and Songshan Laboratory (Grant 241110210200). Xianjun                        networks with knowledge distillation. arXiv preprint
+Deng is supported by the National Key R&D Program of                         arXiv:2106.07849, 2021.
+China (Grant 2022YFE0138600), and the National Natural
+Science Foundation of China (Grant U24B20153).                             Caton, S. and Haas, C. Fairness in machine learning: A
+                                                                             survey. ACM Computing Surveys, 56:1–38, 2024.
+Impact Statement                                                           Choi, J., Wang, Z., Venkataramani, S., Chuang, P. I.-J., Srini-
+This paper presents work whose goal is to advance the field                  vasan, V., and Gopalakrishnan, K. Pact: Parameterized
+of Machine Learning. There are many potential societal                       clipping activation for quantized neural networks. arXiv
+consequences of our work, none which we feel must be                         preprint arXiv:1805.06085, 2018.
+specifically highlighted here.                                             Deng, L. The mnist database of handwritten digit images
+                                                                             for machine learning research [best of the web]. IEEE
+References                                                                   signal processing magazine, 29(6):141–142, 2012.
+Ahia, O., Kreutzer, J., and Hooker, S. The low-resource                    Dong, Y., Liu, N., Jalaian, B., and Li, J. Edits: Modeling
+  double bind: An empirical study of pruning for low-                        and mitigating data bias for graph neural networks. In
+  resource machine translation. In Findings of the Associ-                  Proceedings of the ACM Web Conference 2022, pp. 1259–
+  ation for Computational Linguistics: EMNLP 2021, pp.                      1269, 2022.
+
+                                                                       9
+                                  Understanding the Unfairness in Network Quantization
+
+Du, M., Mukherjee, S., Cheng, Y., Shokouhi, M., Hu, X.,             Jacob, B., Kligys, S., Chen, B., Zhu, M., Tang, M., Howard,
+  and Hassan Awadallah, A. What do compressed large                   A., Adam, H., and Kalenichenko, D. Quantization
+  language models forget? robustness challenges in model              and training of neural networks for efficient integer-
+  compression. arXiv e-prints, pp. arXiv–2110, 2021.                  arithmetic-only inference. In Proceedings of the IEEE
+                                                                      conference on computer vision and pattern recognition,
+Esser, S. K., McKinstry, J. L., Bablani, D., Appuswamy,               pp. 2704–2713, 2018.
+  R., and Modha, D. S. Learned step size quantization. In
+  International Conference on Learning Representations,             Jha, A., Chattopadhyay, A., Banerji, M., and Jain, D. Ravn:
+  2020.                                                               Reinforcement aided adaptive vector quantization of deep
+                                                                      neural networks. In Proceedings of the IEEE/CVF Con-
+Frantar, E. and Alistarh, D. Optimal brain compression:
+                                                                      ference on Computer Vision and Pattern Recognition, pp.
+  A framework for accurate post-training quantization and
+                                                                      2200–2209, 2024.
+  pruning. Advances in Neural Information Processing
+  Systems, 35:4475–4488, 2022.                                      Jha, N. K., Mittal, S., and Mattela, G. The ramifications
+Gholami, A., Kim, S., Dong, Z., Yao, Z., Mahoney, M. W.,              of making deep neural networks compact. In 2019 32nd
+  and Keutzer, K. A survey of quantization methods for effi-          International Conference on VLSI Design and 2019 18th
+  cient neural network inference. In Low-Power Computer               International Conference on Embedded Systems (VLSID),
+ Vision, pp. 291–326. Chapman and Hall/CRC, 2022.                     pp. 215–220. IEEE, 2019.
+
+Glorot, X. and Bengio, Y. Understanding the difficulty              Joseph, V., Siddiqui, S. A., Bhaskara, A., Gopalakrishnan,
+  of training deep feedforward neural networks. In Pro-               G., Muralidharan, S., Garland, M., Ahmed, S., and Den-
+  ceedings of the thirteenth international conference on              gel, A. Going beyond classification accuracy metrics in
+  artificial intelligence and statistics, pp. 249–256. JMLR           model compression. arXiv preprint arXiv:2012.01604,
+  Workshop and Conference Proceedings, 2010.                          2020.
+
+Goodfellow, I. J., Erhan, D., Carrier, P. L., Courville, A.,        Krishnamoorthi, R. Quantizing deep convolutional networks
+  Mirza, M., Hamner, B., Cukierski, W., Tang, Y., Thaler,             for efficient inference: A whitepaper. arXiv preprint
+  D., Lee, D.-H., et al. Challenges in representation learn-          arXiv:1806.08342, 2018.
+  ing: A report on three machine learning contests. In
+ Neural Information Processing: 20th International Con-             Krizhevsky, A., Nair, V., and Hinton, G. Cifar-10 (canadian
+  ference, ICONIP 2013, Daegu, Korea, November 3-7,                   institute for advanced research). URL http://www. cs.
+ 2013. Proceedings, Part III 20, pp. 117–124. Springer,               toronto. edu/kriz/cifar. html, 5(4):1, 2010.
+  2013.
+                                                                    Lalor, J. P., Abbasi, A., Oketch, K., Yang, Y., and Forsgren,
+He, K., Zhang, X., Ren, S., and Sun, J. Deep residual learn-          N. Should fairness be a metric or a model? a model-
+  ing for image recognition. In Proceedings of the IEEE               based framework for assessing bias in machine learning
+  conference on computer vision and pattern recognition,              pipelines. ACM Transactions on Information Systems, 42:
+  pp. 770–778, 2016.                                                  1–41, 2024.
+He, Y., Liu, L., Liu, J., Wu, W., Zhou, H., and Zhuang, B.          Leevy, J. L., Khoshgoftaar, T. M., Bauder, R. A., and Seliya,
+  Ptqd: Accurate post-training quantization for diffusion             N. A survey on addressing high-class imbalance in big
+  models. Advances in Neural Information Processing                   data. Journal of Big Data, 5(1):1–30, 2018.
+  Systems, 36, 2024.
+Hooker, S., Courville, A., Clark, G., Dauphin, Y., and              Li, T., Sanjabi, M., Beirami, A., and Smith, V. Fair re-
+  Frome, A. What do compressed deep neural networks                   source allocation in federated learning. In International
+  forget? arXiv preprint arXiv:1911.05248, 2019.                      Conference on Learning Representations, 2019.
+
+Hooker, S., Moorosi, N., Clark, G., Bengio, S., and Denton,         Li, Y., Gong, R., Tan, X., Yang, Y., Hu, P., Zhang, Q., Yu,
+  E. Characterising bias in compressed models. arXiv                  F., Wang, W., and Gu, S. Brecq: Pushing the limit of
+  preprint arXiv:2010.03058, 2020.                                    post-training quantization by block reconstruction. arXiv
+                                                                      preprint arXiv:2102.05426, 2021.
+Huang, P., Wu, H., Yang, Y., Daukantas, I., Wu, M., Zhang,
+ Y., and Barrett, C. Towards efficient verification of quan-        Liu, Z., Oguz, B., Zhao, C., Chang, E., Stock, P., Mehdad,
+  tized neural networks. In Proceedings of the AAAI Con-              Y., Shi, Y., Krishnamoorthi, R., and Chandra, V. Llm-qat:
+  ference on Artificial Intelligence, volume 38, pp. 21152–           Data-free quantization aware training for large language
+  21160, 2024.                                                        models. arXiv preprint arXiv:2305.17888, 2023.
+
+                                                               10
+                                  Understanding the Unfairness in Network Quantization
+
+Mehrabi, N., Morstatter, F., Saxena, N., Lerman, K., and            Xu, D., Yuan, S., Zhang, L., and Wu, X. Fairgan: Fairness-
+ Galstyan, A. A survey on bias and fairness in machine                aware generative adversarial networks. In 2018 IEEE
+ learning. ACM Computing Surveys (CSUR), 54(6):1–35,                  International Conference on Big Data (Big Data), pp.
+ 2021.                                                                570–575. IEEE, 2018.
+Mroueh, Y. et al. Fair mixup: Fairness via interpolation. In        Xu, G. and Hu, Q. Can model compression improve nlp
+ International Conference on Learning Representations,                fairness. arXiv preprint arXiv:2201.08542, 2022.
+ 2021.
+                                                                    Yang, C., Liu, J., Yan, Y., and Shi, C. Fairsin: Achieving
+Nagel, M., Fournarakis, M., Amjad, R. A., Bondarenko,                 fairness in graph neural networks through sensitive infor-
+ Y., Van Baalen, M., and Blankevoort, T. A white pa-                  mation neutralization. In Proceedings of the AAAI Confer-
+  per on neural network quantization. arXiv preprint                  ence on Artificial Intelligence, volume 38, pp. 9241–9249,
+  arXiv:2106.08295, 2021.                                             2024a.
+Nagel, M., Fournarakis, M., Bondarenko, Y., and                     Yang, J., Tang, C., Yu, C., and Lv, J. Gwq: Group-wise quan-
+  Blankevoort, T. Overcoming oscillations in quantization-            tization framework for neural networks. In Asian Con-
+  aware training. In International Conference on Machine              ference on Machine Learning, pp. 1526–1541. PMLR,
+  Learning, pp. 16318–16330. PMLR, 2022.                              2024b.
+Nocedal, J. and Wright, S. J. Numerical optimization.               Yao, Z., Yazdani Aminabadi, R., Zhang, M., Wu, X., Li,
+  Springer, 1999.                                                     C., and He, Y. Zeroquant: Efficient and affordable post-
+Sharma, S., Zhang, Y., Rı́os Aliaga, J. M., Bouneffouf, D.,           training quantization for large-scale transformers. Ad-
+  Muthusamy, V., and Varshney, K. R. Data augmentation                vances in Neural Information Processing Systems, 35:
+  for discrimination prevention and bias disambiguation. In           27168–27183, 2022.
+  Proceedings of the AAAI/ACM Conference on AI, Ethics,
+                                                                    Zhang, Y., Li, B., Ling, Z., and Zhou, F. Mitigating la-
+  and Society, pp. 358–364, 2020.
+                                                                      bel bias in machine learning: Fairness through confident
+Simonyan, K. and Zisserman, A. Very deep convolu-                     learning. In Proceedings of the AAAI Conference on Arti-
+  tional networks for large-scale image recognition. arXiv            ficial Intelligence, volume 38, pp. 16917–16925, 2024a.
+  preprint arXiv:1409.1556, 2014.
+                                                                    Zhang, Z., Song, Y., and Qi, H. Age progression/regression
+Tran, C., Fioretto, F., Kim, J.-E., and Naidu, R. Pruning             by conditional adversarial autoencoder. In Proceedings
+  has a disparate impact on model accuracy. Advances                  of the IEEE conference on computer vision and pattern
+  in Neural Information Processing Systems, 35:17652–                 recognition, pp. 5810–5818, 2017.
+  17664, 2022.
+                                                                    Zhang, Z., Hua, Y., Wang, H., and McLoone, S. Improv-
+Wei, X., Gong, R., Li, Y., Liu, X., and Yu, F. Qdrop: Ran-            ing the fairness of the min-max game in gans training.
+ domly dropping quantization for extremely low-bit post-              In Proceedings of the IEEE/CVF Winter Conference on
+ training quantization. arXiv preprint arXiv:2203.05740,              Applications of Computer Vision, pp. 2910–2919, 2024b.
+ 2022.
+                                                                    Zhong, Z., Zheng, L., Kang, G., Li, S., and Yang, Y. Ran-
+Xiao, G., Lin, J., Seznec, M., Wu, H., Demouth, J., and Han,          dom erasing data augmentation. In Proceedings of the
+  S. Smoothquant: Accurate and efficient post-training                AAAI conference on artificial intelligence, volume 34, pp.
+  quantization for large language models. In International            13001–13008, 2020.
+  Conference on Machine Learning, pp. 38087–38099.
+  PMLR, 2023.
+Xie, J., Zhang, Y., Lin, M., Cao, L., and Ji, R. Advanc-
+  ing multimodal large language models with quantization-
+  aware scale learning for efficient adaptation. In Pro-
+  ceedings of the 32nd ACM International Conference on
+  Multimedia, pp. 10582–10591, 2024.
+Xu, C., Zhou, W., Ge, T., Xu, K., McAuley, J., and Wei, F.
+  Beyond preserved accuracy: Evaluating loyalty and ro-
+  bustness of bert compression. In Proceedings of the 2021
+ Conference on Empirical Methods in Natural Language
+ Processing, pp. 10653–10659, 2021.
+
+                                                               11
+                                   Understanding the Unfairness in Network Quantization
+
+A. Missing Proofs
+A.1. Proof of Eqn. (4)
+Proof. Let w = (w1 , w2 , · · · , wi , · · · , wn ) be an n-dimensional vector whose component wi is a real number. w̃ is the
+approximate vector of w obtained after w has been quantized and de-quantized.
+Since the distribution of the parameters w ∈ [wmin , wmax ] of the neural network is usually symmetric about 0, i.e.,
+wmin = −wmax , selecting a scaling factor s = 2w
+                                               b−1 −1 ensures that the quantization Eqn. (3) does not incur clipping errors.
+                                                 max
+
+
+The reason is as follows:
+                                      wmax                wmin
+                                             = 2b−1 − 1 ,         = −2b−1 + 1 ,
+                                         s                   s
+                                                                w
+                                      −2b−1 < −2b−1 + 1 ≤ ⌊ ⌉ ≤ 2b−1 − 1 .
+                                                                s
+
+Thus, the quantization error of this method comes only from the ⌊·⌉ operator, i.e.:
+
+                                                                     1    1
+                                          |∆wi | = |w̃i − wi | ≤ si · si = s2i ,
+                                                                     2    2
+where si in the inequality comes from the coefficient of the de-quantization formula Eqn. (2) (0 < si < 1), 12 si comes from
+the error of the ⌊·⌉ operator.
+For the ℓ2 norm of the error vector ∆w:
+
+                            ∥∆w∥ = ∥(∆w1 , ∆w2 , · · · , ∆wi , · · · , ∆wn )∥
+                                   v             v
+                                   u n           u n                r
+                                   uX
+                                            2
+                                                 uX 1
+                                                             4          1 4       1√ 2
+                                 = t     ∆wi ≤   t          si ≤          nsmax =   nsmax ,
+                                     i=1              i=1
+                                                          4             4         2
+
+where smax is the largest scale used in the quantization among all parameters.
+
+A.2. Proof of Theorem 4.1
+Proof. First recall that we assume the loss function ℓ(·) is twice differentiable. We use a second-order Taylor expansion
+around w∗ . The ERM function L(w̃∗ ; D a ) for a group a ∈ A can be stated as:
+
+                                                              1                           
+                                                                                                ∗ 3
+                                                                                                    
+               L(w̃∗ ; D a ) = L(w∗ ; D a ) + (∆w∗ )T g D
+                                                        w
+                                                          a
+                                                          ∗ +   (∆w ∗ T
+                                                                     )  H Da
+                                                                          w ∗ (∆w ∗
+                                                                                    ) + O   ∥∆w  ∥    .
+                                                              2
+
+The excessive loss G(a) for a group a ∈ A is then given by definition:
+
+                            G(a) = L(w̃∗ ; D a ) − L(w∗ ; D a )
+                                                    1                  
+                                                                           ∗ 3
+                                                                               
+                                 = (∆w∗ )T g D   a         ∗ T  Da ∗
+                                              w∗ + (∆w ) H w∗ (∆w ) + O ∥∆w ∥    .
+                                                    2
+                                                            e ∗ − w∗ ∥ is upper bounded by:
+Further recall in Eqn. (4), the quantizaton error ∥∆w∗ ∥ = ∥w
+
+                                                              1√ 2
+                                                  ∥∆w∗ ∥ ≤      nsmax .
+                                                              2
+Combining with a Cauchy-Schwarz inequality, it follows by:
+                                                                     1√ 2
+                               (∆w∗ )T g D       ∗       Da
+                                         w∗ ≤ ∥∆w ∥ · ∥g w∗ ∥ ≤
+                                           a
+                                                                       nsmax · ∥g D
+                                                                                  w∗ ∥ .
+                                                                                    a
+                                                                                                                        (14)
+                                                                     2
+For the second-order derivative term, combining Eqn. (4) and the consistency between the matrix ℓ2 norm and the vector ℓ2
+norm, we have:
+                        1                         1       ∗ 2              1 4
+                          (∆w∗ )T H D        ∗                     Da
+                                      w∗ (∆w ) ≤ ∥∆w ∥ · ∥H w∗ ∥ ≤ nsmax · ∥H w∗ ∥ .
+                                        a                                                Da
+                        2                         2                        8
+                                                             12
+                                   Understanding the Unfairness in Network Quantization
+
+Besides, since H D                                      Da                                                  Da
+                  w∗ is a real symmetric matrix, ∥H w∗ ∥ = maxi |λi |, where λi is the eigenvalue of H w∗ . Moreover, the
+                    a
+
+           Da                                                                          Da
+matrix H w∗ is positive semi-definite, meaning all eigenvalues of the matrix H w∗ are greater than or equal to 0. This
+property holds for convex loss functions and also for non-convex ones, as the second-order Taylor expansion at a local
+optimum approximates the loss as convex (Nocedal & Wright, 1999). So ∥H D        w∗ ∥ = maxi λi . According to the property of
+                                                                                   a
+
+
+the trace of the matrix that the trace of a matrix is equal to the sum of all eigenvalues of the matrix, we have:
+                                                                  X
+                                          ∥H D
+                                             w∗ ∥ = max λi ≤
+                                                a
+                                                                     λi = Tr(H D  w∗ ) .
+                                                                                    a
+                                                           i
+                                                                             i
+
+Thus,
+                                    1                          1 4
+                                      (∆w∗ )T H D         ∗                   Da
+                                                 w∗ (∆w ) ≤ nsmax · Tr(H w∗ ) .
+                                                   a
+                                                                                                                         (15)
+                                    2                          8
+The upper bound for the excessive loss G(a) is thus obtained by combining Eqn. (14) and Eqn. (15).
+
+A.3. Proof of Lemma 4.2
+Proof. By the assumption that the model converges to a local minimum, it follows that:
+                                                        ∗
+                                            gD
+                                             w∗ = ∇w L(w ; D)
+                                                           |D|
+                                                   1 X (xi ,yi )
+                                                =        g ∗
+                                                  |D| i=1 w
+                                                               k |D aj |
+                                                   1 X X (xi ,yi )
+                                                =            g ∗
+                                                  |D| j=1 i=1 w
+                                                                                                                         (16)
+                                                   k                    aj       |D   |       !
+                                                  X   |D aj | 1       X      (x ,y )
+                                                =                          g w∗i i
+                                                  j=1
+                                                       |D|   |D a j | i=1
+                                                     k
+                                                     X |D aj |        Da
+                                                =                   g w∗ j
+                                                     j=1
+                                                           |D|
+                                                =0.
+
+Thus, for group ai ∈ A, we have:
+                                                                           k
+                                                 Da               1 X            Da
+                                               g w∗ i = −               |D aj |g w∗ j .
+                                                                |D ai |
+                                                                        j̸=i
+
+Besides, by the trigonometric inequality property of the vector norm, it follows that:
+                                                                       k
+                                               Da            1 X                Da
+                                             ∥g w∗ i ∥ ≤           |D aj | · ∥g w∗ j ∥ .                                 (17)
+                                                           |D ai |
+                                                                      j̸=i
+
+        Da
+Add ∥g w∗ i ∥ to both sides of Eqn.( 17):
+                                                                        k
+                                                Da               1 X                    Da
+                                            2∥g w∗ i ∥ ≤                   |D aj | · ∥g w∗ j ∥ .                         (18)
+                                                               |D ai | j=1
+
+Divide both sides of Eqn. (18) by 2:
+                                                                     k
+                                               Da            1 X                     Da
+                                            ∥g w∗ i ∥ ≤                 |D aj | · ∥g w∗ j ∥ .
+                                                           2|D ai | j=1
+
+
+
+
+                                                                      13
+                                      Understanding the Unfairness in Network Quantization
+
+A.4. Proof of Corollary 4.3
+Proof. For two groups a and b in A, by the assumption that the model converges to a local minimum, it follows that:
+                                              ∗
+                                  gD
+                                   w∗ = ∇w L(w ; D)
+                                                  |D|
+                                               1 X (xi ,yi )
+                                        =            g ∗
+                                              |D| i=1 w
+                                                  |D a |            |D b |
+                                               1 X (xi ,yi )     1 X (xi ,yi )
+                                        =                g w∗ +            g ∗
+                                              |D| i=1           |D| i=1 w
+                                                          |D a |                   |D b |
+                                              |D a | 1 X (xi ,yi ) |D b | 1 X (xi ,yi )
+                                        =                        g w∗ +                   g ∗
+                                               |D| |D a | i=1           |D| |D b | i=1 w
+                                         |D a | Da |D b | Db
+                                        =      g ∗ +     g ∗
+                                          |D| w      |D| w
+                                        =0.
+
+Thus, we have:
+                                                        |D b | Db             |D b | Db
+                                         gD
+                                          w∗ = −
+                                            a
+                                                              g ∗ , ∥g D
+                                                                       w∗ ∥ =
+                                                                         a
+                                                                                    ∥g ∗ ∥ .
+                                                        |D a | w              |D a | w
+                                      Db
+If |D a | ≤ |D b |, then ∥g D
+                            w∗ ∥ ≥ ∥g w∗ ∥.
+                              a
+
+
+
+
+A.5. Proof of Lemma 4.4
+Proof. In the same way as the derivation of g D
+                                              w∗ in Eqn. (16), we have:
+
+                                                                k
+                                                                X |D aj |     Da
+                                                    HD
+                                                     w∗ =                   H w∗ j .
+                                                                j=1
+                                                                      |D|
+
+By the simple property of the trace of the matrix and the relationship between the trace and eigenvalues of the matrix, it
+follows that:
+                                       k                     k
+                                    X    |D aj | Daj  X |D aj |          Da
+                   Tr(H D w∗ ) = Tr              H w∗ =               Tr(H w∗ j ) ≤ nλmax (H D w∗ )
+                                      j=1
+                                           |D|             j=1
+                                                                 |D|
+
+For group ap , we have:
+                                                                              k
+                                |D ap |      Da                       X |D aj |      Da
+                                        Tr(H w∗ p ) ≤ nλmax (H D
+                                                               w∗ ) −           Tr(H w∗ j )
+                                 |D|                                     |D|
+                                                                             j̸=p
+                                                                              k
+                                                                              X |D aj |            Da
+                                                        ≤ nλmax (H D
+                                                                   w∗ ) −                    Tr(H w∗ j ) .
+                                                                                       |D|
+                                                                             j̸=p,q
+
+Thus,
+                                                                         k
+                                 Da             1                       X             Da
+                                                                                             
+                           Tr(H w∗ p ) ≤              n|D|λmax (H D
+                                                                  w∗ ) −   |D aj |Tr(H w∗ j ) .
+                                              |D ap |
+                                                                              j̸=p,q
+
+
+
+
+A.6. Proof of Theorem 5.1
+Proof. The proof of Theorem 5.1 relies on the following two second order Taylor approximations: (1) The first approximates
+the ERM function at iteration t + 1 under non-quantized training, i.e., wt+1 = wt − ηg B  wt , where B ∈ D denotes the
+
+
+                                                                   14
+                                  Understanding the Unfairness in Network Quantization
+
+mini-batch. (2) The second approximates the ERM function under quantized training, where the parameter vector is updated
+by:
+                                                      |B|
+                                                   η X ∂ℓ                      
+                                   wt+1 = w  et −               fwe t (xi ), yi
+                                                  |B| i=1 ∂wt
+                                                        |B|
+                                                     η X ∂ℓ                     ∂wet
+                                            et −
+                                           =w                    fwe t (xi ), yi ·
+                                                    |B| i=1 ∂ w
+                                                              et                   ∂wt
+                                                         |B|
+                                                     η X ∂ℓ                     
+                                            et −
+                                           =w                    fwe t (xi ), yi
+                                                    |B| i=1 ∂ w
+                                                              et
+                                            e t − ηg B
+                                           =w        et ,
+                                                     w
+
+where ∂∂w
+        w
+        et
+          t
+            = 1 by the straight-through estimator (STE) (Bengio et al., 2013; Nagel et al., 2021). Finally, the result is
+obtained by taking the difference of these approximations under quantized and non-quantized training.
+
+1. Approximation of non-quantized ERM.          The approximation of non-quantized ERM can be derived using a second
+order Taylor approximation as follows:
+
+                                                                                   1 2 B T Da B
+            L(wt+1 ; D a ) = L(wt − ηg B                                B T Da
+                                       wt ; D a ) ≈ L(w t ; D a ) − η(g wt ) g wt + η (g wt ) H wt g wt .            (19)
+                                                                                   2
+
+2. Approximation of quantized ERM. Consider one iteration t + 1 of updating parameters using the mini-batch SGD,
+             e t − ηg B
+i.e., wt+1 = w        e t . Recall that quantization stores the float-point parameter vector w as a fixed-point w int and
+                      w
+computation is based on w. e wt+1 is approximated by w    et+1 when participating in the next round of iterations of the
+computation. Hence,
+
+                 w                     e t − ηg B
+                 et+1 = wt+1 + ∆wt+1 = w        w
+                                                                               B
+                                                e t + ∆w t+1 = w t + ∆w t − ηg w
+                                                                               e t + ∆w t+1 .
+
+Applying a second order Taylor approximation around wt allows us to estimate the quantized ERM function at iteration t +
+1 as:
+
+
+
+              L(w
+                et+1 ; D a )
+            =L(wt + ∆wt + ∆wt+1 − ηg B
+                                     et ; Da )
+                                     w                                                                             (20a)
+            ≈L(wt ; D a ) + (∆wt + ∆wt+1 − ηg B    T Da
+                                              e t ) g wt
+                                              w                                                                    (20b)
+               1                                Da
+             + (∆wt + ∆wt+1 − ηg B   w
+                                           T
+                                      e t ) · H wt (∆w t + ∆w t+1 − ηg w
+                                                                        B
+                                                                        et )
+               2
+                                                         B
+            ≈L(wt ; D a ) + (∆wt + ∆wt+1 − ηg B                   T Da
+                                                wt − ηH wt ∆w t ) g wt                                             (20c)
+               1                                B           Da                                 B
+             + (∆wt + ∆wt+1 − ηg B                      T                             B
+                                     wt − ηH wt ∆w t ) H wt · (∆w t + ∆w t+1 − ηg wt − ηH wt ∆w t )
+               2
+                                                                        B
+            =L(wt ; D a ) + (∆wt + ∆wt+1 )T g D        B T Da                   T Da
+                                              wt − η(g wt ) g wt − η(H wt ∆w t ) g wt
+                                                a
+                                                                                                                   (20d)
+               1                                             1 2 B T Da B
+             + (∆wt + ∆wt+1 )T H D   wt (∆w t + ∆w t+1 ) + η (g wt ) H wt g wt
+                                       a
+
+               2                                             2
+             − η(∆wt + ∆wt+1 )T H D   a B
+                                        g
+                                    wt wt    − η(∆w  t + ∆w       T  Da      B            2
+                                                             t+1 ) H wt (H wt ∆w t ) + O(η ) ,
+
+
+
+where Eqn. (20c) follows from the first-order Taylor expansion approximation of g B
+                                                                                  e t at w t :
+                                                                                  w
+
+                                                                     Da
+                                                gB       B
+                                                 e t ≈ g wt + ∆w t H wt .
+                                                 w
+
+The upper bound for the excessive loss Gt+1 (a) can be obtained by combining Eqn. (19) and Eqn. (20d):
+
+                                                               15
+                                  Understanding the Unfairness in Network Quantization
+
+
+
+         Gt+1 (a)
+        =L(wet+1 ; D a ) − L(wt+1 ; D a )                                                                                 (21a)
+                                       B                1                      Da
+        ≈(∆wt + ∆wt+1 )T g D                     T Da                      T
+                           wt − η(H wt ∆w t ) g wt + (∆w t + ∆w t+1 ) H wt (∆w t + ∆w t+1 )
+                             a
+                                                                                                                          (21b)
+                                                        2
+          − η(∆wt + ∆wt+1 )T H D  a B                         T   Da     B
+                                 wt g wt − η(∆w t + ∆w t+1 ) H wt (H wt ∆w t ) + O(η )
+                                                                                         2
+
+                                                    B              1                  2       Da
+        ≤∥∆wt + ∆wt+1 ∥ · ∥g D                              Da
+                             wt ∥ + η∥∆w t ∥ · ∥H wt ∥ · ∥g wt ∥ + ∥∆w t + ∆w t+1 ∥ · ∥H wt ∥
+                               a
+                                                                                                                          (21c)
+                                                                   2
+          + η∥∆wt + ∆wt+1 ∥ · ∥H D           B                             Da        B                   2
+                                   wt ∥ · ∥g wt ∥ + η∥∆w t + ∆w t+1 ∥ · ∥H wt ∥ · ∥H wt ∥ · ∥∆w t ∥ + O(η )
+                                     a
+
+
+                                                    Da             1                  2       Da
+        ≈∥∆wt + ∆wt+1 ∥ · ∥g D                              Da
+                             wt ∥ + η∥∆w t ∥ · ∥H wt ∥ · ∥g wt ∥ + ∥∆w t + ∆w t+1 ∥ · ∥H wt ∥
+                               a
+                                                                                                                          (21d)
+                                                                   2
+                                                                                          2
+          + η∥∆wt + ∆wt+1 ∥ · ∥H D              Da                               Da
+                                      wt ∥ · ∥g wt ∥ + η∥∆w t + ∆w t+1 ∥ · ∥H wt ∥ · ∥∆w t ∥ + O(η )
+                                        a                                                           2
+
+          √                  1√ 2                                  1 4
+        ≤ ns2max · ∥g D
+                      wt ∥ +
+                        a
+                                  nsmax η · Tr(H D           Da                     Da
+                                                   wt ) · ∥g wt ∥ + nsmax · Tr(H wt )
+                                                     a
+                                                                                                                          (21e)
+                             2                                     8
+            √                                   1 4
+          + ns2max η · Tr(H D           Da                     2   Da
+                              wt ) · ∥g wt ∥ + nsmax η · Tr (H wt ) + O(η )
+                                a                                              2
+                                                2
+          1√ 2                 1 4                Da      1√ 2                                Da
+             nsmax · ∥g D                                     nsmax · ∥g D
+                                                                                                  
+        =               wt ∥ + nsmax · Tr(H wt ) +                       wt ∥ · 1 + 3η · Tr(H wt )                        (21f)
+                          a                                                a
+          2                    8                          2
+            1 4           2    Da           2
+          + nsmax η · Tr (H wt ) + O(η ) .
+            2
+
+The Eqn. (21d) follows from that the mini-batch B is randomly selected from D a , so the average gradient norms and
+average Hessian matrices in B are approximate to those in D a . And Eqn. (21e) follows from the upper bound of ∥∆w∥
+and the relationship between the trace and eigenvalues of the matrix.
+
+B. Experimental Settings
+B.1. Datasets
+                                          Table 4. Datasets used in our experiments.
+
+                Dataset                  Description              Training Set     Test Set            Labels
+             UTK-Face                    Face image                 18,964             4,741    Age, gender, ethnicity
+                FER2013            Facial expression image          28,708             7,178   Seven facial expressions
+             CIFAR-10                    RGB image                  50,000         10,000         Ten object classes
+       Imbalanced-CIFAR-10               RGB image                  19,375         10,000         Ten object classes
+                MNIST             Handwritten-digits image          60,000         10,000                0-9
+        Imbalanced-MNIST          Handwritten-digits image          23,782         10,000                0-9
+
+Table 4 shows all datasets used in this paper. We experiment on the imbalanced UTK-face and FER2013 and the balanced
+CIFAR-10 and MNIST. Besides we artificially construct two imbalanced datasets Imbalanced-CIFAR-10 and Imbalanced-
+MNIST by randomly and proportionally discarding images from each class. Details for usage of each dataset are presented
+in the corresponding subsection in Appendix C.
+
+B.2. Models and Training Details
+The paper adopts the following models to verify the results of the main paper:
+
+  • ResNet18 (He et al., 2016). This model consists of 17 convolution layers, 1 AvgPool layer and 1 fully connected layer
+    and has ∼ 11.7 million parameters.
+
+                                                             16
+                                                                                           Understanding the Unfairness in Network Quantization
+
+            • ResNet50 (He et al., 2016). This model contains 50 convolution layers, 1 AvgPool layer and 1 fully connected layer
+              and has ∼ 25 million parameters.
+            • VGG19 (Simonyan & Zisserman, 2014). This model consists of 19 layers (16 convolution layers, 3 fully connected
+              layers,5 MaxPool layers and 1 SoftMax layer) with ∼ 143 million parameters.
+
+The datasets and corresponding models used for all experiments in this paper are as follows:
+
+            • Experiments on the UTK-Face dataset using the ResNet50 and VGG19 models.
+            • Experiments on the CIFAR-10 and MNIST datasets using the ResNet18 model.
+            • Experiments on the FER2013 dataset using the ResNet50 and VGG19 models.
+            • Experiments on the Imbalanced-CIFAR-10 and Imbalanced-MNIST datasets using the ResNet18 model.
+
+The training process is performed using an NVIDIA 3090Ti device. The hyperparameters for all the models are set with an
+initial learning rate of 0.001, which is gradually reduced based on the number of epochs during training to optimize the
+models. The VGG19 model is trained for epochs ranging from 40 to 60, the ResNet18 model also undergoes training for
+100 epochs, while the ResNet50 model is trained for approximately 200 epochs.
+All experiments are conducted in a Python 3.10 environment using the PyTorch framework. For each experiment, the overall
+classification accuracy is calculated, along with the classification accuracy on different protected group sets, as well as the
+gradient norms and the traces of the Hessian matrices. Each experiment is repeated ten times to calculate the average results.
+
+C. Additional Experimental Results
+C.1. Experiments on (balanced) CIFAR-10 and MNIST using ResNet18
+In this section, we conduct experiments on ResNet18 for two balanced datasets CIFAR-10 (Krizhevsky et al., 2010) and
+MNIST (Deng, 2012), and further support our findings in the main paper by observing the fairness phenomena in balanced
+datasets. Figure 4 reports our results and shows that as the bit-width gets lower in PTQ and QAT, accuracy gaps between 10
+groups on both CIFAR-10 and MNIST is relatively stable, while they grow larger on UTK-Face in Figure 1. Furthermore,
+as summarized in Table 1, the fairness metric φ(D) for the two datasets remains quite small across all bit-widths, indicating
+the model performs more fairly on these datasets compared to others with higher fairness metric values.
+           1.0                                                                  1.0                                                                  1.00                                                           1.00
+
+           0.9                                                                  0.9                                                                  0.98                                                           0.98
+Accuracy
+
+
+
+
+                                                                     Accuracy
+
+
+
+
+                                                                                                                                          Accuracy
+
+
+
+
+                                                                                                                                                                                                         Accuracy
+
+
+
+
+           0.8                                                                  0.8                                                                  0.96                                                           0.96
+
+           0.7              Car              Plane                              0.7              Car              Plane                              0.94              0    5                                       0.94              0    5
+                            Truck            Deer                                                Truck            Deer                                                 1    6                                                         1    6
+           0.6              Ship             Bird                               0.6              Ship             Bird                               0.92              2    7                                       0.92              2    7
+                            Frog             Cat                                                 Frog             Cat                                                  3    8                                                         3    8
+                            Horse            Dog                                                 Horse            Dog                                                  4    9                                                         4    9
+           0.5                                                                  0.5                                                                  0.90                                                           0.90
+                 float 32           int 16           int 8   int 4                    float 32           int 16           int 8   int 4                     float 32        int 16      int 8    int 4                     float 32        int 16      int 8    int 4
+                             (a) CIFAR-10 under PTQ                                               (b) CIFAR-10 under QAT                                                   (c) MNIST under PTQ                                            (d) MNIST under QAT
+
+Figure 4. Experiments on CIFAR-10 and MNIST datasets on the accuracy of each subgroup of individuals using ResNet18. Both PTQ
+and QAT are evaluated as bit-widths get lower.
+
+
+C.2. Experiments on Imbalanced-CIFAR-10 and Imbalanced-MNIST
+To further validate the impact of imbalanced datasets in quantization on the fairness of the model, we manually construct two
+imbalanced datasets, Imbalanced-CIFAR-10 and Imbalanced-MNIST datasets, based on CIFAR-10 and MNIST datasets,
+respectively, and experiment on the ResNet50 model.
+We construct the Imbalanced-CIFAR-10 dataset by randomly selecting a total of 19375 images from the CIFAR-10 dataset
+in the ratio of 16 : 16 : 8 : 8 : 4 : 4 : 2 : 2 : 1 : 1 from the 10 object categories of Plane, Car, Bird, Cat, Deer, Dog, Frog,
+Horse, Ship and Truck, respectively. Similarly, we construct the Imbalanced-MNIST dataset by randomly selecting a total of
+
+                                                                                                                                                      17
+                                                                Understanding the Unfairness in Network Quantization
+
+23250 images from the MNIST dataset in the ratio of 16 : 16 : 8 : 8 : 4 : 4 : 2 : 2 : 1 : 1 from the 10 handwritten digit
+categories of ”0”, ”1”, ”2”, ”3”, ”4”, ”5”, ”6”, ”7”, ”8” and ”9”, respectively.
+
+           1.0                                                                       1.0                                                                              30.0
+                                                                                                                                                                                                              Gradient Norm
+                                                                                                                                                                      25.0
+                                                                                                                                                                                                              Trace of Hessian
+           0.8                                                                       0.8                                                                                                                      Group Size
+                                                                                                                                                                      20.0
+
+
+
+
+                                                                                                                                                     Proportion (%)
+Accuracy
+
+
+
+
+                                                                          Accuracy
+           0.6                                                                       0.6
+                                                                                                                                                                      15.0
+           0.4              Plane             Dog                                    0.4              Plane             Dog
+                            Car               Frog                                                    Car               Frog                                          10.0
+
+           0.2              Bird              Horse                                  0.2              Bird              Horse
+                            Cat               Ship                                                    Cat               Ship                                           5.0
+                            Deer              Truck                                                   Deer              Truck
+           0.0                                                                       0.0                                                                               0.0
+                 float 32            int 16             int 8    int 4                     float 32            int 16             int 8   int 4                              Plane Car Bird Cat Deer Dog FrogHorseShipTruck
+                                              (a) PTQ                                                                   (b) QAT                                        (c) Group sizes vs. Gradient norms vs. Traces of Hessians
+Figure 5. (a) and (b) represent the experiments on CIFAR-10 dataset on the accuracy of each subgroup of individuals using ResNet18 for a
+gender classification task; (c) represents the proportions of gradient norms, traces of Hessian and group sizes for four demographic groups.
+
+           1.0                                                                      1.0                                                                               30.0
+                                                                                                                                                                                                              Gradient Norm
+                                                                                                                                                                                                              Trace of Hessian
+           1.0                                                                      1.0                                                                               25.0
+                                                                                                                                                                                                              Group Size
+           0.9                                                                      0.9                                                                               20.0
+
+
+
+
+                                                                                                                                                    Proportion (%)
+Accuracy
+
+
+
+
+                                                                         Accuracy
+
+
+
+
+           0.9                                                                      0.9                                                                               15.0
+                            0         5                                                               0          5
+           0.8              1         6                                             0.8               1          6                                                    10.0
+                            2         7                                                               2          7
+           0.8              3         8                                             0.8               3          8                                                     5.0
+                            4         9                                                               4          9
+           0.7                                                                      0.7                                                                                0.0
+                 float 32            int 16             int 8   int 4                     float 32             int 16             int 8   int 4                              Plane Car Bird Cat Deer Dog FrogHorseShipTruck
+                                              (a) PTQ                                                                   (b) QAT                                        (c) Group sizes vs. Gradient norms vs. Traces of Hessians
+Figure 6. (a) and (b) represent the experiments on MNIST dataset on the accuracy of each subgroup of individuals using ResNet18 for a
+gender classification task; (c) represents the proportions of gradient norms, traces of Hessian and group sizes for four demographic groups.
+
+The experiments in Figure 5 and Figure 6 show the relationships between the gradient norm, the trace of the Hessian matrix,
+and the model accuracy at three different bit-widths in PTQ and QAT, with Figure 5 corresponding to Imbalanced-CIFAR-10
+and Figure 6 to Imbalanced-MNIST. The experimental results also show very similar trends to those reported in the main
+body of the paper. Taking Figure 5 as an example, groups Frog, Horse, Ship and Truck with larger gradient norms and traces
+of Hessians compared to the other groups, the accuracy drops off faster. And for a specific bit-width, for example int 4, the
+accuracy is lower on these groups. Consequently, as the quantization bit-width b decreases, the disparity in G(a) values
+across groups becomes more pronounced, leading to an increase in φ(D) and further exacerbating unfairness.
+
+C.3. Experiments on different models using different imbalanced datasets
+
+           0.9                                                                      0.9                                                                            50.0
+                                                                                                                                                                                                             Gradient Norm
+           0.8                                                                      0.8                                                                                                                      Trace of Hessian
+                                                                                                                                                                   40.0                                      Group Size
+           0.7                                                                      0.7
+           0.6                                                                      0.6
+                                                                                                                                                  Proportion (%)
+Accuracy
+
+
+
+
+                                                                         Accuracy
+
+
+
+
+                                                                                                                                                                   30.0
+           0.5                                                                      0.5
+           0.4                                                                      0.4
+                                                                                                                                                                   20.0
+           0.3              White                                                   0.3               White
+                            Black                                                                     Black
+           0.2              Indian                                                  0.2               Indian                                                       10.0
+           0.1              Asian                                                   0.1               Asian
+                            Others                                                                    Others
+           0.0                                                                      0.0                                                                               0.0
+                 float 32            int 16             int 8   int 4                     float 32             int 16             int 8   int 4                               White    Black    Indian    Asian     Others
+                                              (a) PTQ                                                                (b) QAT                                          (c) Group sizes vs. Gradient norms vs. Traces of Hessians
+Figure 7. (a) and (b) represent the experiments on UTK-Face dataset on the accuracy of each subgroup of individuals using VGG19 for a
+gender classification task; (c) represents the proportions of gradient norms, traces of Hessian and group sizes for four demographic groups.
+                                                                                                                           18
+                                                                 Understanding the Unfairness in Network Quantization
+
+To further validate the theoretical and experimental analyses in the main paper, we conduct experiments on different datasets
+and models to evaluate the impact of quantization on model fairness. In addition to the experiments on the UTK-Face dataset
+on the ResNet50 model in the main paper, we additionally conduct experiments on the UTK-Face dataset using VGG19
+model, and the FER2013 dataset using ResNet50 and VGG19 models.
+For the UTK-Face dataset, we set up an ethnicity classification task on the VGG19 model with a protected group that
+coincides with the target label, i.e., White, Black, Indian, Asian and Others.
+For the FER2013(Goodfellow et al., 2013) dataset, we performed facial expressions classification tasks on the ResNet50 and
+VGG19 models with a protected group set that coincides with the target label set, i.e., Happy, Sad, Neutral, Fear, Angry,
+Surprise and Disgust.
+
+
+           0.9                                                                       0.9                                                                            30.0
+                                                                                                                                                                                                              Gradient Norm
+           0.8                                                                       0.8                                                                                                                      Trace of Hessian
+                                                                                                                                                                    25.0                                      Group Size
+           0.7                                                                       0.7
+           0.6                                                                       0.6                                                                            20.0
+
+
+
+
+                                                                                                                                                   Proportion (%)
+Accuracy
+
+
+
+
+                                                                          Accuracy
+
+
+
+           0.5                                                                       0.5
+                                                                                                                                                                    15.0
+           0.4                                                                       0.4
+           0.3                                                                       0.3                                                                            10.0
+           0.2          Happy           Angry                                        0.2           Happy          Angry
+                        Neutral         Surprise                                                   Neutral        Surprise                                             5.0
+           0.1          Sad             Disgust                                      0.1           Sad            Disgust
+                        Fear                                                                       Fear
+           0.0                                                                       0.0                                                                               0.0
+                 float 32             int 16             int 8   int 4                     float 32             int 16            int 8    int 4                              Happy Neutral Sad   Fear Angry SurpriseDisgust
+                                               (a) PTQ                                                                (b) QAT                                          (c) Group sizes vs. Gradient norms vs. Traces of Hessians
+Figure 8. (a) and (b) represent the experiments on FER2013 on the accuracy of each subgroup of individuals using ResNet50 for a gender
+classification task; (c) represents the proportions of gradient norms, traces of Hessian and group sizes for four demographic groups.
+
+
+           0.9                                                                        0.9                                                                              30.0
+                                                                                                                                                                                                               Gradient Norm
+           0.8                                                                        0.8                                                                                                                      Trace of Hessian
+                                                                                                                                                                       25.0                                    Group Size
+           0.7                                                                        0.7
+           0.6                                                                        0.6                                                                              20.0
+                                                                                                                                                      Proportion (%)
+Accuracy
+
+
+
+
+                                                                           Accuracy
+
+
+
+
+           0.5                                                                        0.5
+                                                                                                                                                                       15.0
+           0.4                                                                        0.4
+           0.3                                                                        0.3                                                                              10.0
+           0.2              Happy       Angry                                         0.2             Happy       Angry
+                            Neutral     Surprise                                                      Neutral     Surprise                                              5.0
+           0.1              Sad         Disgust                                       0.1             Sad         Disgust
+                            Fear                                                                      Fear
+           0.0                                                                        0.0                                                                               0.0
+                 float 32             int 16             int 8    int 4                     float 32            int 16             int 8   int 4                              Happy Neutral Sad   Fear Angry SurpriseDisgust
+                                               (a) PTQ                                                                   (b) QAT                                        (c) Group sizes vs. Gradient norms vs. Traces of Hessians
+Figure 9. (a) and (b) represent the experiments on FER-2013 dataset on the accuracy of each subgroup of individuals using VGG19 for a
+gender classification task; (c) represents the proportions of gradient norms, traces of Hessian and group sizes for four demographic groups.
+
+
+The experiments in Figures 7-9 show the relationships between the gradient norm, the trace of the Hessian matrix, and the
+model accuracy at three different bit-widths in PTQ and QAT. The experimental results show very similar trends to those
+reported in the main body of the paper: (1) Consider a specific bit-width, for example, int 8 in Figure 7. While the gradient
+norms and the traces of the Hessian matrices are larger over different groups, e.g., comparing group White and Others,
+there is an opposite numerical relationship in accuracy; (2) Consider a specific demographic group, for example, group
+Others in Figure 7. While its gradient norm accounts for the largest percentage, its accuracy decreases the most fast. Similar
+phenomena happen in traces of the Hessian matrices. As a consequence, the reduction in quantization bit-width b causes the
+gap in G(a) values among different groups to widen further, resulting in a higher φ(D) and thereby intensifying unfairness.
+These results align with those presented in Table 1.
+In a similar manner, to clearly compare the unfairness in PTQ and QAT, Table 1 demonstrates how the fairness metric φ(D)
+evolves as the bit-width decreases. As evident, φ(D) in QAT increases substantially more than in PTQ.
+
+                                                                                                                             19
+                                  Understanding the Unfairness in Network Quantization
+
+C.4. Supplementary experiments on mitigation schemes
+Evaluating our mitigation scheme on different (imbalanced) datasets using different models. To further illustrate
+the effectiveness of GT and RE in mitigating unfairness, We also conduct experiments using ResNet50 and VGG19 on the
+(imbalanced) FER2013 for both PTQ and QAT as follows:
+
+  • Experiments for an ethnicity classification task with ethnicities as the protected attributes on the UTK-Face dataset and
+    VGG19 model. The specific augmentation methods for the five ethnicity groups in UTK-Face are consistent with those
+    described in the main paper.
+  • Experiments on the ResNet50 and VGG19 models using the FER2013 dataset. The FER2013 dataset consists of 28,708
+    training images, distributed as follows: 7,091 images for Happy, 4,966 for Neutral, 4,937 for Sad, 4,162 for Fear, 3,818
+    for Angry, 3,301 for Surprise and 431 for Disgust. To address this imbalance, we augment the training images so that
+    each age group contains 7,091 images.
+
+As shown in Table 5, the values of φ(D) are considerably reduced, highlighting the effectiveness of data augmentation in
+mitigating unfairness.
+
+                Table 5. Fairness metric φ(D) for VGG19 with data augmentation methods (GT and RE) applied.
+
+                                                                           φ(D) (%)
+              Augmentation       Quantization               UTK-Face                        FER2013
+                Method             Method
+                                                   int 16     int 8      int 4     int 16     int 8     int 4
+                                      PTQ           11.2       12.4      54.6       0.6        1.5      50.7
+             Non-Mitigation
+                                      QAT           11.7       18.9      84.1       1.4        2.9      65.7
+                                      PTQ            0.4         1.0      1.9       1.4        1.7       2.5
+                   GT
+                                      QAT            1.2         1.5      2.4       1.4        1.8       3.0
+                                      PTQ            0.5         1.2      1.5       1.7        2.0       3.7
+                    RE
+                                      QAT            1.0         1.3      2.0       1.8        2.2       4.1
+
+
+
+
+                                                            20
+

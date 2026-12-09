@@ -1,0 +1,575 @@
+                                                             Privacy-Preserving Inference for Quantized BERT Models
+                                                                Tianpei Lu1,3, , Bingsheng Zhang1,3, * , Lekun Peng1 , Bowen Zheng1 ,
+                                                                                       Lichun Li2 , Kui Ren1
+                                                 1
+                                                     The State Key Laboratory of Blockchain and Data Security, Zhejiang University, China, 2 Ant Group, China,
+                                                                 3
+                                                                   Hangzhou High-Tech Zone (Binjiang) Institute of Blockchain and Data Security,
+                                                                                       {lutianpei, bingsheng}@zju.edu.cn
+
+
+
+                                                                    Abstract                                models. For instance, BERT-base with 12 transformer lay-
+arXiv:2508.01636v1 [cs.LG] 3 Aug 2025
+
+
+
+
+                                                                                                            ers and over 110 million parameters requires billions of se-
+                                          With the increasing deployment of generative machine learn-       cure operations for a single inference. MPC-based inference
+                                          ing models in privacy-sensitive domains such as health-           can generate several gigabytes of communication, creating
+                                          care and personalized services, ensuring secure inference
+                                          has become a critical challenge. Secure multi-party com-
+                                                                                                            barriers for real-world deployment.
+                                          putation (MPC) enables privacy-preserving model inference            One of the key challenges in privacy-preserving machine
+                                          but suffers from high communication and computation over-         learning is that most machine learning models are designed
+                                          head. The main bottleneck lies in the expensive secure eval-      to operate using floating-point arithmetic, which incurs pro-
+                                          uation of floating-point operations. Quantization offers a        hibitive overhead when implemented under MPC. The most
+                                          promising solution by converting floating-point operations        efficient approach is to approximate these computations us-
+                                          into lower-precision integer computations, significantly re-      ing fixed-point arithmetic. In fixed-point representation, a
+                                          ducing overhead. However, existing MPC-based quantized            real number x is encoded as an integer ⌊x · 2ℓ ⌋ before being
+                                          inference methods either rely on public quantization parame-
+                                                                                                            processed under MPC, where ℓ denotes the number of frac-
+                                          ters—posing privacy risks—or suffer from inefficiencies, par-
+                                          ticularly in handling nonlinear functions such as activations     tional bits used to represent precision. However, after per-
+                                          and softmax. In this work, we propose a fine-grained, layer-      forming a multiplication x · y, the result becomes x · y · 22ℓ ,
+                                          wise quantization scheme and support 1-bit weight fully con-      and thus a truncation protocol is required to reduce it back
+                                          nected layers in a secure setting. We design a multi-input        to x · y · 2ℓ . This truncation step is costly. In current imple-
+                                          lookup table protocol to evaluate softmax efficiently and         mentations, probabilistic truncation (Zhou et al. 2025; Mo-
+                                          securely. Furthermore, we use dual secret sharing schemes         hassel and Zhang 2017; Mohassel and Rindal 2018; Rathee
+                                          and perform precision conversions via lookup tables, elim-        et al. 2020; Huang et al. 2022) is widely adopted, which ne-
+                                          inating truncation overhead entirely. Experimental evalua-        cessitates reserving a large number of high-order bits as a
+                                          tion on BERT-base models demonstrates that our approach           tolerance margin to prevent truncation errors1 . Specifically,
+                                          achieves up to 8× speedup compared to Lu et al. (NDSS 25),
+                                                                                                            for a truncation error bound of 2−k , k extra bits are needed;
+                                          9× speedup compared to Gupta et al. (PETS 24) and 22×
+                                          speedup compared to Knott et al. (NeurIPS 21).                    the larger k is, the lower the probability of error. For multi-
+                                                                                                            plication of inputs with ℓx -bit precision, at least 2ℓx bits are
+                                                                                                            required to avoid overflow. When accounting for error toler-
+                                                                Introduction                                ance in truncation, the overall bit-width expands to 2ℓx + k.
+                                                                                                            For example, when ℓx = 16 and k = 32, the computation
+                                        With the widespread deployment of machine learning mod-             must be performed over a 64-bit ring. Moreover, in scenarios
+                                        els in privacy-sensitive domains such as healthcare and             such as matrix summation, where intermediate results may
+                                        personalized services, ensuring data confidentiality has            exceed 2ℓx , an even larger bit-width may be necessary to
+                                        emerged as a paramount concern. Privacy-preserving ma-              ensure correctness and prevent overflow.
+                                        chine learning (PPML) techniques enable model infer-                   Quantization has emerged as a promising technique to en-
+                                        ence while maintaining confidentiality, with secure multi-          hance the performance of privacy-preserving machine learn-
+                                        party computation (MPC) being the most popular ap-                  ing (PPML) (Zhu et al. 2023; Luo et al. 2023; Zhu et al.
+                                        proach. State-of-the-art (SOTA) PPML platforms, includ-             2021; Lang et al. 2023), particularly in distributed settings
+                                        ing Orca (Jawalkar et al. 2023), Falcon (Wagh et al. 2021),         such as federated learning. However, its application in se-
+                                        ABY3 (Mohassel and Rindal 2018), and SecureML (Mohas-               cure multiparty computation (MPC)-based PPML remains
+                                        sel and Zhang 2017), predominantly leverage MPC frame-              at an early stage. Several works, including those by Riazi et
+                                        works. However, PPML techniques incur substantial com-
+                                        munication overhead, especially for large-scale language               1
+                                                                                                                 The truncation error is caused by the wrap bit. For example,
+                                           * Bingsheng Zhang is the corresponding author.                   in secret sharing, x1 + x2 mod 2ℓ = x. If a wrap occurs, then
+                                        Copyright © 2026, Association for the Advancement of Artificial     x1 +x2 = x+2ℓ . When truncating by k bits, we compute x1 /2k +
+                                        Intelligence (www.aaai.org). All rights reserved.                   x2 /2k mod 2ℓ = x/2k +2ℓ−k , which introduces an error of 2ℓ−k .
+al.(Riazi et al. 2019), Agrawal et al.(Agrawal et al. 2019),         encoded as 2ℓ + x ∈ [2ℓ−1 , 2ℓ ). ℓ is the bit length of an ele-
+and Keller et al. (Keller and Sun 2022), adopt traditional           ment in Z2ℓ . x||y refers to the concatenation of x and y. We
+MPC protocols to evaluate quantized models. To optimize              use trc(x, k) to denote the truncation of x to its first k bits.
+performance, these studies often rely on public, fixed quan-         Two Party Additive Secret Sharing. We denote two party
+tization parameters—typically powers of two—which, while             additive secret sharing over ring Z2ℓ as JxKℓ := (JxKℓ1 , JxKℓ2 ).
+computationally efficient, can degrade model accuracy and            It holds that JxKℓ1 + JxKℓ2 mod 2ℓ = x. The party P1 holds
+risk leaking sensitive model information. Lu et al. (Lu et al.       JxKℓ1 and P2 holds JxKℓ2 . It possesses additive homomor-
+2025) were the first to solve the truncation problem in quan-        phic properties, meaning that Jx + yKℓ = (JxKℓ1 + JyKℓ1
+tized models through table lookup evaluation. While their            mod 2ℓ , JxKℓ2 + JyKℓ2 mod 2ℓ ). When party P wants to
+approach ensures highly efficient online phase computation,          secret-share a value x, it first agrees with party P1 on the
+it uses lookup tables to handle multiplication. This design          same seed s. Then, both P and P1 use s to generate the ran-
+results in a total of 256 bits of communication per multi-           dom share [x]1 . Party P computes [x]2 = x − [x]1 , and
+plication gate (from 8-bit input to table lookup) in the of-         sends [x]2 to party P2 . We use Πshare (x, P ) to denote the
+fline phase, which makes the scheme challenging to deploy            secret share scheme. P1 and P2 can exchange [x]1 and [x]2
+in practical scenarios. In this work, we address the limita-         with each other to reveal the value x = [x]1 + [x]2 .
+tions of Lu et al.’s method. Instead of using lookup tables for
+multiplication, which we find inefficient for matrix multipli-       Secure Three Party Replicated Secret Sharing. Repli-
+cation compared to the 2-out-of-3 protocol, we use lookup            cated Secret Sharing (RSS) is a secret sharing scheme com-
+tables solely to handle truncation. Specifically, we truncate        monly used in secure multi-party computation. It requires
+by discarding the lower bits (e.g., keeping the upper 4 bits         at least three parties. Compared to two-party computation,
+from 16 bits) and then use a lookup table to expand the 4-           its advantage lies in not relying on public-key cryptogra-
+bit value back to 16 bits. This avoids high-bit errors caused        phy, enabling more efficient secure computation. In our set-
+by truncation2 (Zhou et al. 2025). In addition, by designing         ting, we define the 3PC-RSS over ring Z2ℓ as ⟨x⟩ℓ :=
+a multi-input lookup table protocol, we enable the efficient         (⟨x⟩ℓ0 , ⟨x⟩ℓ1 , ⟨x⟩ℓ2 ). The party Pi−1 and Pi+1 both hold ⟨·⟩i . It
+evaluation of functions such as Softmax. Overall, the contri-        holds that ⟨x⟩0 + ⟨x⟩1 + ⟨x⟩2 mod 2ℓ = x. Similarly, repli-
+butions of this paper can be summarized as follows:                  cated secret sharing also possesses homomorphic properties,
+                                                                     namely, ⟨x + y⟩ℓ = (⟨x⟩ℓ0 + ⟨y⟩ℓ0 , ⟨x⟩ℓ1 + ⟨y⟩ℓ1 , ⟨x⟩ℓ2 + ⟨y⟩ℓ2 ).
+ • We analyze the impact of weight and activation preci-             3PC-RSS is well-suited for evaluating multiplication proto-
+   sion on model performance, and train the model with 1-            cols, especially matrix multiplication. This is because the
+   bit weights and 4-bit activations. Under this quantization        communication cost of replicated secret sharing depends
+   setting, privacy-preserving inference can be efficiently          only on the output dimension. When computing vector inner
+   supported through secure multiplication combined with             products, since the output is a scalar, the required commu-
+   lookup table protocols.                                           nication cost is constant. Below, we present the inner prod-
+ • We design a multi-input lookup table protocol and, based          uct protocol under replicated secret sharing. For inner prod-
+                                                                                 PN
+   on it, develop an efficient and systematic softmax evalu-         uct z =          j=1 xj · yj with two input vector {⟨xj ⟩}j∈ZN ,
+   ation protocol tailored for quantized models.                     {⟨yj ⟩}j∈ZN and output inner product result ⟨z⟩, each party
+ • We employ two types of secret sharing schemes                     Pi perform
+   to achieve layer-specific optimal implementations. To                      N −1
+   bridge different precisions across these schemes, we
+                                                                              X
+                                                                       zi =         ⟨xj ⟩i−1 · ⟨yj ⟩i+1 + ⟨xj ⟩i+1 ·⟨yj ⟩i−1
+   use lookup table evaluation to perform share conver-                       j=0
+   sion between different precisions, eliminating the over-
+   head associated with truncation. As a result, our approach                                                    +⟨xj ⟩i+1 · ⟨yj ⟩i+1 .
+   achieves up to 8× speedup compared to Lu et al. (NDSS             It holds that z0 + z1 + z2 = z is the inner product result.
+   25), 9× speedup compared to Gupta et al. (PETS 24) and            Then Pi send zi to Pi+1 to recover the 3PC-RSS form.
+   22× speedup compared to Knott et al. (NeurIPS 21).
+                                                                                                                        ℓ′
+                                                                     Lookup Table. The lookup table T ∈ Z22ℓ for function
+                                                                                 ′
+                       Preliminaries                                 f : {0, 1}ℓ → {0, 1}ℓ traverse all possible inputs of f . It
+                                                                     accepts ℓ′ bits input and output ℓ bits message. The lookup
+Notations. Let P := {P0 , P1 , P2 } be the three MPC par-
+                                                                     table T can be viewed as a vector. The rth item of lookup
+ties. We use := to denote the definition. We use Z2ℓ to de-
+                                                                     table T stores the result of f with input r. We use T (r) to
+note the set {0, . . . , 2ℓ − 1}. For a set S, S ℓ indicates the
+                                                                     denote the rth entry of the lookup table.
+ℓ dimension vector space over the set S, namely, S ℓ :=
+{(s0 , s2 , . . . , sℓ−1 ) | si ∈ S}. We encode value x ∈            Oblivious Maximum Evaluation. Oblivious Maximum
+[−2ℓ−1 , 2ℓ−1 ) to the ring Z2ℓ . Here, for x ∈ [0, 2ℓ ), posi-      Evaluation is used to identify the maximum value from a
+tive values remain unchanged, while negative values x are            set of secret-shared values while preserving privacy. In our
+                                                                     setting, it takes as input a vector of secret shares and out-
+   2
+    When truncating while also reducing the modulus to 2ℓ−k , no     puts the secret share of the maximum value. Asharov et
+truncation error occurs. If a wrap happens so that x1 +x2 = x+2ℓ ,   al. (Asharov et al. 2022) proposed a radix sort algorithm
+then x1 /2k + x2 /2k mod 2ℓ−k = x, eliminating the error term.       for the three-party computation setting, where the number
+                       85
+      Model accuracy
+
+                       80
+
+
+
+                       75
+                            32       8      4      2   1
+                                 Activation bits
+
+Figure 1: Model accuracy under 1-bit weight and different
+activation bit-widths
+                                                                                  Figure 2: Overview of BitNet
+of sorting rounds depends only on the bit-length of the el-
+ements being sorted. In our work, we leverage Asharov et          posed by Liu et al. (Liu et al. 2022), evaluating model ac-
+al.’s sorting algorithm to perform maximum evaluation: we         curacy across various activation bits. As illustrated in Fig. 1,
+first sort the input vector in ascending order and then select    each weights are quantized to 1 bits and we benchmark dif-
+the last element as the maximum. We denote the above the          ferent activation bits. Among these configurations, we found
+maximum protocol as Πmax .                                        that 4-bit activation offers the best trade-off between model
+System Architecture and Threat Model. Our framework               performance and efficiency. Based on this observation, we
+involves three parties: the model owner P0 , the data owner       adopt the 4-bit activation setting as the foundation for our
+P1 , and the computing assistant P2 . In this framework, the      overall architecture.
+model owner publicly reveals the embedding parameters.            Model Structure. Our protocol is divided into a linear com-
+The data owner first performs the embedding computation           putation part and a nonlinear part. The linear part includes
+locally, and then quantizes the resulting embeddings into 4-      fully connected layers and matrix multiplications. For the
+bit values. These quantized embeddings are secret-shared          fully connected layers, the parameters come from within the
+among P0 , P1 , and P2 using RSS. Our BERT inference              model and are quantized to 1 bit. The quantized weights are
+                                                                                                 m×n
+framework ensures privacy in the semi-honest adversarial          represented as W ∈ {−1, 1}         , where m is the number of
+setting, meaning that as long as all parties follow the pro-      output features and n is the number of input features. The in-
+                                                                                                                                n
+tocol, no party can obtain any information about the model        put activations are represented as x ∈ {−8, −7, . . . , 6, 7}
+                                                                                                                        n
+weights or the input tokens.                                      for signed activations or x ∈ {0, 1, . . . , 14, 15} for un-
+                                                                  signed activations. The output of the linear layer is computed
+                       Our BERT Model Structure                   as follows:
+The quantization process begins by applying low-bit quanti-           z = W · x = αW · αx · W · x                            (1)
+zation to the model parameters, including weights and acti-                           i           
+vations (Activations refer to all intermediate variables within                         z
+                                                                      z ′ = αz · clip ⌊ ⌋, −8, 7                             (2)
+the model). Specifically, weights are binarized i.e., to 1 bit,                        αz
+by centering them around zero and applying a sign func-           For the matrix multiplication, we use the same quantization
+tion, while activations are quantized to integers (e.g., 4-bit,   scheme as in the fully connected layer. The only difference
+8-bit) based on their value distribution—either symmetric         is that both inputs are activations, and we quantize both of
+for values ranging from negative to positive, or asymmetric       them to 4 bits. For the nonlinear layers, including ReLU,
+for strictly non-negative activations. Each quantized layer       Softmax, and others, these operators do not involve internal
+uses a layer-specific scaling factor α to minimize quanti-        parameters; all the inputs are activations, which are directly
+zation error, with the option to fine-tune both scaling fac-      quantized to 4 bits. Take Softmax layers as an example, we
+tors using gradient-based optimization during training. After     compute the quantized activations as follows:
+this initial quantization, we perform knowledge distillation
+to compensate for the loss of accuracy caused by low-bit                               Softmax(y · αx )
+                                                                     z = αz · clip(⌊                    ⌋, 0, 15)             (3)
+representations. In this stage, a full-precision teacher model                               αz
+guides the training of the quantized student model. By align-
+ing intermediate representations or output logits, the stu-                         Our New Technique
+dent learns to approximate the teacher’s behavior despite its     The core logic of our framework is to convert floating-point
+reduced precision. This two-step procedure—quantization           computations in transformer models into integer computa-
+followed by distillation—enables efficient low-bit inference      tions through model quantization. We use Replicated Secret
+while preserving high model performance.                          Sharing (RSS) to evaluate multiplications, and utilize two-
+   We conducted experiments under the framework pro-              party additive secret sharing held by P1 and P2 to evaluate
+lookup tables. We first introduce the lookup table evaluation
+protocol.
+
+Secure Lookup Table Evaluation.
+In our designed multi-input lookup table protocol, we first
+introduce how to securely evaluate a lookup table. In the
+three-party setting, secure lookup table evaluation can be im-
+plemented quite simply (Lu et al. 2025). Specifically, for a
+lookup table T held by P0 with ℓ′ bit input, which means
+               ′
+it contains 2ℓ items, P0 first randomly generates an off-
+set value ∆, then left-shifts the table T by ∆ positions
+and secret share the shifted table to P1 and P2 , namely,
+JT ′ K := (JT (∆)K, . . . , JT (∆ − 1)K). At the same time,         Figure 3: Lookup Table with Separate Inputs. (Take ℓ′ =
+∆ is also secret-shared to P1 and P2 . Then, when P1 and            ℓ = 2)
+P2 input the secret share JxK, they only need to compute
+JxK − J∆K, and open it. After that, P1 and P2 locally take the
+(x − ∆)-th entry from the secret-shared lookup table as the         second shift using a local offset ∆′ . Next, we open δ = x−∆
+output. The correctness can be easily verified: T ′ (x − ∆) =       and δ ′ = y − ∆′ , and directly output the result as the δ-th
+T (x − ∆ + ∆) = T (x). Fig. 1 depicts this algorithm.               block’s δ ′ -th entry.
+
+Algorithm 1: Lookup table evaluation Πlook .                                                                               ℓ′ /2,ℓ′ /2
+                                                                    Algorithm 2: Lookup table with separate inputs Πlook                 .
+                              ℓ′
+Input: lookup table T ∈ Z22ℓ provided by P0 , 2PC additive                                        ℓ′
+                  ′                                                 Input: lookup table T ∈ Z22ℓ provided by P0 , 2PC additive
+shared value JxKℓ held by P1 and P2                                                     ′             ′
+
+Output: shares of T (x)                                             shared values JxKℓ /2 and JyKℓ /2 held by P1 and P2
+                                                                    Output: shares of T (x||y)
+ 1: P0 picks random ∆ ∈ Z2ℓ′ and left-shifts T by ∆ posi-
+                                                                     1: P0 picks random (∆, ∆′ ) ∈ Z22ℓ′ /2 ;
+    tions;                                          ′                                            ′
+ 2: P0 invoke JT Kℓ ← Πshare (T , P0 ) and J∆Kℓ ←                    2: P0 left-shifts T by 2ℓ /2 · ∆ positions;
+                                                                                                                  ′
+    Πshare (∆, P0 );                                                 3: For (i, j) ∈ Z22ℓ′ /2 , P0 moves T (i · 2ℓ /2 + j) to position
+                             ′               ′
+ 3: P1 and P2 calculate JδKℓ = JxK − J∆Kℓ , reveal δ to                       ′                         ′
+                                                                        i · 2ℓ /2 + (j − ∆′ mod 2ℓ /2 ) of T ;
+    each other;                                                      4: P0 invoke JT Kℓ           ← Πshare (T , P0 ), J∆Kℓ
+                                                                                                                               ′
+                                                                                                                                    ←
+ 4: P1 and P2 set output as JT (δ)Kℓ ;                                                              ′
+                                                                        Πshare (∆, P0 ) and J∆′ Kℓ ← Πshare (∆′ , P0 );
+                                                                     5: P1 and P2 do
+                                                                                ′           ′             ′
+   In this work, we extend the single-input lookup table to             • JδKℓ /2 = JxKℓ /2 − J∆Kℓ /2 ;
+support multiple inputs. Compared to single-input lookup                          ′           ′             ′
+                                                                        • Jδ ′ Kℓ /2 = JyKℓ /2 − J∆′ Kℓ /2 ;
+tables, multi-input lookup tables are more complex. Below
+we intuitively explain the challenges of multi-input settings           • reveal δ and δ ′ to each other;
+                                                                                                              ′
+using a two-input example. For a total input of ℓ′ bits, it is       6: P1 and P2 set output as JT (δ · 2ℓ /2 + δ ′ )Kℓ ;
+divided into two parts x and y, each of ℓ′ /2 bits, and secret-
+shared under ℓ′ /2-bit secret sharing. Directly concatenating
+the two secret shares incurs significant overhead. For ex-          Communication Optimization. We observe that in cases
+ample, one may first convert x and y from ℓ′ /2-bit secret          where two lookup tables share the same input, the commu-
+                                                    ′
+shares to ℓ′ -bit secret shares, then compute x · 2ℓ /2 + y, and    nication cost of table evaluation can be further optimized.
+finally evaluate a single-input lookup table. However, con-         Specifically, consider lookup table 1 with inputs (x, y) and
+verting from ℓ′ /2-bit to ℓ′ -bit secret sharing is a nonlinear     lookup table 2 with inputs (x, y ′ ), where the input x is
+operation with high cost. We design a multi-input lookup ta-        reused. Let table 1 use offsets ∆(1) and ∆′(1) , and table 2
+ble evaluation scheme whose overhead matches that of the            use ∆(2) and ∆′(2) . By setting ∆(1) = ∆(2) , i.e., using the
+single-input case. Our scheme is illustrated in Fig 3.              same offset when generating the two tables, we only need
+   We adopt a two-∆ approach. First, we generate the lookup         to open x − ∆ once during the online phase. The revealed
+table T (x||y) = f (x, y). For the inputs x and y, which            value can then be used to query both tables separately. When
+need to be concatenated into x||y, we treat this as two in-         a large number of lookup tables are involved, this optimiza-
+dexing steps: the first uses x to index the higher ℓ′ /2 bits,      tion reduces the online communication cost by up to 50%.
+and the second uses y to index the lower ℓ′ /2 bits. Based          Lookup Table for Share Conversion. We use lookup ta-
+                                                                                                                               ′
+on this idea, during the generation of the lookup table, we
+                  ′
+                                                                    bles to perform ring size extension, which expand JxKℓ to
+                                                                        ℓ              ′
+group every 2ℓ /2 small entries into blocks. A global offset        JxK , where ℓ > ℓ . That is, P0 secret shares a lookup table
+           ′
+∆ ∈ [0, 2ℓ /2 ) is generated for the outer blocks, and a shift is   T (i) = i over the ℓ-bit ring. Then, using a lookup table eval-
+                                                                                                    ′
+applied accordingly. Then, for each block, we apply a same          uation protocol, the input JxKℓ is converted into a two-party
+                                                                                                               significant bit
+secret share JxKℓ over the ℓ-bit ring. In addition, we employ
+lookup tables to convert two-party secret shares into repli-
+                                                    ′                              0    0   0    0   1     0     0      0
+cated secret shares. Specifically, we convert JxKℓ into ⟨x⟩ℓ .
+                                               ′
+It works as follows. First, we convert JxKℓ to JxKℓ using a
+lookup table. After that, a reshare step is performed to obtain                    0   0    1   1    0     1     0      1
+RSS ⟨x⟩ℓ , as follows:
+                                                                                                      significant bit
+ • P0 and P1 jointly generate ⟨x⟩ℓ2 ,
+ • P0 and P2 jointly generate ⟨x⟩ℓ1 ,                                           Figure 4: Significant bits of division
+ • Then, P1 computes δ1 = JxKℓ1 − ⟨x⟩ℓ2 ,
+ • P2 computes δ2 = JxKℓ2 − ⟨x⟩ℓ1 ,
+                                                                    sharing, we apply the conversion Π4,16convert to restore it to a
+ • Finally, P1 and P2 open and add the results to obtain
+                                                                    16-bit RSS.
+    ⟨x⟩ℓ0 = δ1 + δ2 .
+                                                    ′
+                                                                    Remark: We observe that under MPC evaluation, clipping
+                                                            ′
+We denote the above procedure as ⟨x⟩ℓ ← Πℓconvert
+                                            ,ℓ
+                                                  (JxKℓ ).          is not necessary. The primary purpose of clipping is to pre-
+                                                                    vent extremely large values from affecting the computation.
+Linear Layer Evaluation                                             However, in the MPC setting, we find that values exceeding
+Linear layer computation mainly includes Fully Connected            the threshold are effectively truncated and do not impact the
+layers and Matrix Multiplication. We first discuss the case         evaluation result.
+of Fully Connected layers.                                          Matrix Multiplication. Quantized matrix multiplication is
+Fully Connection. The fully connected layer performs ma-            similar to a fully connected (FC) layer, as it is also imple-
+trix operations, which can be reformulated as vector inner          mented through vector dot products. We can adopt a similar
+products. It takes as input a binary weight vector W ∈              evaluation strategy as used in FC layers. Similarly,
+{−1, 1}N , a 4-bit activation vector x ∈ {−8, . . . , 7}N , and
+three implicit scaling parameters sW , sx and sy . The com-         Algorithm 3: Inner product for quantized FC.
+putation process is as follows:                                     Input: ⟨·⟩16 shares of xi ∈S[0, 23 ) (216 − 23 , 216 ), Wi′ =
+                                                                                                          S
+
+                                   N −1                             212 · swsysx · Wi ∈ [0, 215 ) (216 − 215 , 216 )
+                                                                    Output: shares of Wi′ · xi in Z2ℓ
+                                   X                                                     P
+                 y = sw sx /sy ·          Wi · xi
+                                                                                              PN −1
+                                   i=0                               1: Pj calculates yj = i=0 ⟨Wi′ ⟩j−1 ·⟨xi ⟩j+1 +⟨Wi′ ⟩j+1 ·
+Analyzing the above formula, since each Wi · xi results in              ⟨xi ⟩j−1 + ⟨Wi′ ⟩j+1 · ⟨xi ⟩j+1 .
+a 4-bit number and the sum of N such 4-bit numbers can               2: P0 sends y0 to P1 ;
+be at most a 4 + Plog2 N -bit number, we need to perform the         3: P1 set y1 = trc(y0 + y1 , 4);
+computation of       Wi · xi over a ring of 4 + log2 N bits          4: P2 set y2 = trc(y2 , 4);
+to prevent overflow. Since using RSS for vector inner prod-
+uct computation incurs very low overhead, we employ RSS
+to perform these inner product operations. The multiplica-          Nonlinear Layer Evaluation
+tion by swsysx poses a significant challenge, as this term is       Non-linear computation includes Softmax and ReLU, with
+a high-precision value. Executing such a computation un-            the main computational overhead coming from the Softmax
+der MPC requires fixed-point arithmetic and introduces the          operation.
+need for truncation. Re-examining the calculation, we ob-
+                                                                    Softmax. In our framework, the softmax function takes a 4-
+serve that the purpose of swsysx is to rescale a 4 + log2 N -bit
+                                                                    bit quantized vector as input and outputs a 4-bit quantized
+value back down to a 4-bit range. To handle this efficiently,       softmax result. Similarly, the computation is performed in
+we can scale it by a factor of 212 , which effectively shifts       the dequantized domain. The computation formula is as fol-
+the originaljlower 4-bitk result to the highest 4 bits. At the      lows:
+same time, 212 · swsysx can be treated as an integer, elimi-                                     $                 %
+                                                                                                         xi ·sx
+nating the need to introduce fixed-point arithmetic. Then we                                        4 Pe
+                                                                                 softmax(xi ) = 2 ·         xj ·sx
+directly extract the top 4 bits as the final 4-bit result, effec-                                        je
+tively approximating the rescaling via high-bit truncation.
+                                                                    Here, xi ∈ {0, 1, . . . , 15} is the 4-bit quantized input, sx is
+Considering that in our BERT model, the dimension of the
+                                                                    the input scaling factor used to dequantize the input before
+fully connected layer’s inner product is 768, we perform the
+                                                      12            exponentiation. The result is rescaled by 24 to fit back into
+above computation over a 4 +   j 12-bit ring,
+                                           k since 2 > 768.         the 4-bit quantized range.
+                                  12 sw sx
+The scaling factor is set to 2 · sy . Algorithm 3 de-                  Our secure evaluation scheme is as follows. First, since
+picts such procedure. After each multiplication, the output         computing exponentials of e can exceed the computation
+becomes a two-party secret share held by P1 and P2 . For            range, we begin by scaling both the numerator and the de-
+each layer which requires 16-bit RSS input, if the output of        nominator (Chen et al. 2025; Dong et al. 2023). Given that
+the previous layer is in the form of 4-bit two-party secret         the maximum value of x is xo , we compute esx (xi −xo ) ,
+                             Bits     MNLI-m/mm          QQP       QNLI      SST-2        STS-B      MRPC        RTE            Avg
+                 BERT       32-32      84.9/85.5         91.4       92.1      93.2         90.1       86.3       72.2           87.2
+                 Ours        1-4       82.6/82.9         87.2       90.0      91.3         84.5       85.6       58.8           82.9
+
+Table 1: Accuracy benchmark on GLUE benchmark tasks. BERT refers to the original BERT model. Bits denotes weight-
+activation bit-width. Tasks are evaluated on datasets MNLI, QQP, QNLI, SST-2, STS-B, MRPC and RTE.
+
+
+which is always less than or equal to 1. Since the softmax                 Table 2: Performance comparison with CrypTen and Sigma.
+output in the model only requires 4-bit precision, we ob-                  “#x” denotes a CPU with x threads.
+serve that esx (xi −xo ) also only needs to be computed with
+4-bit precision. It is easy to see that the numerator will al-                CrypTen       Sigma       Sigma                      Ours
+ways contain at least one value equal to 1, and the denom-                    GPU             #4        GPU           #4            #20      #96
+inator will be greater than 1. For any input xj such that
+                                                                              21551        12311.4      4667.9    1315.4          1165.1    969.5
+xj < xo , if esx (xj −xo ) < 16   1
+                                    , then its contribution to the
+softmax output will inevitably be zero (after quantization).
+Therefore, we do not need to retain any data beyond the top
+                                                                           Then we convert JµK4 to ⟨µ⟩16 by invoking Π4,16
+                                                                                                                      convert . Consid-
+4 bits of esx (xi −xo ) . In particular, we first employ Πmax to
+                                                                           ering that
+calculate the maximum value xo . Then all parties calculate
+xi − xo locally, and evaluate esx (xi −xo ) using a lookup table                    1 X
+                                                                                          n
+                                                                                                                     s2x X
+                                                                                                                            n
+
+T (xi − xo ), where input xi − xo to the lookup table. To en-              σ2 =              (xi · sx − µ · sx )2 =            (xi − µ)2
+                                                                                  n · sy i=1                        sy · n i=1
+sure precision under 4-bit representation, we carefully deter-
+mine the input bit alignment, as illustrated in Fig. 4. First, the         where sx is the quantized scaler for x, and sy is the quan-
+lookup table outputs an 8-bit secret share, where the lower                tized scaler for P
+                                                                                            variance, we perform the multiplications over
+4 bits contain the valid value and the upper 4 bits are ze-                                   n
+                                                                           ⟨·⟩ to compute i=1 (xi − µ)2 . Similar to the mean compu-
+ros. We then perform addition over the 8-bit ring to prevent                                                               s2
+overflow. As a result, the denominator may carry over into                 tation, we multiply the result by ⌊212 syx·n ⌋ and apply trunca-
+the higher bits. For the numerator, we extract the lower 4                 tion to obtain a 4-bit representation. Consequently, we em-
+bits; for the denominator, we extract the middle 4 bits—this               ploy the lookup table with two 4-bit inputs to evaluate the
+is because in BERT, the middle 4 bits are sufficient to pre-               final division.
+serve the high-order information. Then, we use the previ-
+ously designed multi-input lookup table protocol Πlook to                  Table 3: Performance comparison with Lu et al. under the
+evaluate the division, where the lookup table is defined as                WAN setting.
+T (x||y) = 24 · x/y.
+ReLU. We follow the work of Lu et al. (Lu et al. 2025) and                   Sequence
+                                                                                            Lu. et al    20 threads     96 threads         Speedup
+                                                                              Length
+use the lookup table to evaluate the ReLU function. For a
+4-bit input, and considering that the ReLU output will be                             8     8135.61        1239.29              1037.55     ×7.84
+used as input to the FC layer, we let the lookup table directly                      16    12143.00        1591.61              1485.85     ×8.17
+output 16-bit additive share, which are then reshared into                           32    16764.15        2320.04              2143.16     ×7.82
+RSS format.
+LayerNorm. The layer normalization layer requires the
+computation of the mean and variance, which are expressed                  Table 4: Communication cost comparison with CrypTen and
+as follows:                                                                Sigma (MB)
+                                     xi − µ
+                  LN(xi ) = γ · √             +β                            Tokens        Our Online     Our Offline            CrypTen      Sigma
+                                      σ2 + ϵ
+where µ is the mean of input, and σ 2 is the variance. We                          8        4.43             29.20                 3921       43.28
+perform layer normalization using 4-bit quantized data over                       16         8.87            59.34                 8342       89.24
+a 16-bit ring. Before feeding the data into this layer, we use                    32        17.80           122.46                21114      189.17
+a lookup table to convert the 4-bit share JxK4 into 16-bit                        64        35.83           260.01                63731      421.09
+share JxK16 . Owing to the homomorphic property of mean
+computation under quantization, the mean can be directly
+computed from the quantized values. The procedure is as                                     Performance Evaluation
+follows:
+                                                                           In this section, we benchmark our new technique with re-
+ • For quantized vector (Jx0 K16 , . . . , Jxn−1 K16 ), locally cal-       gard to performance improvement and the effect of accuracy
+                                 Pn−1
+    culate J212 µK16 = ⌊212 /n⌋ i=0 Jxi K16 , which store the              on model inference. We then compare the performance of
+    result in the highest 4-bit.                                           our quantized BERT model inference with CrypTen (Knott
+ • P1 and P2 set JµK4i = trc(J212 µK16   i , 4).                           et al. 2022), Sigma (Gupta et al. 2023) and Lu. et al. (Lu
+                                        LAN Online Time                                       WAN Online Time
+                                 ·104                                                  ·104
+                           2.2                                                   2.4
+                             2                             Seq 8                                                 Seq 8
+                           1.8                                                     2
+                                                           Seq 16                1.8                             Seq 16
+                           1.6
+                                                                                 1.6
+             Time (ms)
+
+
+
+
+                                                                     Time (ms)
+                           1.4                             Seq 32                                                Seq 32
+                           1.2                                                   1.4
+                                                           Seq 64                1.2                             Seq 64
+                             1                                                     1
+                           0.8                             Seq 128                                               Seq 128
+                                                                                 0.8
+                           0.6                                                   0.6
+                           0.4                                                   0.4
+                           0.2                                                   0.2
+                             0                                                     0
+                                   1      4         20         96                        1      4         20         96
+                                              Threads                                               Threads
+
+                                        LAN Offline Time                                      WAN Offline Time
+                                                                                       ·104
+                         2,200                                                   2.2
+                         2,000                             Seq 8                   2                             Seq 8
+                         1,800                             Seq 16                1.8                             Seq 16
+                         1,600                                                   1.6
+             Time (ms)
+
+
+
+
+                                                                     Time (ms)
+                         1,400                             Seq 32                1.4                             Seq 32
+                         1,200                             Seq 64                1.2                             Seq 64
+                         1,000                                                     1
+                           800                             Seq 128               0.8                             Seq 128
+                           600                                                   0.6
+                           400                                                   0.4
+                           200                                                   0.2
+                             0                                                     0
+                                   1      4         20         96                        1      4         20         96
+                                              Threads                                               Threads
+
+Figure 5: The latency of our privacy-preserving BERT for generating the output of a single token under different network
+settings, numbers of threads, and input sequence lengths.
+
+
+et al. 2025). We use three cloud server nodes to simu-                  (116 ∼ 215× overall when including the offline phase).
+late three parties, each node with the following configura-             Against Sigma, our online communication cost shows sub-
+tion: two Intel(R) Xeon(R) E5-2690 v4 @ 2.60GHz CPUs,                   stantial improvements as 9.8 ∼ 11.8× reduction in online
+64 GiB memory. They are equipped with Ubuntu 16.04.7.                   communication cost and 1.3 ∼ 1.4× overall cost.
+We also simulate two different network environments: LAN                Performance Benchmark. Fig. 5 evaluates the latency of
+and WAN corresponded to 5Gbps/100Mbps bandwidth and                     our privacy-preserving BERT for generating the output of
+0.2ms/40ms round trip latency, respectively. We divide the              a single token under different network settings, numbers of
+execution of our framework into two phases: the offline                 threads, and input sequence lengths. The results include both
+phase and the online phase. Since the random lookup tables              the offline phase and the online phase. It can be observed
+can be generated before the inputs are available, we let P0             that increasing the number of threads from 1 to 20 signifi-
+generate and distribute these tables during the offline phase.          cantly improves the performance of the online phase. With
+Accuricy of Our Scheme We evaluated the accuracy of                     20 threads and an input length of 8 tokens, the online evalu-
+our privacy-preserving quantized BERT inference on the                  ation of our quantized BERT requires about 1 second. Even
+GLUE benchmark, as shown in Table 1. “BERT” rep-                        with 128 tokens, the evaluation under LAN conditions fin-
+resents the accuracy of the original full-precision model               ishes within 4 seconds.
+(32–32 bits), while “Ours” corresponds to our quantized                 Performance Comparison. We conduct experiments on
+privacy-preserving approach with 1–4 bit precision. Across              end-to-end BERT inference, comparing it to CrypTen (Knott
+all GLUE tasks, our method achieves competitive perfor-                 et al. 2022) and Sigma (Gupta et al. 2023) on different CPU
+mance with only a moderate drop in average accuracy from                threads under LAN setting. The results of the experiments
+87.2 to 82.9.                                                           are presented in Table. 2. With 4 threads, Sigma takes 12 s,
+Communication Cost Comparison. Table. 4 presents the                    whereas our method only requires 1.3 s, achieving a 9.36×
+communication cost comparison between our approach and                  speedup over Sigma. We did not implement a GPU-based
+existing privacy-preserving inference frameworks (CrypTen               version; however, even without GPU acceleration, our 96-
+and Sigma) across different sequence lengths. Our method                thread CPU implementation is still 22× faster than CrypTen
+demonstrates significant communication efficiency im-                   and 4.8× faster than Sigma on GPU.
+provements. Compared to CrypTen, our method achieves                       In Table. 3, we compare the performance of our ap-
+a 885 ∼ 1778× reduction in online communication cost                    proach with that of Lu et al. under the WAN setting for
+quantized privacy-preserving inference. We evaluate input       two-party privacy-preserving deep neural network inference
+lengths ranging from 8 to 32 tokens, while the results of Lu    with adaptive quantization. In Proceedings of the 56th An-
+et al. are reported with 96 threads. With 96 threads, our ap-   nual IEEE/ACM International Symposium on Microarchi-
+proach is 7–8× faster than Lu et al., and even with only 20     tecture, 628–640.
+threads, our method still outperforms their 96-thread imple-    Mohassel, P.; and Rindal, P. 2018. ABY3 : A Mixed Protocol
+mentation by 6.5–7.5×.                                          Framework for Machine Learning. In CCS 2018, 35–52.
+                                                                Mohassel, P.; and Zhang, Y. 2017. SecureML: A System
+                       References                               for Scalable Privacy-Preserving Machine Learning. In S&P
+Agrawal, N.; Shahin Shamsabadi, A.; Kusner, M. J.; and          2017, 19–38.
+Gascón, A. 2019. QUOTIENT: Two-Party Secure Neural
+                                                                Rathee, D.; Rathee, M.; Kumar, N.; Chandran, N.; Gupta,
+Network Training and Prediction. In CCS.
+                                                                D.; Rastogi, A.; and Sharma, R. 2020. CrypTFlow2: Practi-
+Asharov, G.; Hamada, K.; Ikarashi, D.; Kikuchi, R.; Nof, A.;    cal 2-Party Secure Inference. In CCS 2020, 325–342. ACM.
+Pinkas, B.; Takahashi, K.; and Tomida, J. 2022. Efficient
+                                                                Riazi, M. S.; Samragh, M.; Chen, H.; Laine, K.; Lauter, K.;
+Secure Three-Party Sorting with Applications to Data Anal-
+                                                                and Koushanfar, F. 2019. {XONN}:{XNOR-based} oblivi-
+ysis and Heavy Hitters. In Proceedings of the 2022 ACM
+                                                                ous deep neural network inference. In USENIX.
+SIGSAC Conference on Computer and Communications Se-
+curity, CCS ’22, 125–138. New York, NY, USA: Associa-           Wagh, S.; Tople, S.; Benhamouda, F.; Kushilevitz, E.; Mittal,
+tion for Computing Machinery. ISBN 9781450394505.               P.; and Rabin, T. 2021. Falcon: Honest-Majority Maliciously
+                                                                Secure Framework for Private Deep Learning. Proc. Priv.
+Chen, Y.; Tang, Z.; Lu, T.; Zhang, B.; Shi, Z.; and Wang, Z.    Enhancing Technol., 2021(1): 188–208.
+2025. Accelerating Private Large Transformers Inference
+through Fine-grained Collaborative Computation. IEEE            Zhou, L.; Zhang, B.; Wang, Z.; Lu, T.; Song, Q.; Zhang,
+Transactions on Information Forensics and Security, 1–1.        S.; Cui, H.; and Yu, Y. 2025. On Probabilistic Truncation
+                                                                in Privacy-preserving Machine Learning. In Proceedings of
+Dong, Y.; jie Lu, W.; Zheng, Y.; Wu, H.; Zhao, D.; Tan,         the AAAI Conference on Artificial Intelligence, volume 39,
+J.; Huang, Z.; Hong, C.; Wei, T.; and Chen, W. 2023.            22955–22964.
+PUMA: Secure Inference of LLaMA-7B in Five Minutes.
+arXiv:2307.12533.                                               Zhu, H.; Wang, R.; Jin, Y.; Liang, K.; and Ning, J. 2021.
+                                                                Distributed additive encryption and quantization for privacy
+Gupta, K.; Jawalkar, N.; Mukherjee, A.; Chandran, N.;           preserving federated deep learning. Neurocomputing, 463:
+Gupta, D.; Panwar, A.; and Sharma, R. 2023. SIGMA: Se-          309–327.
+cure GPT Inference with Function Secret Sharing. Cryptol-
+ogy ePrint Archive, Paper 2023/1269.                            Zhu, X.; Wang, J.; Chen, W.; and Sato, K. 2023. Model
+                                                                compression and privacy preserving framework for feder-
+Huang, Z.; Lu, W.; Hong, C.; and Ding, J. 2022. Cheetah:        ated learning. Future Generation Computer Systems, 140:
+Lean and Fast Secure Two-Party Deep Neural Network In-          376–389.
+ference. In USENIX Security 2022, 809–826.
+Jawalkar, N.; Gupta, K.; Basu, A.; Chandran, N.; Gupta, D.;
+and Sharma, R. 2023. Orca: FSS-based Secure Training with
+GPUs. Cryptology ePrint Archive, Paper 2023/206.
+Keller, M.; and Sun, K. 2022. Secure Quantized Training for
+Deep Learning.
+Knott, B.; Venkataraman, S.; Hannun, A.; Sengupta, S.;
+Ibrahim, M.; and van der Maaten, L. 2022. CrypTen: Se-
+cure Multi-Party Computation Meets Machine Learning.
+arXiv:2109.00984.
+Lang, N.; Sofer, E.; Shaked, T.; and Shlezinger, N. 2023.
+Joint privacy enhancement and quantization in federated
+learning. IEEE Transactions on Signal Processing, 71: 295–
+310.
+Liu, Z.; Oğuz, B.; Pappu, A.; Xiao, L.; Yih, S.; Li, M.; Kr-
+ishnamoorthi, R.; and Mehdad, Y. 2022. BiT: robustly bina-
+rized multi-distilled transformer. In Proceedings of the 36th
+International Conference on Neural Information Processing
+Systems, NIPS ’22. Red Hook, NY, USA: Curran Associates
+Inc. ISBN 9781713871088.
+Lu, T.; Zhang, B.; Zhang, X.; and Ren, K. 2025. A New
+PPML Paradigm for Quantized Models. NDSS.
+Luo, Y.; Xu, N.; Peng, H.; Wang, C.; Duan, S.; Mahmood,
+K.; Wen, W.; Ding, C.; and Xu, X. 2023. Aq2pnn: Enabling
+

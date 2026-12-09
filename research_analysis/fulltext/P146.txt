@@ -1,0 +1,3638 @@
+                                         Published as a conference paper at ICLR 2026
+
+
+
+
+                                         O N O PTIMAL H YPERPARAMETERS FOR D IFFEREN -
+                                         TIALLY P RIVATE D EEP T RANSFER L EARNING
+
+                                           Aki Rehn1* , Linzh Zhao1* , Mikko A. Heikkilä1 , Antti Honkela1
+                                          1
+                                            Department of Computer Science, University of Helsinki, Finland
+                                          *
+                                            Equal contribution
+                                          {aki.rehn, linzh.zhao, mikko.a.heikkila, antti.honkela}@helsinki.fi
+
+
+
+                                                                                                             A BSTRACT
+arXiv:2510.20616v2 [cs.LG] 17 Apr 2026
+
+
+
+
+                                                  Differentially private (DP) transfer learning, i.e., fine-tuning a pretrained model
+                                                  on private data, is the current state-of-the-art approach for training large models
+                                                  under privacy constraints. We focus on two key hyperparameters in this setting: the
+                                                  clipping bound C and batch size B. We show a clear mismatch between the current
+                                                  theoretical understanding of how to choose an optimal C (stronger privacy requires
+                                                  smaller C) and empirical outcomes (larger C performs better under strong privacy),
+                                                  caused by changes in the gradient distributions. Assuming a limited compute
+                                                  budget (fixed epochs), we demonstrate that the existing heuristics for tuning B
+                                                  do not work, while cumulative DP noise better explains whether smaller or larger
+                                                  batches perform better. We also highlight how the common practice of using a
+                                                  single (C, B) setting across tasks can lead to suboptimal performance. We find that
+                                                  performance drops especially when moving between loose and tight privacy and
+                                                  between plentiful and limited compute, which we explain by analyzing clipping as
+                                                  a form of gradient re-weighting and examining cumulative DP noise.
+
+
+                                         1    I NTRODUCTION
+                                         The current state-of-the-art approach for training large models on sensitive data is differentially private
+                                         (DP) transfer learning: after pretraining a backbone on non-private data, the model is fine-tuned on
+                                         the private task using a DP optimizer, such as DP-SGD or DP-Adam (De et al., 2022). Due to the
+                                         high computational requirements of DP optimization, commonly only the learning rate is tuned for
+                                         each separate problem, while other hyperparameters, most importantly batch size and/or clipping
+                                         bound, are assumed to be stable and fixed to a single value across different privacy levels, backbones,
+                                         and computational budgets (see, e.g., De et al. 2022; Panda et al. 2024; Sander et al. 2023).
+
+                                                                         Easy (ViT-Base, ε=8)              Medium (ViT-Tiny, ε=8)             Hard (ViT-Tiny, ε=0.25)
+                                                                Full                                                                                                      0.30
+                                                                                                    0.74
+                                                   Batch Size
+
+
+
+
+                                                                215                                                                    0.64
+                                                                                                                                                                          0.28
+                                                                2   13                              0.72                               0.62
+
+                                                                211                                 0.70                               0.60
+                                                                                                                                                                          0.26
+
+                                                                         0.1   1.0 10.0 26.0 42.0           0.1   1.0 10.0 26.0 42.0           0.1   1.0 10.0 26.0 42.0
+
+                                                                                                             Clipping Bound
+
+                                         Figure 1: Macro accuracy heatmaps under increasing learning-problem difficulty (left to right): strong
+                                         model with loose privacy, weaker model with same privacy, and weaker model with tight privacy.
+                                         Experiments use DP-Adam with δ = 10−5 on SUN397 (‘Full’=87002), averaged over 5 seeds with
+                                         8 epochs each. Learning rates are tuned separately for each configuration using a fixed grid. No
+                                         single clipping bound or batch size performs best across all settings.
+
+                                         In this paper, we demonstrate that fixing hyperparameters often leads to suboptimal performance and
+                                         explain why this happens. We find across multiple datasets that the optimal clipping bound and batch
+                                         size are affected by the overall learning–problem difficulty—that is mainly governed by the privacy
+                                         budget, available data and compute, dataset difficulty, transfer complexity (Tobaben et al., 2023),
+
+
+                                                                                                                       1
+Published as a conference paper at ICLR 2026
+
+
+
+
+and the pretrained backbone capability, which reflects both model complexity (Hu et al., 2021b) and
+pretraining quality.
+Figure 1 illustrates how fixing the clipping bound and batch size across problems fails to account for
+this difficulty: the settings that perform best in easy cases degrade clearly under harder ones, and
+vice versa. Ignoring these shifts and fixing clipping bound and batch size across tasks systematically
+suppresses DP transfer learning performance, reducing overall accuracy and especially harming
+difficult examples and the classes they dominate. We summarize implications for hyperparameter
+tuning in Table 1.
+
+                     Table 1: Practical implications for hyperparameter tuning.
+
+             Change in condition                    Tuning implication
+             Lower ε (tighter privacy)              Increase C, decrease B.
+             Stronger backbone / easier dataset     Use smaller C.
+             Weaker backbone / harder dataset       Try larger C.
+             Fewer epochs (limited compute)         Avoid large B (⇒ more steps).
+             More epochs                            Larger B becomes viable.
+             General guidance                       Tune (C, B, η) jointly for each task.
+
+Contributions
+      1. We present a systematic study of how the optimal clipping bound C and batch size B vary—
+         primarily with the privacy budget (ε), but also with other factors that affect the difficulty
+         of the private fine-tuning task, such as the capability of the pretrained backbone and the
+         amount of compute—in DP deep transfer learning.
+      2. We demonstrate through extensive experiments that contrary to what previous theory sug-
+         gests, increasing C can improve results with smaller ε (Section 5.1), and with less capable
+         pretrained models (Section 5.2). To explain these findings, we derive a novel optimal
+         clipping result (Theorem 5.2) and show how it affects optimization progress (Theorem 5.4,
+         Corollary 5.5), which results might be of independent interest.
+      3. We propose a rule for selecting the optimal batch size under bounded compute (fixed epochs)
+         through a combination of a lower bound on the number of optimisation steps and maximising
+         the number of steps without increasing the total cumulative DP noise (Section 6).
+
+2   BACKGROUND
+DP (Dwork et al., 2006b) provides a formal guarantee that an algorithm’s output distribution does
+not depend too strongly on any single individual’s record. This guarantee is defined with respect to
+neighboring datasets, which differ by one record. Formally:
+Definition 2.1. (Approximate differential privacy, Dwork et al., 2006b;a)
+An algorithm M : D → R is (ε, δ)-differentially private if for all neighboring datasets D, D′ ∈ D
+and for all subsets S ⊆ R, it holds that
+                             Pr[M(D) ∈ S] ≤ eε Pr[M(D′ ) ∈ S] + δ.
+We use the add-remove neighborhood relation with sample-level privacy, meaning the neighboring
+datasets differ by the presence or absence of a single training example. ε > 0 and δ ∈ [0, 1] control
+the strength of the privacy guarantee with smaller values implying stronger privacy. We set δ = 10−5
+in all the experiments.
+In machine learning, DP is typically enforced by adjusting the optimization process by suitably
+randomizing each optimizer step. Algorithms such as DP-SGD (Song et al., 2013; Abadi et al.,
+2016; Rajkumar & Agarwal, 2012) and DP-Adam (Abadi et al., 2016; Kingma & Ba, 2015) clip
+per-example gradients to a fixed norm in order to bound the sensitivity—the maximum change
+any single record can have on the model update. The optimizer then adds noise, calibrated to the
+sensitivity, to the aggregated gradients to guarantee DP. Each training iteration then contributes to the
+cumulative privacy loss. We use the Privacy Random Variable (PRV) accountant (Gopi et al., 2021), a
+numerical method that tightly tracks the privacy guarantees under subsampling, to calibrate the noise
+level to match the target privacy budget.
+
+
+                                                   2
+Published as a conference paper at ICLR 2026
+
+
+
+
+Gradient clipping and noise addition generalize to any gradient-based optimizer. We focus on
+DP-Adam due to its widespread use, but the same principles apply to any first-order optimization
+method (McMahan et al., 2019). In experiments, we use a variant that decouples the learning rate
+and the clipping bound (Algorithm 1). For analysis we adopt the standard (unnormalized) variant in
+which the DP noise term scales explicitly with C. See Section B for details of these two variants.
+
+
+3    R ELATED WORK
+
+In this work, we mainly focus on analyzing
+two hyperparameters in DP optimization: Algorithm 1 Generic DP optimization, normalized,
+clipping bound C and batch size B. As from (De et al., 2022)
+these are critical parameters that need to   Input: iterations T , dataset D, sampling rate q, clip-
+be somehow addressed by every DP deep        ping bound C, noise multiplier σ, learning rate η,
+learning work, we limit our discussion to    initial weights θ0 , initial optimizer state O0 .
+the most significant works.                  for t = 0, . . . , T − 1 do
+                                                  B ∼ PoissonSample(D, q)
+                                                  for (xi , yi ) ∈ B do
+Clipping bound There are some theo-
+                                                      gi ← ∇L(fθt (xi ), yi )
+retical reasons to expect that the clipping                                          
+bound C is an important hyperparameter                giclip ← gi · min C1 , ∥g1i ∥2
+for model training: Chen et al. (2020) and        end for 
+Koloskova et al. (2023) show that clipping
+                                                                                            
+                                                          1            clip
+                                                                            + N (0, σ 2 Id )
+                                                              P
+                                                  ḡ ← |B|        i∈B gi
+in DP-SGD will in most cases cause bias.
+The bias due to clipping tends to amplify         (θt+1 , Ot+1 ) ← OptimizerStep(θt , ḡ, η, Ot )
+fairness disparities (see, e.g., Bagdasaryan end   for
+et al. 2019; Esipova et al. 2023).
+For properly tuning a fixed C in practice, Ponomareva et al. (2023) propose using a non-private model
+to identify the smallest C that slightly degrades utility, then applying this during private training,
+while Tobaben et al. (2023) perform Bayesian optimization over C ∈ [0.2, 10] to directly optimize
+utility.
+However, many recent papers simply fix C to a constant for all experiments, e.g., to C = 0.1 (Tramèr
+& Boneh, 2021) or C = 1 (De et al., 2022; Berrada et al., 2023; Sander et al., 2023; Panda et al., 2024;
+Koskela & Kulkarni, 2023). In the same vein, Bu et al. (2023) eliminate the need to set any specific
+C by introducing automatic clipping, which normalizes each per-sample gradient individually, which
+is equivalent to setting an extremely small clipping bound. Liu & Bu (2024) further build on this
+idea and propose a hyperparameter-free framework that combines automatic clipping with adaptive
+learning rate schedules.
+Adaptive clipping (Andrew et al., 2021) translates the problem of choosing a fixed C to estimating it
+dynamically from a quantile of the gradient norm distribution. The adaptive approach can still lead to
+suboptimal results for example with highly bimodal gradient norm distributions that commonly arise
+under strong privacy. As a final alternative, Zhang et al. (2024) introduced an error-feedback method
+to trade the elimination of clipping bias to adding more noise.
+In summary, there is plenty of contrasting and partially contradicting claims and recommendations
+on the importance and tuning of clipping bound in the existing literature. In this work we seek to
+clarify these issues.
+Batch size Our work focuses on the bounded compute setting, which we implement through a
+bound on training epochs. This is in contrast to prior work mostly assuming a fixed number of
+training steps. The fixed-epochs setting introduces a trade-off between batch size and the number of
+steps.
+Based on theoretical analysis of a single-step setting, Räisä et al. (2024) show that effective DP noise
+variance, σ 2 /q 2 , where σ is DP noise and q is the subsampling probability, monotonically decreases
+as batch size increases. As the number of fixed steps increases, the effective DP noise variance
+becomes invariant of B, leaving only the mini-batch induced variance which decreases as B increases.
+Based on similar reasoning and the fixed-steps setting, Ponomareva et al. (2023) recommend large
+batches, but note a point of “diminishing returns”, beyond which performance plateaus.
+
+
+                                                   3
+Published as a conference paper at ICLR 2026
+
+
+
+
+Empirically, Abadi et al.
+                        √ (2016) note that batch size has a relatively large impact on accuracy and
+suggest approximately N as the optimal batch size for a dataset with N observations. Conversely,
+Panda et al. (2024) find that under their linear learning rate scaling, batch size has only very small
+impact.
+Recent empirical work in DP deep learning generally recommend using relatively large batch sizes.
+In image classification, De et al. (2022) show that without any other constraints, increasing the
+batch size monotonically increases accuracy over a broad range of values, but larger batches require
+more epochs and thus more compute. Mehta et al. (2023) show that for certain models and tasks,
+performance may improve up to batch sizes of 1M.
+In large language models, McKenna et al. (2025) study the optimal batch size by simulating the effect
+of varied batch sizes from experiments performed using fixed physical batch size of 1024. For largest
+compute budgets, the optimal simulated batch size can exceed 1M. They also make the surprising
+discovery that even smaller physical batches can perform better in high noise (low ε) settings.
+Some works treat batch size as a fixed, data-independent hyperparameter. Bu et al. (2023); Liu
+& Bu (2024) argue that batch size does not need tuning, while Morsbach et al. (2024) consider it
+unimportant. In few-shot settings, Tobaben et al. (2023) include a wide range of batch sizes (including
+full-batch) in their hyperparameter search, though they do not analyze its effect.
+While much of the recent work favors large batches, we find that under fixed-epoch settings—typically
+imposed by limited compute—moderate-sized batches (see Section 6) can outperform large ones,
+especially under high learning-problem difficulty, where more iterations are needed for convergence.
+
+
+4    M ETHODOLOGY
+
+Models For image tasks, we employ Vision Transformers (ViTs) (Dosovitskiy et al., 2021) from
+the PyTorch Image Models library (Wightman, 2019), using ViT-Base and ViT-Tiny to represent high-
+and low-capability pretrained backbones, respectively. All image models for fine-tuning tasks are
+pretrained on ImageNet-21k (Ridnik et al., 2021) with the “AugReg” setup that includes multiple
+data augmentation methods as well as regularization methods (Steiner et al., 2022). Depending
+on the classifier head size, ViT-Base has approximately 85M parameters, and ViT-Tiny has around
+5M. For text classification, we use the DistilBERT Sanh et al. (2019) model which has roughly
+66M parameters. Moreover, the experiments for training from scratch employs WideResNet-16-4
+(Zagoruyko & Komodakis, 2016), which contains about 2.8M parameters.
+Fine-tuning & from-scratch training For image tasks, we follow the experimental setup of
+Tobaben et al. (2023) for differentially private fine-tuning. Specifically, we use the feature-wise linear
+modulation (FiLM) parameterization (Perez et al., 2018) by freezing all the other parameters and
+train only the scale and bias of the normalization layers in addition to the classification head. This
+results in approximately 0.5–1.5% of trainable parameters, depending on the size of the backbone and
+the classification head. Following the DP-FiLM methodology, we initialize the classification head
+weights to zero. Furthermore, we also experiment training with low-rank adaptation (LoRA) (Hu
+et al., 2021a) under DP with image models (see Section G.1), and lastly with with full fine-tune
+(see Section I.3). For natural language tasks, we follow the standard practice of fine-tuning them
+using LoRA. For training from scratch, we use the WideResNet-16-4 (Zagoruyko & Komodakis,
+2016), also used in from scratch experiments by De et al. (2022), a CNN with approximately 2.7M
+parameters, on the CIFAR-10 dataset.
+
+Hyperparameter grids We perform a structured grid search over all three hyperparameters: learn-
+ing rate, batch size, and clipping bound (see Table A1). Batch sizes range exponentially from 256 up
+to full-batch (i.e., the full training); the range of clipping bounds depend on the dataset; and similarly
+learning rates are chosen geometrically from dataset-specific ranges. We provide details in Section C.
+We found this exhaustive tuning is necessary to expose the subtle interactions between DP-specific
+hyperparameters and training dynamics. For instance, the learning rate often dominates optimization,
+masking the influence of the other hyperparameters in less thorough hyperparameter tuning methods.
+Datasets We evaluate models on four datasets: SUN397 (Xiao et al., 2016; 2010), Cassava (Mwe-
+baze et al., 2019), CIFAR-100 (Krizhevsky & Hinton, 2009), and 20 Newsgroups (Mitchell, 1997)
+
+
+                                                    4
+Published as a conference paper at ICLR 2026
+
+
+
+
+Figure 2: Accuracy difference to the best, mean over 5 repeats with min–max bands; SUN397 dataset,
+8 epochs, δ=10−5 . Learning rate and batch size are tuned jointly with clipping bound for each
+case. Left: optimal clipping constant is larger with tighter privacy (small ε). Right: low-capability
+pretrained backbone (ViT-Tiny) performs better with larger clipping bounds compared to a high-
+capability model (ViT-Base); ε=0.25. In both cases, harder tasks (orange) shift the optimal clipping
+bound upward, while easier tasks (blue) tolerate or even benefit from smaller bounds.
+
+
+
+(see Section C.2 for details). Additionally, we include a 10% subset of CIFAR-100 to (i) study
+how scarcity of training data increases learning-problem difficulty, and (ii) analyze how models
+capable of overfitting the training dataset affect the clipping bound. For each dataset, we merge the
+validation split (if available) into the training set to maximize training data for each configuration.
+We evaluate the final accuracy on the test dataset. SUN397 is a highly imbalanced real-world scene
+recognition dataset with 397 classes and ∼ 87k training examples. Cassava is an imbalanced plant
+disease classification dataset with 5 classes and ∼ 6k training examples, and is significantly out-of-
+distribution relative to the ImageNet-21k pretraining dataset. CIFAR-100 is widely used, balanced
+natural image classification dataset with 100 classes and 50k training examples. 20 Newsgroups is
+a text classification dataset consisting of roughly 18k posts taken from 20 online newsgroups. For
+the image datasets, all input images are resized to 224 × 224 resolution to match the pretraining
+dimensionality.
+
+
+5    O PTIMAL CLIPPING DEPENDS ON PROBLEM DIFFICULTY
+
+In this section, we argue that the optimal clipping bound depends fundamentally on the learning
+problem difficulty, and consider clipping as a form of gradient re-weighting. Fig. 2 shows results
+for ViT-Tiny on SUN397 under two different privacy levels (left) and for two pre-trained backbones
+(right) for varying C: with easy problem (shown in blue; left larger ε, right: more capable backbone
+ViT-Base) optimal C is clearly smaller than with a hard problem (shown in orange; left: small ε, right:
+less capable backbone ViT-Tiny). 1 We provide additional image results (including ResNet-50) in
+Section F, text classification results in Section G.2, results with LoRA fine-tuning in Section G.1, and
+lastly from scratch and DP-SGD training results in Section I.1, all of which appear to show connection
+between clipping bound and learning-problem difficulty. Lastly, the odd-one out is fine-tuning all the
+model parameters , where we find that—especially with large models—the increased parameter count,
+resulting in larger average gradient norms—prevents using smaller clipping bounds and rendering
+both easy and hard task to prefer large C (see detailed experiments and discussion in Section I.3).
+In the rest of this section, we first analyze how these two factors affecting problem difficulty, DP
+noise level and pretrained model capability, affect the optimal clipping bound, in Section 5.1 and
+Section 5.2, respectively. To understand better how clipping affects the gradient distributions, we
+look at clipping as a form of gradient re-weighting in Section 5.3.
+Considering hyperparameter tuning, our results imply that using any fixed C should give close to
+optimal performance only for settings of similar difficulty, and especially that using a small C only
+works with easy-enough settings.
+
+
+   1
+     Note that we do not claim that for decreasing ε a smaller C is always better, rather, we want to understand
+when and why this is the case. See Section F for more results.
+
+
+                                                       5
+Published as a conference paper at ICLR 2026
+
+
+
+
+5.1   H OW DP NOISE AFFECTS OPTIMAL CLIPPING
+
+De et al. (2022) note that gradient clipping introduces a bias–variance tradeoff in DP optimization,
+but do not provide a formal analysis. The closest theoretical work connecting DP-SGD optimization
+performance to the DP noise level σ and the clipping bound C comes from Koloskova et al. (2023),
+who provide convergence guarantees for DP-SGD with per-example gradient clipping. However, any
+optimal clipping bound derived from their work would depend on quantities that are not known in
+advance (such as the loss evaluated at the unknown optimum; see Section D). Furthermore, these
+bounds do not explain why—as seen in our experiments—tighter privacy can favor larger clipping
+bounds.
+To understand when and why this happens, we analyze clipping in DP-SGD through a mean squared
+error (MSE) decomposition into clipping bias and DP noise variance. This allows us to characterize
+how the tradeoff depends on both the noise level and the gradient norm distribution, and to derive
+a clipping bound that minimizes the per-step gradient MSE. We further connect this MSE to op-
+timization progress, showing that reducing this MSE tightens the bound on per-step optimization
+progress.
+To understand the empirical results, we therefore derive the optimal clipping threshold under a
+standard unnormalized DP-SGD formulation. In this setting, per-example gradients are clipped
+individually and isotropic Gaussian noise with per-coordinate variance σ 2 C 2 is added. In the
+following, we use the standard (unnormalized) DP optimizer variant, where gradients are clipped
+individually and isotropic Gaussian noise with per-coordinate variance σ 2 C 2 is added. This variant
+adds the same amount of DP noise as the normalized one used in our experiments (see Section B).
+Assumption 5.1. Assume there is no mini-batch sampling noise, we use standard per-sample
+constant clipping with C ∈ [mini ∥gi ∥, maxi ∥gi ∥], and the Gaussian mechanism with noise level σ
+to privatize the sum of clipped gradients.
+Theorem 5.2. Under Assumption 5.1, an optimal clipping constant C ∗ that minimizes the mean
+squared error between the per-sample clipped DP gradient g̃ and the true gradient g for a fixed
+mini-batch satisfies
+                                        (
+                                   ∗
+                                          ∥gi ∥ for some i, or
+                                  C =          T
+                                              NC ∗ GC ∗                                       (1)
+                                          NC T N ∗ +σ 2 d ,
+                                              ∗ C
+                                                            P                  P      gi
+where d is the dimensionality of the gradient, GC :=         i∈IC gi and NC :=  i∈IC ∥gi ∥ , and
+IC = {i : ∥gi ∥ > C} denotes the indices of the clipped gradients.
+
+Proof. See Section E for a proof.
+
+Note that we do not use Theorem 5.2 to find C ∗ for doing DP optimization (this would require
+additional DP mechanisms as both Assumption 5.1 and Theorem 5.2 depend on the actual gradients),
+but only to describe how the clipping works. Next, we connect the per-step gradient MSE to the
+optimization performance. We again first state the assumptions and then give the theorem.
+Assumption 5.3. Assume an L-smooth loss function L (Definition E.1), and that we want to minimize
+L via gradient descent, using step size η ≤ L1 , and the per-sample clipped and noisy DP gradients
+     P (t)                                                                     P (t)
+g̃t = i ḡi + ξ (t) at step t = 1, . . . , T instead of the true gradients gt = i gi = ∇L(θt ).
+Theorem 5.4. Under Assumption 5.3, the expected improvement in the loss from step t to t + 1 is
+bounded as
+                                             η             η
+                   E[L(θt+1 )|θt ] ≤ L(θt ) − ∥∇L(θt )∥22 + MSEt (C)                        (2)
+                                             2             2
+
+Proof. See Section E for a proof.
+
+The following Corollary 5.5 follows immediately from Theorem 5.4, as MSE(C) is non-negative.
+Corollary 5.5. Under Assumption 5.3, minimizing MSE(C) minimizes the upper bound given in
+Theorem 5.4 for the expected per-step improvement in the loss function at any given step t.
+
+
+                                                 6
+Published as a conference paper at ICLR 2026
+
+
+
+
+In summary, from Theorem 5.2 we see that C ∗ depends not only directly on σ, but also on the
+actual gradients: as a simple example, assuming that the optimal clipping is not exactly one of the
+gradient magnitudes as well as constant gradient direction and fixed number of clipped gradients,
+then increasing σ implies smaller C ∗ if the gradient distribution is not much affected by the noise,
+while larger gradient norms would always push towards larger C ∗ . We can also connect C directly
+to the actual optimization performance: as we show in Corollary 5.5, under Assumption 5.3 using
+optimal clipping that minimizes MSE directly improves the bound on the per-step loss improvement.
+As shown in Fig. 3, the true gradient norm distributions do shift toward larger gradient norms under
+tighter privacy; in Section L we empirically verify that the gradients shrink toward the end of training.
+Section J shows the similar plots for C = 0.1 and C = 42. We argue that this more complex picture
+explains the empirical results we see with real data (Fig. 2, left), where smaller ε can counterintuitively
+benefit from a larger clipping bound: increasing σ shifts the gradient distributions, effectively pushing
+the terms in Eq. (1) towards larger values as the examples that were easy to learn with larger ε become
+harder.
+                   ε = 8 (Easy)                 ε = 1 (Medium)                    ε = 0.25 (Hard)
+
+        1
+Epoch
+
+
+
+
+        3
+        6
+        8
+
+                    50            100              50          100                   50         100
+                                              Gradient norm
+
+Figure 3: Gradient norm distributions over training epochs for ViT-Tiny on SUN397 with FiLM;
+8 epochs, δ=10−5 , C=1). Learning-problem difficulty increases from left to right as ε decreases.
+Thicker regions imply higher probability mass. As difficulty increases, the distributions shift toward
+larger gradient norms.
+
+
+5.2         H OW PRETRAINED MODEL CAPABILITY AFFECTS OPTIMAL CLIPPING
+
+As mentioned in Section 5, Fig. 2 shows how the choice of pretrained model can have similar effect
+on the optimal clipping bound as changing ε (switching to a more capable backbone can roughly
+correspond to using larger ε for a fixed backbone). Furthermore, Theorem 5.2 explicitly shows how
+the optimal clipping constant C ∗ depends on the DP noise σ, the subsampling rate q (batch size), and
+the gradient distribution.
+Considering how C ∗ in Theorem 5.2 is affected by switching the pretrained backbone from a less
+capable one to a more capable one under fixed σ, as previously hard examples are now easier to
+classify, this generally reduces the gradient norms. For example, in the simple case where the gradient
+directions or the number of clipped gradients does not change, this directly leads to smaller C ∗ in
+Theorem 5.2. While the true effect of changing the backbone is obviously more complex, as the
+gradient directions and number of clipped gradients can also be affected, we argue that this general
+effect the backbone has on the gradient distributions explains our empirical results.
+Others have explored the features and their effect on learning: Tramèr & Boneh (2021) discussed this
+prior the DP fine-tuning era. More recently, Wang et al. (2024) find that high-quality features make
+learning more robust; aligning with our findings. Lastly, Zhao et al. (2025) note that poorly tuned
+hyperparameters (especially the learning rate) degrade the feature quality of the pretrained model.
+
+5.3         C LIPPING AS GRADIENT RE - WEIGHTING
+
+To understand how clipping interacts with shifts in the gradient distribution on a more granular level,
+besides just possibly causing bias (see, e.g., De et al. 2022; Koloskova et al. 2023), we can interpret
+clipping as a form of gradient re-weighting: decreasing C gives more weight to easy examples/classes
+while down-weighting the harder ones, whereas larger C weights all examples/classes more equally.
+We formalize this by defining the retained weight for class y at clipping C as
+                                             1 X                 C
+                                  wy (C) =             min(1,           ),                          (3)
+                                            ny i:y =y          ||gi ||2
+                                                   i
+
+
+
+
+                                                       7
+Published as a conference paper at ICLR 2026
+
+
+
+
+                                      Easy (ViT-Base, ε = 8)             Medium (ViT-Tiny, ε = 8)                 Hard (ViT-Tiny, ε = 0.25)
+
+
+Relative Retained weight
+                            1.0                                   1.0                                       1.0
+
+
+                            0.5                                   0.5                                       0.5
+
+
+                            0.0                                   0.0                                       0.0
+                                  0            200         400           0             200           400          0          200        400
+                            0.1                                   0.1                                       0.1
+∆ accuracy
+
+
+
+
+                            0.0                                   0.0                                       0.0
+
+
+                           −0.1                                  −0.1                                      −0.1
+
+                                  0            200         400           0             200           400          0          200        400
+                                                                        Class rank (easy to hard)
+                                                                  C = 0.1        C = 1.0        C = 42.0
+
+
+
+Figure 4: Per-class effects of gradient clipping under increasing task difficulty (left to right), SUN397,
+8 epochs; δ=10−5 . Class rank is based on sorting classes according to their per-class accuracies. Top:
+relative retained weight after clipping, computed per class and normalized to the class with the largest
+retained weight in the baseline (C=1). Flatter and higher curves indicate that gradients are preserved
+more uniformly across classes, while steep drops reveal that hard classes suffer disproportionately
+from clipping. Small clipping bounds risk over-clipping gradients from hard classes, while large
+bounds better preserve gradient signal across the classes under high learning-problem difficulty.
+
+
+where ny = i I(yi = y) (number of samples with label y). Retained weight values near 1 mean
+              P
+gradients are mostly preserved; lower values indicate stronger clipping. This is shown in Fig. 4,
+where the top panel shows per-class retained weight (see Section C.4 for details; see Section K for
+the experiment settings, Section G.2 for results on text classification, Section I.1 for the training
+from scratch on image classification, and Section I.2 for fine-tuning with DP-SGD) and the bottom
+panel accuracy relative to the C=1 baseline, with learning-problem difficulty increases from left to
+right. As difficulty increases, the gap between clipping bounds widens; with small C hard classes are
+severely down-weighted compared to easier ones. A larger C better preserves hard-class gradients,
+recovering their performance at the cost of slightly reduced accuracy on easier classes. In short,
+clipping acts as a tunable knob that re-weights example (and class) contributions—its impact grows
+more asymmetric as learning-problem difficulty increases.
+This re-weighting view to clipping explains why methods for tuning C based on optimizing the
+performance without DP noise to save compute (e.g., Ponomareva et al. 2023) only work well in
+specific settings: optimizing C without DP noise works in the regime where adding noise does not
+make the problem much harder (in the sense of not affecting the gradient distributions too much,
+cf. Fig. 3). Similarly, we would expect automatic clipping (Bu et al. 2023, essentially, using a
+very small C; see Section H) to work well in cases where focusing overwhelmingly on the easiest
+examples suffices for good performance or when class distributions are balanced so that no single
+group dominates the training. As shown in Fig. 5, this matches our empirical results: automatic
+clipping roughly matches tuned C in easy-enough settings (larger ε, simpler dataset), while it clearly
+under-performs under harder settings (smaller ε, more complex dataset).
+
+
+6                            O PTIMAL BATCH SIZE DEPENDS ON PRIVACY AND COMPUTE BUDGETS
+We study how batch size affects model performance under limited compute, focusing on the fixed-
+epochs setting. The number of epochs explains the compute quite well because the computational
+cost is dominated by feedforward and feedback computations that scale with the total number of
+samples processed. Under this setting, doubling the batch size halves the number of optimizer steps.
+Prior works (Ponomareva et al., 2023; Räisä et al., 2024) take a fixed-steps view and suggest tuning
+the batch size by finding the sweet spot when plotting the standard deviation of the DP noise in the
+averaged gradient, thereby finding the smallest batch size with (nearly) optimal per-step signal-to-
+noise ratio.
+
+
+                                                                                   8
+Published as a conference paper at ICLR 2026
+
+
+
+
+                                                       CIFAR-100                                              Cassava                               SUN397
+
+
+
+
+     ∆ Macro Accuracy
+                           0.00
+
+                        -0.03                          AUTO-S
+                                                       Tuned
+                        -0.05
+                                      ε = 0.5      1         2        4        8 ε = 0.5              1          2       4        8 ε = 0.5    1          2    4                  8
+
+Figure 5: Comparison of AUTO-S (Bu et al., 2023) and properly tuned flat clipping, mean accuracy
+with min–max bands over 3 repeats, ViT-Tiny model, 8 epochs training for SUN397 and CIFAR-100,
+32 epochs for Cassava; δ = 10−5 . Lines show difference to best accuracy. Batch size and learning rate
+were tuned over a fixed grid for both methods. AUTO-S performs notably worse on harder datasets
+(SUN397, Cassava), especially under tight privacy, as predicted by our analysis. See Section H for
+absolute accuracies.
+
+
+                                                                                                                                                              0.05
+                                                                                                          104
+                    Effective Noise
+
+
+
+
+                                                                                        Effective Noise
+                                           2                                                                                                                  0.04
+
+
+
+
+                                                                                                                                                                     ∆ Accuracy
+                                      10
+                                                                                          Cumulative
+                                                                                                          103                                                 0.03
+
+
+                                      10   1                                                              102                                                 0.02
+
+                                                                                                                                                              0.01
+                                                                                                          101
+                                                                                                                                                              0.00
+
+                                                                                 Full                                                              Full
+                                               8        10       12       14                                         8       10     12    14
+                                               2       2         2        2                                      2       2         2      2
+                                                                                            Batch Size
+
+Figure 6: Neither per-step averaged gradient noise standard deviation suggested by Ponomareva et al.
+(2023) (left) or its cumulative version (right) saturates in the fixed-epochs setting, thereby failing to
+provide useful guidance for selecting the optimal batch size. The lines show the noise levels needed
+for fine-tuning ViT-Tiny for CIFAR-100 for 8 epochs with ε = 0.5, 1, 2, 4, 8 (from top to bottom),
+δ = 10−5 . The color indicates the difference to best accuracy at each privacy budget; brighter is
+better.
+
+
+The same algorithm for finding the optimal batch size does not work in the fixed-epochs setting. As
+shown in Fig. 6, the standard deviation plot does not have a sweet spot but would always suggest full
+batch which is suboptimal.
+To develop an alternative that is better-suited to the fixed-epochs setting, we analyze how DP noise
+accumulates when the number of steps T = E · N/B increases as the batch size decreases. We
+compute the noise multiplier, σ, using the PRV√ accountant (Gopi et al., 2021) and from that derive
+the cumulative noise standard deviation: σ T . This cumulative noise captures the total DP noise
+accumulated over training steps. We find that the cumulative noise, under the constraint of a minimum
+number of steps, can explain which batch sizes perform the best.
+As Fig. 7 depicts, using the cumulative DP noise, we recover a weaker form√   of the plateau that
+is reported for average gradient noise standard deviation: in low-ε regimes, σ T remains nearly
+constant across a wide range of batch sizes.
+In addition to the cumulative noise, the number of steps plays an important role in determining the
+optimal batch size. This is illustrated in the right panel of Fig. 7 which shows that a minimum number
+of steps (indicated by the vertical dashed line at 20 steps in this case) is needed for good performance.
+As illustrated for SUN397 in Fig. A35, the actual minimum number can vary between datasets.
+Increasing
+  √         the number of epochs pushes training further into the asymptotic regime, flattening the
+σ T curves and reducing sensitivity to batch size, similarly as in the asymptotic theory of Räisä
+et al. (2024).
+As a rule, tighter privacy (lower ε) broadens the flat region in the cumulative noise and favors smaller
+batches compared to weaker privacy. The effect of increasing epochs is more subtle: it simultaneously
+allows using larger batches while still meeting the minimum steps requirement as well as broadens
+the flat region in cumulative noise.
+
+
+                                                                                                          9
+Published as a conference paper at ICLR 2026
+
+
+
+
+7   D ISCUSSION & C ONCLUSIONS
+                                                                                          101
+
+
+
+
+                                                                              2 Epochs
+We have presented a systematic study of fac-
+tors influencing the optimal clipping bound C
+and batch size B in differentially private deep
+transfer learning.
+
+
+
+
+                                                                              4 Epochs
+                                                                                          101
+For clipping bound, various factors such as
+
+
+
+
+                                                    Cumulative Noise (σ T )
+tighter privacy budgets, less capable pretrained
+
+
+
+
+                                                                       √
+backbones and limited compute—which can be
+informally characterized as learning problem
+
+
+
+
+                                                                              8 Epochs
+difficulty—cause a shift in the distribution of
+gradient norms: gradients grow larger and more                                            101
+
+variable, especially for harder examples. In
+these cases, larger clipping bounds, despite in-                                          102
+                                                                                                                                     ε = 0.5
+
+
+jecting more noise per step, better preserve the
+
+
+
+
+                                                                              16 Epochs
+                                                                                                                                     ε = 1.0
+
+
+optimization signal and result in higher overall                                                                                     ε = 2.0
+
+
+accuracy. Our experiments across privacy levels,                                                                                     ε = 4.0
+
+                                                                                          101                                        ε = 8.0
+model sizes, datasets, and training budgets con-                                                8      10        12     14           2     8
+                                                                                                2                            Full                 32   128 512 2048
+firm this: hard examples become increasingly                                                           2       2
+                                                                                                           Batch Size
+                                                                                                                        2
+                                                                                                                                           Number of Steps
+dominant under high difficulty, and training ben-                                                   ∆ Accuracy
+efits from a higher clipping threshold to avoid                                                                0.00   0.01   0.02   0.03   0.04   0.05
+
+disproportionately discarding their gradients.
+                                                 Figure 7: Cumulative noise, batch size and the
+In batch size, we have focused on fixed-epoch    number of steps under fixed-epoch DP-Adam
+training where compute constraints limit the     on CIFAR-100 (ViT-Tiny, FiLM; N =50000,
+total number of samples processed. We have       δ=10−5 ). Results are averaged over 3 seeds. The
+demonstrated that existing guidelines for tuning learning rate and clipping bound are tuned sepa-
+the batch size that focus on fixed-steps setting                                                √
+                                                 rately for each point. Left: cumulative noise σ T
+where the required compute grows with batch
+                                                 vs. batch size. Right: the same data shown against
+size fail to provide useful guidance in this set-
+                                                 the number of steps. The color indicates the dif-
+ting. To fill this gap, we have proposed a com-
+                                                 ference to best accuracy at each privacy budget
+bination of minimum number of steps and min-
+                                                 (ε) and epoch count; brighter is better. When pri-
+imizing the batch size under (nearly) optimal
+                                                 vacy is tight, cumulative noise exhibits a noise
+cumulative noise as an effective predictor of op-
+                                                 plateau where moderate-sized batches can outper-
+timal batch size across a wide range of settings.
+                                                 form large ones. The vertical lines illustrate that
+Together, these findings challenge the common a certain number of steps is required to obtain the
+practice of fixing C and B across tasks. Fixed optimal accuracy, regardless the number of epochs.
+hyperparameters ignore how privacy, data, and
+model interact to shape gradient distributions and class separability. By tuning C and B to match
+learning-problem difficulty, models can learn more effectively and equitably across examples—
+especially in the high-difficulty regimes where DP training typically struggles. We also found that
+tuning learning rate, C, and B jointly, rather than
+                                                 √ in isolation, is crucial: for instance, the best
+learning rate under DP-Adam often scaled with B, echoing non-private scaling rules (You et al.,
+2020; Malladi et al., 2022).
+While our main experiments focus on parameter-efficient (FiLM) fine-tuning for image classification,
+the underlying mechanisms are general, which we also demonstrated for many settings, such DP-
+LoRA for images and text classification. We also found that when fine-tuning all model parameters
+on larger models, the average gradient norm grows due to the increased parameter count, preventing
+the use of smaller clipping bounds. In these settings, both the easy and hard tasks prefer abnormally
+large clipping bounds.
+What our results make clear is that good DP training requires matching the optimizer to the problem:
+C and B are not just noise parameters, but levers for steering learning. Defaults often suppress
+the very gradients that matter most, or waste compute on high-variance updates when more steps
+could be taken at no extra privacy cost. Tuning these hyperparameters can turn good models into
+great ones, especially in challenging tasks. As DP moves from research into practical deployments,
+understanding and exploiting these dynamics will be essential for building useful, reliable, and fair
+private models.
+
+
+                                                    10
+Published as a conference paper at ICLR 2026
+
+
+
+
+ACKNOWLEDGMENTS
+This work was supported by the Research Council of Finland (Flagship programme: Finnish Center
+for Artificial Intelligence, FCAI, Grant 356499 and Grant 359111), the Strategic Research Council at
+the Research Council of Finland (Grant 358247) as well as the European Union (Project 101070617).
+Views and opinions expressed are however those of the author(s) only and do not necessarily reflect
+those of the European Union or the European Commission. Neither the European Union nor the
+granting authority can be held responsible for them. The authors wish to thank the CSC – IT Center
+for Science, Finland for supporting this project with computational and data storage resources. We
+acknowledge CSC (Finland) for awarding this project access to the LUMI supercomputer, owned by
+the EuroHPC Joint Undertaking, hosted by CSC (Finland) and the LUMI consortium. The authors
+acknowledge the research environment provided by ELLIS Institute Finland.
+
+R EFERENCES
+Martín Abadi, Andy Chu, Ian Goodfellow, H. Brendan McMahan, Ilya Mironov, Kunal Talwar, and
+ Li Zhang. Deep Learning with Differential Privacy. In Proceedings of the 2016 ACM SIGSAC
+ Conference on Computer and Communications Security, 2016. doi: 10.1145/2976749.2978318.
+Kareem Amin, Alex Kulesza, Andres Munoz, and Sergei Vassilvtiskii. Bounding User Contributions:
+  A Bias-Variance Trade-off in Differential Privacy. In Proceedings of the 36th International
+  Conference on Machine Learning, ICML. PMLR, 2019.
+Galen Andrew, Om Thakkar, Brendan McMahan, and Swaroop Ramaswamy. Differentially Private
+  Learning with Adaptive Clipping. In The Thirty-Fifth Annual Conference on Neural Information
+  Processing Systems, NeurIPS, 2021.
+Eugene Bagdasaryan, Omid Poursaeed, and Vitaly Shmatikov. Differential Privacy Has Disparate
+  Impact on Model Accuracy. In Hanna M. Wallach, Hugo Larochelle, Alina Beygelzimer, Florence
+  d’Alché-Buc, Emily B. Fox, and Roman Garnett (eds.), The Thirty-Second Annual Conference on
+  Neural Information Processing Systems, NeurIPS, 2019.
+Leonard Berrada, Soham De, Judy Hanwen Shen, Jamie Hayes, Robert Stanforth, David Stutz, Push-
+  meet Kohli, Samuel L. Smith, and Borja Balle. Unlocking Accuracy and Fairness in Differentially
+  Private Image Classification, 2023. URL http://arxiv.org/abs/2308.10888.
+Zhiqi Bu, Yu-Xiang Wang, Sheng Zha, and George Karypis. Automatic Clipping: Differentially
+  Private Deep Learning Made Easier and Stronger. In The Thirty-seventh Conference on Neural
+  Information Processing Systems, NeurIPS, 2023.
+Xiangyi Chen, Zhiwei Steven Wu, and Mingyi Hong. Understanding Gradient Clipping in Private
+  SGD: A Geometric Perspective. In The Thirty-Third Annual Conference on Neural Information
+  Processing Systems, NeurIPS, 2020.
+Soham De, Leonard Berrada, Jamie Hayes, Samuel L. Smith, and Borja Balle. Unlocking High-
+  Accuracy Differentially Private Image Classification through Scale, 2022. URL http://arxiv.
+  org/abs/2204.13650.
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+  Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit,
+  and Neil Houlsby. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale.
+  In The 9th International Conference on Learning Representations, ICLR, 2021.
+Cynthia Dwork, Krishnaram Kenthapadi, Frank McSherry, Ilya Mironov, and Moni Naor. Our Data,
+  Ourselves: Privacy Via Distributed Noise Generation. In Serge Vaudenay (ed.), Advances in
+  Cryptology - 25th International Conference on the Theory and Applications of Cryptographic
+  Techniques, EUROCRYPT 2006. Springer, 2006a. doi: 10.1007/11761679_29.
+Cynthia Dwork, Frank McSherry, Kobbi Nissim, and Adam Smith. Calibrating Noise to Sensitivity
+  in Private Data Analysis. In Advances in Cryptology - 25th International Conference on the Theory
+  and Applications of Cryptographic Techniques, EUROCRYPT 2006, volume 3876. Springer, 2006b.
+  doi: 10.1007/11681878_14.
+
+
+                                                11
+Published as a conference paper at ICLR 2026
+
+
+
+
+Maria S. Esipova, Atiyeh Ashari Ghomi, Yaqiao Luo, and Jesse C. Cresswell. Disparate Impact
+ in Differential Privacy from Gradient Misalignment. In The 11th International Conference on
+ Learning Representations, ICLR, 2023.
+Sivakanth Gopi, Yin Tat Lee, and Lukas Wutschitz. Numerical Composition of Differential Privacy.
+  In The Thirty-Fourth Annual Conference on Neural Information Processing Systems, NeurIPS,
+  2021.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+  and Weizhu Chen. LoRA: Low-Rank Adaptation of Large Language Models. In The 9th Interna-
+  tional Conference on Learning Representations, ICLR, 2021a.
+Xia Hu, Lingyang Chu, Jian Pei, Weiqing Liu, and Jiang Bian. Model complexity of deep learning: A
+  survey. Knowledge and Information Systems, 63(10), 2021b. doi: 10.1007/s10115-021-01605-0.
+Shuqi Ke, Charlie Hou, Sewoong Oh, and Giulia Fanti. Characterizing the Training Dynamics of
+  Private Fine-tuning with Langevin diffusion. NeurIPS 2024 Workshop on Fine-Tuning in Modern
+  Machine Learning: Principles and Scalability, FITML 2024, 2024.
+Diederik P. Kingma and Jimmy Ba. Adam: A Method for Stochastic Optimization. In Proceedings of
+  the International Conference on Learning Representations, ICLR, 2015.
+Anastasia Koloskova, Hadrien Hendrikx, and Sebastian U. Stich. Revisiting Gradient Clipping:
+  Stochastic bias and tight convergence guarantees. In Proceedings of the 40th International
+ Conference on Machine Learning, ICML. PMLR, 2023.
+Antti Koskela and Tejas D. Kulkarni. Practical Differentially Private Hyperparameter Tuning with
+  Subsampling. In The Thirty-Seventh Annual Conference on Neural Information Processing Systems,
+ NeurIPS, 2023.
+Alex Krizhevsky and Geoffrey Hinton. Learning multiple layers of features from tiny images. Tech-
+  nical report, Toronto, ON, Canada, 2009. URL http://www.cs.utoronto.ca/~kriz/
+  learning-features-2009-TR.pdf.
+Ruixuan Liu and Zhiqi Bu. Towards hyperparameter-free optimization with differential privacy. In
+  The 13th International Conference on Learning Representations, ICLR, 2024.
+Sadhika Malladi, Kaifeng Lyu, Abhishek Panigrahi, and Sanjeev Arora. On the SDEs and Scaling
+  Rules for Adaptive Gradient Algorithms. In The Thirty-Sixth Annual Conference on Neural
+  Information Processing Systems, NeurIPS, 2022.
+Ryan McKenna, Yangsibo Huang, Amer Sinha, Borja Balle, Zachary Charles, Christopher A.
+  Choquette-Choo, Badih Ghazi, Georgios Kaissis, Ravi Kumar, Ruibo Liu, Da Yu, and Chiyuan
+  Zhang. Scaling Laws for Differentially Private Language Models. In The Forty-second Interna-
+  tional Conference on Machine Learning, ICML, 2025.
+H. Brendan McMahan, Galen Andrew, Ulfar Erlingsson, Steve Chien, Ilya Mironov, Nicolas Papernot,
+  and Peter Kairouz. A General Approach to Adding Differential Privacy to Iterative Training
+  Procedures, 2019. URL http://arxiv.org/abs/1812.06210.
+Harsh Mehta, Abhradeep Thakurta, Alexey Kurakin, and Ashok Cutkosky. Towards Large Scale
+  Transfer Learning for Differentially Pri- vate Image Classification. Transactions on Machine
+  Learning Research, 2023, 2023.
+Tom Mitchell. Twenty newsgroups, 1997. doi: 10.24432/C5C323.
+Felix Morsbach, Jan Reubold, and Thorsten Strufe. R+R: Understanding Hyperparameter Effects in
+  DP-SGD. In Annual Computer Security Applications Conference, ACSAC, 2024. doi: 10.1109/
+  ACSAC63791.2024.00097.
+Ernest Mwebaze, Timnit Gebru, Andrea Frome, Solomon Nsumba, and Jeremy Tusubira. iCassava
+  2019 Fine-Grained Visual Categorization Challenge, 2019. URL http://arxiv.org/abs/
+  1908.02900.
+
+
+                                               12
+Published as a conference paper at ICLR 2026
+
+
+
+
+Ashwinee Panda, Xinyu Tang, Saeed Mahloujifar, Vikash Sehwag, and Prateek Mittal. A New Linear
+  Scaling Rule for Private Adaptive Hyperparameter Optimization. In The Forty-first International
+  Conference on Machine Learning, ICML, 2024.
+Ethan Perez, Florian Strub, Harm de Vries, Vincent Dumoulin, and Aaron C. Courville. FiLM: Visual
+  Reasoning with a General Conditioning Layer. In Sheila A. McIlraith and Kilian Q. Weinberger
+  (eds.), Proceedings of the Thirty-Second AAAI Conference on Artificial Intelligence, (AAAI-18), the
+  30th Innovative Applications of Artificial Intelligence (IAAI-18), and the 8th AAAI Symposium on
+  Educational Advances in Artificial Intelligence (EAAI-18), 2018. doi: 10.1609/AAAI.V32I1.11671.
+Natalia Ponomareva, Hussein Hazimeh, Alex Kurakin, Zheng Xu, Carson Denison, H. Brendan
+  McMahan, Sergei Vassilvitskii, Steve Chien, and Abhradeep Thakurta. How to DP-fy ML: A
+  Practical Guide to Machine Learning with Differential Privacy. Journal of Artificial Intelligence
+  Research, 77, 2023. doi: 10.1613/jair.1.14649.
+Ossi Räisä, Joonas Jälkö, and Antti Honkela. Subsampling is not Magic: Why Large Batch Sizes
+  Work for Differentially Private Stochastic Optimisation. In The Forty-first International Conference
+  on Machine Learning, ICML, 2024.
+Arun Rajkumar and Shivani Agarwal. A Differentially Private Stochastic Gradient Descent Algorithm
+  for Multiparty Classification. In Proceedings of the Fifteenth International Conference on Artificial
+  Intelligence and Statistics, AISTATS, 2012.
+Tal Ridnik, Emanuel Ben Baruch, Asaf Noy, and Lihi Zelnik. ImageNet-21K Pretraining for the
+  Masses. In Joaquin Vanschoren and Sai-Kit Yeung (eds.), The Thirty-fifth Conference on Neural
+  Information Processing Systems, NeurIPS, Track on Datasets and Benchmarks, 2021.
+Tom Sander, Pierre Stock, and Alexandre Sablayrolles. TAN Without a Burn: Scaling Laws of
+  DP-SGD. In The Fortieth International Conference on Machine Learning, ICML, 2023.
+Victor Sanh, Lysandre Debut, Julien Chaumond, and Thomas Wolf. DistilBERT, a distilled version
+  of BERT: Smaller, faster, cheaper and lighter, 2019. URL https://arxiv.org/abs/1910.
+  01108.
+Shuang Song, Kamalika Chaudhuri, and Anand D. Sarwate. Stochastic gradient descent with
+  differentially private updates. In IEEE Global Conference on Signal and Information Processing,
+  GlobalSIP. IEEE, 2013. doi: 10.1109/GlobalSIP.2013.6736861.
+Andreas Peter Steiner, Alexander Kolesnikov, Xiaohua Zhai, Ross Wightman, Jakob Uszkoreit,
+  and Lucas Beyer. How to train your ViT? Data, Augmentation, and Regularization in Vision
+ Transformers. Transactions on Machine Learning Research, 2022.
+Marlon Tobaben, Aliaksandra Shysheya, John F. Bronskill, Andrew Paverd, Shruti Tople, Santiago
+ Zanella-Beguelin, Richard E. Turner, and Antti Honkela. On the Efficacy of Differentially Private
+ Few-shot Image Classification. Transactions on Machine Learning Research, 2023.
+Florian Tramèr and Dan Boneh. Differentially Private Learning Needs Better Features (or Much More
+  Data). In The 9th International Conference on Learning Representations, ICLR. OpenReview.net,
+  2021.
+Chendi Wang, Yuqing Zhu, Weijie J. Su, and Yu-Xiang Wang. Neural Collapse meets Differential Pri-
+  vacy: Curious behaviors of NoisyGD with Near-Perfect Representation Learning. In Proceedings
+  of the 41st International Conference on Machine Learning. PMLR, 2024.
+Ross Wightman.  Pytorch image models.        https://github.com/rwightman/
+  pytorch-image-models, 2019. doi: 10.5281/zenodo.4414861.
+Jianxiong Xiao, James Hays, Krista A. Ehinger, Aude Oliva, and Antonio Torralba. SUN Database:
+   Large-scale scene recognition from Abbey to Zoo. In IEEE Computer Society Conference on
+   Computer Vision and Pattern Recognition, CVPR, 2010.
+Jianxiong Xiao, Krista A. Ehinger, James Hays, Antonio Torralba, and Aude Oliva. SUN Database:
+   Exploring a Large Collection of Scene Categories. International Journal of Computer Vision, 119
+   (1), 2016. doi: 10.1007/s11263-014-0748-y.
+
+
+                                                  13
+Published as a conference paper at ICLR 2026
+
+
+
+
+Yang You, Jing Li, Sashank J. Reddi, Jonathan Hseu, Sanjiv Kumar, Srinadh Bhojanapalli, Xiaodan
+  Song, James Demmel, Kurt Keutzer, and Cho-Jui Hsieh. Large Batch Optimization for Deep
+  Learning: Training BERT in 76 minutes. In The 8th International Conference on Learning
+  Representations, ICLR. OpenReview.net, 2020.
+Sergey Zagoruyko and Nikos Komodakis. Wide Residual Networks. In Procedings of the British
+  Machine Vision Conference 2016, York, UK, 2016. British Machine Vision Association. ISBN
+  978-1-901725-59-9. doi: 10.5244/C.30.87.
+Xinwei Zhang, Zhiqi Bu, Zhiwei Steven Wu, and Mingyi Hong. Differentially private SGD without
+  clipping bias: An error-feedback approach. In Proceedings of the International Conference on
+  Learning Representations, ICLR, 2024.
+Yue Zhao, Xia Yutong, and Chendi Wang. Why Does Private Fine-Tuning Resist Differential Privacy
+  Noise? A Representation Learning Perspective. In ICLR 2025 Workshop on Navigating and
+  Addressing Data Problems for Foundation Models, 2025.
+
+
+
+
+                                               14
+Published as a conference paper at ICLR 2026
+
+
+
+
+A     LLM USAGE
+We used large language models (LLMs), including OpenAI’s ChatGPT and GitHub Copilot, at
+various points during the development of this paper.
+These tools assisted with grammar and phrasing, clarification of technical concepts, code generation
+and refactoring code for data processing, filtering, and visualization, as well as interpretation of
+intermediate results, such as analyzing plots and drafting captions.
+LLMs were especially helpful for rapidly prototyping visualizations by providing raw data and
+iterating on plotting ideas interactively at the drafting phase. In several cases, they were used to
+generate the start version of the code, and then reviewed and modified to ensure correctness. Moreover,
+all such scripts were reviewed and verified by us. We treated generated code as drafts and retained
+only what was interpretable, correct, and replicable.
+We also used LLMs to assist in writing portions of the experiment code, such as data collection
+logic in our experiment-running system. The core logic was written by the authors and all code was
+reviewed, tested, and finalized by us.
+We also experimented with LLM-assisted initial drafting of the related work section, but due to
+factual inaccuracies and limited coverage, we abandoned the LLM-generated content and wrote the
+section manually. We did not use any LLM to design experiments, develop hypotheses, or formulate
+scientific claims.
+We reviewed and finalized all the contents, and take full responsibility for the submission.
+
+B     E QUIVALENCE OF NORMALIZED VS . STANDARD DP UPDATES
+We analyze with the standard (unnormalized) variant when clarity of the DP noise’s dependence on
+C is needed, and we train with the normalized variant for simpler hyperparameter tuning. The two
+are mathematically equivalent reparameterizations.
+
+Standard (unnormalized) update In standard DP-SGD (Abadi et al., 2016), the learning rate η
+and the clipping bound C interact
+                                                               !
+                           C                     ηstd X
+        ḡi = gi · min 1,          , θt+1 = θt −        ḡi + σCξ , ξ ∼ N (0, Id ),
+                          ∥gi ∥2                 |B|
+                                                            i∈B
+
+where ξ ∈ R with d the number of trainable parameters, Id ∈ Rd×d is the identity, and |B| is the
+             d
+
+expected batch size.
+
+Normalized update In normalized DP-SGD De et al. (2022), normalization is embedded into
+clipping                                                               !
+                                      
+                              1   1                    ηnorm X
+             ḡi = gi · min     ,        , θt+1 = θt −         ḡi + σξ .
+                              C ∥gi ∥2                  |B|
+                                                                      i∈B
+Here, C sets sensitivity, while ηnorm sets the step size.
+
+Equivalence and accounting The two forms are equivalent under the reparameterization
+ηnorm = Cηstd . This mapping yields identical updates for the same (q, T, σ, C), and the privacy
+accounting is unchanged. We therefore use the standard form in derivations where explicit C-
+dependence of the DP noise is useful (e.g., Section 5), and the normalized form in experiments for
+simpler tuning.
+
+C     E XPERIMENT DETAILS
+C.1   H YPERPARAMETER GRID DETAILS
+
+We fine-tune all image models using FiLM (Perez et al., 2018), following the DP-FiLM setup
+of Tobaben et al. (2023), where we train only the scale and bias of normalization layers and the
+
+
+                                                  15
+Published as a conference paper at ICLR 2026
+
+
+
+
+Table A1: Hyperparameter grids used for each dataset and model. Method denotes the training
+method, e.g. FiLM, or from scratch training. Batch sizes are powers of two, with full-batch included.
+Learning rates are drawn from geometric ranges (number of values shown in parentheses). Clipping
+bounds are explicitly enumerated.
+
+ Dataset           Model        Method                    Subset Size    Batch Sizes B        Learning Rates η (geom.)           Clipping Bounds C
+
+ CIFAR-100         ViT-Tiny     DP-Adam, FiLM                 1.0        28 –214 + full           [0.001, 0.02] (8)        1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1, 10
+ CIFAR-100         ViT-Base     DP-Adam, FiLM                 1.0        28 –214 + full           [0.001, 0.02] (8)        1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1, 10
+ CIFAR-100         ResNet-50    DP-Adam, FiLM                 1.0        28 –214 + full          [0.0005, 0.01] (10)       1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1, 10
+
+ CIFAR-100 (10%)   ViT-Tiny     DP-Adam, FiLM                 0.1        28 –214 + full           [0.001, 0.02] (8)            1e-4, 1e-2, 0.1, 1, 5, 10
+ CIFAR-100 (10%)   ViT-Base     DP-Adam, FiLM                 0.1        28 –214 + full           [0.001, 0.02] (8)            1e-4, 1e-2, 0.1, 1, 5, 10
+ CIFAR-100 (10%)   ResNet-50    DP-Adam, FiLM                 0.1        28 –214 + full          [0.0005, 0.01] (10)         1e-3, 1e-2, 0.1, 1, 10, 26, 42
+
+ SUN397            ViT-Tiny     DP-Adam, FiLM                 1.0        28 –216 + full           [0.001, 0.02] (8)           0.1, 1, 10, 12, 14, 18, 26, 42
+ SUN397            ViT-Base     DP-Adam, FiLM                 1.0        28 –216 + full           [0.001, 0.02] (8)                 0.1, 1, 10, 26, 42
+
+ SUN397            ViT-Tiny     DP-Adam, LoRA                 1.0        28 –216 + full           [0.005, 0.025] (8)          0.1, 1, 10, 12, 14, 18, 26, 42
+ SUN397            ViT-Base     DP-Adam, LoRA                 1.0        28 –216 + full           [0.005, 0.025] (8)                0.1, 1, 10, 26, 42
+
+ SUN397            ViT-Tiny     DP-Adam, Full fine-tune       1.0        28 –212 + full          [0.0001, 0.002] (10)    1e-3, 1e-2, 0.1, 1, 10, 25, 29.5, 34.22,
+                                                                                                                            40.03, 46.84, 54.79, 64.11, 75.0
+ SUN397            ViT-Base     DP-Adam, Full fine-tune       1.0        28 –212 + full          [0.0001, 0.002] (10)    1e-3, 1e-2, 0.1, 1, 10, 25, 29.5, 34.22,
+                                                                                                                            40.03, 46.84, 54.79, 64.11, 75.0
+
+ Cassava           ViT-Tiny     DP-Adam, FiLM                 1.0        28 –214 + full           [0.001, 0.02] (8)                 0.1, 1, 10, 26, 42
+ Cassava           ViT-Base     DP-Adam, FiLM                 1.0        28 –214 + full           [0.001, 0.02] (8)                 0.1, 1, 10, 26, 42
+
+ 20 Newsgroups     DistilBERT   DP-Adam, LoRA                 1.0        28 –213 + full           [0.001, 0.02] (8)            1e-3, 1e-2, 0.1, 1, 10, 42
+                                                                          8     12
+ CIFAR-10          WRN-16-4     DP-Adam, From scratch         1.0        2 –2        + full      [0.0001, 0.01] (10)                 1e-5, 1, 10, 50
+
+ SUN397            ViT-Tiny     DP-SGD, FiLM                  1.0        28 –212 + full             [0.1, 20] (10)                    0.1, 1, 26, 42
+
+
+
+
+classification head. Following standard practice, we fine-tune language models with LoRA (Hu
+et al., 2021a), using rank 16 adapters on the query and key matrices of all attention layers. We use a
+maximum sequence length of 512, which is the DistilBERT (Sanh et al., 2019) default.
+We perform a structured grid search over three hyperparameters: learning rate, batch size, and
+clipping bound. For each model and dataset, we define a geometric learning rate range (with number
+of values in parentheses), a discrete set of clipping bounds, and a power-of-two batch size sweep up
+to full-batch training. Subset size refers to the fraction of the training set used.
+For datasets that include a validation split, we merge the training and validation sets prior to any
+subsampling, and train on the combined set. Final performance is reported on the test set.
+We do not report all evaluated clipping bounds in the main paper; values unimportant for our results
+are omitted for clarity.
+
+
+
+
+C.2        DATASETS
+
+
+
+We use four standard image classification datasets: CIFAR-100, CIFAR-100 (10%), SUN397, and
+Cassava. We also evaluate 20 Newsgroups Mitchell (1997) text classification dataset. All are publicly
+available through either the Hugging Face datasets library or tensorflow_datasets. We
+use canonical train/validation/test splits, and when a separate validation set exists, we merge it into
+the training set.
+
+
+                                                                    16
+Published as a conference paper at ICLR 2026
+
+
+
+
+Table A2: Public datasets used in our experiments. All are available via Hugging Face or TensorFlow
+Datasets.
+
+ Dataset             Source                        Description
+ CIFAR-100           Krizhevsky & Hinton (2009)    Balanced dataset of natural images with 100 classes and
+                                                   50k training examples.
+ CIFAR-100 (10%)     Krizhevsky & Hinton (2009)    Stratified 10% random subset of CIFAR-100, used to
+                                                   study limited data regimes.
+ SUN397              Xiao et al. (2010)            Large-scale scene recognition dataset with 397 classes
+                                                   and roughly 87k training images.
+ Cassava             Mwebaze et al. (2019)         Imbalanced plant disease classification dataset with
+                                                   5 classes and ∼6k examples. Considered out-of-
+                                                   distribution relative to ImageNet pretraining.
+ 20 Newsgroups       Mitchell (1997)               Balanced text classification dataset of roughly 18k
+                                                   Usenet posts across 20 topics, commonly used for bench-
+                                                   marking document categorization.
+
+
+
+C.3   E XPERIMENT ENVIRONMENT
+
+Our experiments are performed on the clusters, which equipped with AMD EPYC Trento CPU and
+AMD MI250x GPU.
+
+C.4   R ETAINED WEIGHT
+
+For Fig. 4 (top), we train the DP model with the best hyperparameters under three different clipping
+bounds, and use C = 1 as a baseline. Models are evaluated in eval mode.
+To analyze gradient clipping, we capture the classifier activations and compute per-sample gradients
+via a backward pass, and calculate retained weight according to Eq. (3). In the plots, classes are
+ordered by per-class accuracy. All results use seed 1.
+
+
+D     KOLOSKOVA ET AL . (2023) BOUND
+
+Koloskova et al. (2023) bound The full bound on the expected gradient norm from Koloskova et al.
+(2023) is.
+                                                 4          2
+                                                                             F02
+                                                                                
+               Lη 2       p                 2 σB           σB      F0
+           O      σ . + LησDP . + min{σB , 2 }. + ηL          .+      .+ 2 2 2 ,            (4)
+               C DP                            C           B       ηT     η T C
+where F0 = L(θ0 ) − L(θ∗ ) is the difference in loss evaluated at initial weights and at the optimal
+weights. Denoting σDP = Cσ makes the dependence on clipping bound (and noise level) explicit.
+As the bound depends on the unknown optimal weights, any derived bound with respect to C cannot
+be determined in advance. Moreover, in contrast to our work, this bound does not model how the
+gradient norm distributions change as the privacy level changes.
+
+
+E     O MITTED PROOFS
+
+Optimal clipping from MSE For convenience, we first restate the theorem and then give the proof.
+As far as we know, optimal clipping in the sense of minimizing the MSE has not been derived in
+any existing work. The closest existing work we are aware of is Amin et al. (2019), who derive an
+upper bound for MSE for pure DP (δ = 0) using Laplace noise. We instead focus on the Gaussian
+mechanism, and derive exact MSE, not an upper bound.
+Assumption 5.1. Assume there is no mini-batch sampling noise, we use standard per-sample
+constant clipping with C ∈ [mini ∥gi ∥, maxi ∥gi ∥], and the Gaussian mechanism with noise level σ
+to privatize the sum of clipped gradients.
+
+
+                                                  17
+Published as a conference paper at ICLR 2026
+
+
+
+
+Theorem 5.2. Under Assumption 5.1, an optimal clipping constant C ∗ that minimizes the mean
+squared error between the per-sample clipped DP gradient g̃ and the true gradient g for a fixed
+mini-batch satisfies
+                                        (
+                                   ∗
+                                          ∥gi ∥ for some i, or
+                                  C =          T
+                                              NC ∗ GC ∗                                       (1)
+                                          NC T N ∗ +σ 2 d ,
+                                              ∗ C
+                                                            P                  P      gi
+where d is the dimensionality of the gradient, GC :=         i∈IC gi and NC :=  i∈IC ∥gi ∥ , and
+IC = {i : ∥gi ∥ > C} denotes the indices of the clipped gradients.
+
+Proof. Let gi , i = 1, . . . , B denote the true per-example gradients in a given mini-batch, ḡi the
+corresponding clipped gradients, and ξ the DP noise. The mean squared error of the total clipped
+noisy mini-batch gradient as a function of C is
+                                                      2                                          2
+                          X                 X                            X             X
+                                                                     2
+        MSE(C) := E             ḡi + ξ −        gi       = E∥ξ∥ +             ḡi −        gi
+                            i               i                              i            i
+                                                                 2                                               2
+                                                                                                                          (5)
+                                     X          ∥gi ∥ − C                              X ∥gi ∥ − C
+                   = C 2 σ2 d +                           gi         = C 2 σ2 d +                           gi       ,
+                                                  ∥gi ∥                                          ∥gi ∥
+                                   i:∥gi ∥>C                                           i∈IC
+
+where IC = {i : ∥gi ∥ > C} denotes the indices of the clipped gradients. Noting that MSE(C) is a
+continuous function defined on a bounded interval [mini ∥gi ∥, maxi ∥gi ∥], there exists a minimizer
+C ∗ . If C ∗ ̸= ∥gi ∥ for all i, then C ∗ ∈ (∥gi ∥, ∥gj ∥) for some i, j. On this open interval, MSE is
+differentiable with the derivative
+                                                 !T                      !
+     dMSE(C)                           X gi             X ∥gi ∥ − C
+                          2
+                 = 2Cσ d + 2 −                                        gi
+         dC                                ∥gi ∥                ∥gi ∥
+                                      i∈IC             i∈IC
+                                               !T           !                    !T              ! (6)
+                                    X gi             X                 X gi           X gi
+                          2
+                 = 2Cσ d − 2                              gi + 2C
+                                         ∥gi ∥                             ∥gi ∥           ∥gi ∥
+                                  i∈IC                    i∈IC                 i∈IC                  i∈IC
+
+                                                            gi
+By denoting GC :=        i∈IC gi and NC :=            i∈IC ∥gi ∥ , this simplifies to
+                     P                           P
+
+                           dMSE(C)
+                                   = 2Cσ 2 d + 2CNCT NC − 2NCT GC                                                         (7)
+                             dC
+
+The zero of the derivative C ∗ satisfies
+                                                     NCT ∗ GC ∗
+                                         C∗ =      T
+                                                                    t,                                                    (8)
+                                                  NC ∗ NC ∗ + σ 2 d
+which concludes the proof.
+
+Connecting MSE to optimization progress We start by stating some helpful standard results, then
+restate the theorem and finally continue with the proof.
+Definition E.1 (Smoothness). A differentiable function f is L-smooth, if
+                            ∥∇f (x) − ∇f (y)∥ ≤ L∥x − y∥, ∀x, y ∈ Rd .                                                    (9)
+
+Assuming smoothness, we have the well-known quadratic upper bound given next in Lemma E.1.
+Lemma E.1 (Quadratic upper bound). Assume f : Ω → R is L-smooth on a convex domain Ω. Then
+                                                                         L
+                           f (y) ≤ f (x) + ⟨∇f (x), y − x⟩ +               ∥y − x∥22 .                                   (10)
+                                                                         2
+
+Proof. See any standard lecture notes on smooth optimization.
+
+
+                                                          18
+Published as a conference paper at ICLR 2026
+
+
+
+
+Assumption 5.3. Assume an L-smooth loss function L (Definition E.1), and that we want to minimize
+L via gradient descent, using step size η ≤ L1 , and the per-sample clipped and noisy DP gradients
+     P (t)                                                                     P (t)
+g̃t = i ḡi + ξ (t) at step t = 1, . . . , T instead of the true gradients gt = i gi = ∇L(θt ).
+Theorem 5.4. Under Assumption 5.3, the expected improvement in the loss from step t to t + 1 is
+bounded as
+                                                     η                η
+                      E[L(θt+1 )|θt ] ≤ L(θt ) − ∥∇L(θt )∥22 + MSEt (C)                         (2)
+                                                     2                2
+
+Proof. Let et (C) = g̃t − gt , i.e., the error when using C for the per-sample clipping at step t, so
+E[∥et (C)∥22 ] is MSEt (C) as defined in Eq. (5) at step t. In the following, we write et := et (C) for
+brevity without any risk of confusion.
+We have
+                                                     L
+           L(θt+1 ) ≤ L(θt ) + ⟨gt , θt+1 − θt ⟩ +     ∥θt+1 − θt ∥22                                 (11)
+                                                     2
+                                                  Lη 2
+                    ≤ L(θt ) − η⟨gt , gt + et ⟩ +       ∥gt + et ∥22                                  (12)
+                                                     2
+                                                        Lη 2
+                    ≤ L(θt ) − η∥gt ∥22 − η⟨gt , et ⟩ +       ∥gt ∥22 + 2⟨gt , et ⟩ + ∥et ∥22         (13)
+                                                                                              
+                                2                        2
+                                                                                 Lη 2
+                                           
+                                 Lη
+                                        − η ∥gt ∥22 + Lη 2 − η ⟨gt , et ⟩ +           ∥et ∥22         (14)
+                                                                    
+                    = L(θt ) +
+                                  2                                                2
+                                2
+                                                                                     Lη 2
+                                           
+                                 Lη
+                                        − η ∥gt ∥22 + | Lη 2 − η ||⟨gt , et ⟩| +          ∥et ∥22 ,   (15)
+                                                                     
+                    ≤ L(θt ) +
+                                  2                                                   2
+where we first use Lemma E.1 with the assumption that gt = ∇L(θt ), then note that θt+1 − θt =
+−η(gt + et ), and expand the terms to get Eq. (13).
+To bound the cross-terms, we have |⟨gt , et ⟩| ≤ ∥gt ∥2 ∥et ∥2 ≤ 12 ∥gt ∥22 + 12 ∥et ∥22 , due to Cauchy-
+Schwarz and the elementary inequality 2ab ≤ a2 + b2 . Since we assume η ≤ 1/L ⇔ ηL ≤ 1, we
+have Lη 2 − η = η(Lη − 1) ≤ 0, and therefore |Lη 2 − η| = η − Lη 2 . Continuing from Eq. (15),
+                              2
+                                                               ∥gt ∥22 + ∥et ∥22    Lη 2
+                                        
+                                Lη
+        L(θt+1 ) ≤ L(θt ) +          − η ∥gt ∥22 + η − Lη 2                       +         ∥et ∥22  (16)
+                                 2                                      2               2
+                              η         η
+                  = L(θt ) − ∥gt ∥22 + ∥et ∥22 .                                                     (17)
+                              2         2
+Taking expectations on both sides, writing the current parameter value θt explicitly as conditioning
+the expectation, and using the assumption that gt = ∇L(θt ) we finally have
+                                                 η                η
+                      E[L(θt+1 )|θt ] ≤ L(θt ) − ∥∇L(θt )∥22 + MSEt (C),                             (18)
+                                                 2                2
+which concludes the proof.
+
+
+
+
+                                                     19
+    Published as a conference paper at ICLR 2026
+
+
+
+
+    F                 ACCURACY BY MODEL AND BY PRIVACY BUDGET
+    F.1                    B Y MODEL ( FIXED PRIVACY BUDGET )
+
+    Dataset: CIFAR100 (10%)
+                                      =1.0 | cifar100 (10 pct) | peft=film | epochs=32                                                   =8.0 | cifar100 (10 pct) | peft=film | epochs=32
+                   0.0000                                                                                                 0.000
+                   0.0025                                                                                                 0.002
+
+                   0.0050                                                                                                 0.004
+accuracy to best
+
+
+
+
+                                                                                                       accuracy to best
+                   0.0075                                                                                                 0.006
+
+                   0.0100                                                                                                 0.008
+
+                   0.0125                                                                                                 0.010
+
+                   0.0150                                                                                                 0.012
+
+                   0.0175                                  ViT-Base                                                       0.014                               ViT-Base
+                                                           ViT-Tiny                                                                                           ViT-Tiny
+                                                                                                                          0.016
+                            0.1
+
+
+
+
+                                                          1
+
+
+
+
+                                                                                         5
+
+
+                                                                                             10
+
+
+
+
+                                                                                                                                  0.1
+
+
+
+
+                                                                                                                                                             1
+
+
+
+
+                                                                                                                                                                                            5
+
+
+                                                                                                                                                                                                10
+   (a) Clipping bound vs. accuracy comparing ViT-Base                                                     (b) Clipping bound vs. accuracy comparing ViT-Base
+   and ViT-Tiny on CIFAR-100 (10% subset, 32 epochs,                                                      and ViT-Tiny on CIFAR-100 (10% subset, 32 epochs,
+   δ = 10−5 ) at ϵ = 1.0.                                                                                 δ = 10−5 ) at ϵ = 8.0.
+
+                              Figure A1: Clipping bound vs. accuracy comparison on CIFAR-100 (10% subset)
+
+    Dataset: CASSAVA
+                                     =0.5 | cassava (100 pct) | peft=film | epochs=32                                                   =8.0 | cassava (100 pct) | peft=film | epochs=32
+                   0.000                                                                                                  0.000
+
+                   0.005                                                                                                  0.005
+accuracy to best
+
+
+
+
+                                                                                                       accuracy to best
+
+
+
+
+                   0.010                                                                                                  0.010
+                   0.015                                                                                                  0.015
+                   0.020
+                                                                                                                          0.020
+                   0.025
+                                                                                                                          0.025
+                   0.030
+                                                          ViT-Base                                                        0.030                               ViT-Base
+                   0.035                                  ViT-Tiny                                                                                            ViT-Tiny
+                                                                                                                          0.035
+                            0.1
+                              1
+
+
+
+
+                                    10
+
+
+
+
+                                                                   26
+
+
+
+
+                                                                                             42
+
+
+
+
+                                                                                                                                  0.1
+                                                                                                                                    1
+
+
+
+
+                                                                                                                                        10
+
+
+
+
+                                                                                                                                                                       26
+
+
+
+
+                                                                                                                                                                                                42
+   (a) Clipping bound vs. accuracy comparing ViT-Base                                                     (b) Clipping bound vs. accuracy comparing ViT-Base
+   and ViT-Tiny on Cassava (full dataset, 32 epochs,                                                      and ViT-Tiny on Cassava (full dataset, 32 epochs,
+   δ = 10−5 ) at ϵ = 0.5.                                                                                 δ = 10−5 ) at ϵ = 8.0.
+
+                                       Figure A2: Clipping bound vs. accuracy comparison on Cassava
+
+
+
+
+                                                                                                  20
+    Published as a conference paper at ICLR 2026
+
+
+
+
+    Dataset: CIFAR100 (100%)
+                                      =0.5 | cifar100 (100 pct) | peft=film | epochs=8                                                   =8.0 | cifar100 (100 pct) | peft=film | epochs=8
+                   0.000                                                                                                  0.000
+
+                                                                                                                          0.001
+                   0.005
+accuracy to best
+
+
+
+
+                                                                                                       accuracy to best
+                                                                                                                          0.002
+                   0.010
+                                                                                                                          0.003
+                   0.015                                                                                                  0.004
+
+                   0.020                                                                                                  0.005
+                                                           ViT-Base                                                                                           ViT-Base
+                                                           ViT-Tiny                                                       0.006                               ViT-Tiny
+                   0.025
+                            -05
+
+
+
+
+                                            01
+
+
+
+
+                                                                        0.1
+
+
+
+                                                                                         1
+
+
+
+                                                                                             10
+
+
+
+
+                                                                                                                                  -05
+
+
+
+
+                                                                                                                                               01
+
+
+
+
+                                                                                                                                                                           0.1
+
+
+
+                                                                                                                                                                                            1
+
+
+
+                                                                                                                                                                                                10
+                                          0.0
+
+
+
+
+                                                                                                                                             0.0
+                            1e
+
+
+
+
+                                                                                                                                  1e
+   (a) Clipping bound vs. accuracy comparing ViT-Base                                                     (b) Clipping bound vs. accuracy comparing ViT-Base
+   and ViT-Tiny on CIFAR-100 (full dataset, 8 epochs,                                                     and ViT-Tiny on CIFAR-100 (full dataset, 8 epochs,
+   δ = 10−5 ) at ϵ = 0.5.                                                                                 δ = 10−5 ) at ϵ = 8.0.
+
+                                  Figure A3: Clipping bound vs. accuracy comparison on CIFAR100 (100%)
+
+    Dataset: SUN397
+                                      =0.25 | sun397 (100 pct) | peft=film | epochs=8                                                    =8.0 | sun397 (100 pct) | peft=film | epochs=8
+                   0.0000                                                                                                 0.000
+
+                   0.0025                                                                                                 0.001
+accuracy to best
+
+
+
+
+                                                                                                       accuracy to best
+
+                   0.0050                                                                                                 0.002
+
+                   0.0075                                                                                                 0.003
+
+                   0.0100                                                                                                 0.004
+
+                   0.0125                                                                                                 0.005
+
+                   0.0150                                                                                                 0.006
+                                                            ViT-Base                                                                                          ViT-Base
+                   0.0175                                   ViT-Tiny                                                      0.007                               ViT-Tiny
+                            0.1
+                              1
+
+
+
+
+                                     10
+
+
+
+
+                                                                    26
+
+
+
+
+                                                                                             42
+
+
+
+
+                                                                                                                                  0.1
+                                                                                                                                    1
+
+
+
+
+                                                                                                                                        10
+
+
+
+
+                                                                                                                                                                       26
+
+
+
+
+                                                                                                                                                                                                42
+   (a) Clipping bound vs. accuracy comparing ViT-Base                                                     (b) Clipping bound vs. accuracy comparing ViT-Base
+   and ViT-Tiny on SUN397 (full dataset, 8 epochs,                                                        and ViT-Tiny on SUN397 (full dataset, 8 epochs,
+   δ = 10−5 ) at ϵ = 0.25.                                                                                δ = 10−5 ) at ϵ = 8.0.
+
+                                      Figure A4: Clipping bound vs. accuracy comparison on SUN397
+
+
+
+
+                                                                                                  21
+Published as a conference paper at ICLR 2026
+
+
+
+
+F.2       B Y PRIVACY BUDGET ( FIXED MODEL )
+
+Dataset: CIFAR100 (10%)
+                 ResNet-50 | cifar100 (10\%) | peft=film | epochs=32                                                                 ViT-Base | cifar100 (10\%) | peft=film | epochs=32
+ 0.000                                                                                                   0.0000
+                                                                                                         0.0025
+ 0.005
+                                                                                                         0.0050
+ 0.010
+                                                                                                         0.0075
+ 0.015                                                                                                   0.0100
+
+ 0.020                                                                                                   0.0125
+                                                                                                         0.0150
+ 0.025                                      = 2.0
+                                                                                                         0.0175                                                = 1.0
+                                            = 8.0                                                                                                              = 8.0
+          01
+
+
+
+
+                                0.1
+
+
+
+
+                                                    1
+
+
+
+
+                                                                       10
+
+                                                                            26
+                                                                            42
+         0.0
+
+
+
+
+                                                                                                                   0.1
+
+
+
+
+                                                                                                                                                          1
+
+
+
+
+                                                                                                                                                                                          5
+
+
+
+                                                                                                                                                                                              10
+(a) Clipping bound vs. accuracy for ResNet-50 on                                                      (b) Clipping bound vs. accuracy for ViT-Base on
+CIFAR-100 (10% subset, 32 epochs, δ = 10−5 ).                                                         CIFAR-100 (10% subset, 32 epochs, δ = 10−5 ).
+Privacy settings: ϵ ∈ {2, 8}.                                                                         Privacy settings: ϵ ∈ {1, 8}.
+
+                                                                            ViT-Tiny | cifar100 (10\%) | peft=film | epochs=32
+                                               0.0000
+                                               0.0005
+                                               0.0010
+                                               0.0015
+                                               0.0020
+                                               0.0025
+                                               0.0030
+                                               0.0035
+                                                                                                      = 1.0
+                                               0.0040                                                 = 8.0
+                                                         0.1
+
+
+
+
+                                                                                                 1
+
+
+
+
+                                                                                                                                 5
+
+
+
+                                                                                                                                        10
+
+
+
+
+                                            (a) Clipping bound vs. accuracy for ViT-Tiny on
+                                            CIFAR-100 (10% subset, 32 epochs, δ = 10−5 ).
+                                            Privacy settings: ϵ ∈ {1, 8}.
+
+               Figure A6: Clipping bound vs. accuracy comparison on CIFAR100 (10%).
+
+
+
+
+                                                                                           22
+Published as a conference paper at ICLR 2026
+
+
+
+
+Dataset: CASSAVA
+                  ViT-Base | cassava (100\%) | peft=film | epochs=32                                   ViT-Tiny | cassava (100\%) | peft=film | epochs=32
+ 0.000                                                                                 0.000
+
+                                                                                       0.005
+ 0.005
+                                                                                       0.010
+
+ 0.010                                                                                 0.015
+
+                                                                                       0.020
+ 0.015                                                                                 0.025
+
+                                                                                       0.030
+ 0.020                                       = 0.5                                                                               = 0.5
+                                             = 8.0                                     0.035                                     = 8.0
+          0.1
+            1
+
+
+
+
+                  10
+
+
+
+
+                                                   26
+
+
+
+
+                                                                            42
+
+
+
+
+                                                                                                0.1
+                                                                                                  1
+
+
+
+
+                                                                                                      10
+
+
+
+
+                                                                                                                                       26
+
+
+
+
+                                                                                                                                                                42
+(a) Clipping bound vs. accuracy for ViT-Base on                                       (b) Clipping bound vs. accuracy for ViT-Tiny on
+Cassava (full dataset, 32 epochs, δ = 10−5 ). Privacy                                 Cassava (full dataset, 32 epochs, δ = 10−5 ). Privacy
+settings: ϵ ∈ {0.25, 8}.                                                              settings: ϵ ∈ {0.25, 8}.
+
+                    Figure A7: Clipping bound vs. accuracy comparison on CASSAVA.
+
+Dataset: CIFAR100
+                   ViT-Base | cifar100 (100\%) | peft=film | epochs=8                                  ViT-Tiny | cifar100 (100\%) | peft=film | epochs=8
+ 0.000                                                                                 0.000
+
+                                                                                       0.002
+ 0.005
+                                                                                       0.004
+ 0.010
+                                                                                       0.006
+
+ 0.015                                                                                 0.008
+
+                                                                                       0.010
+ 0.020
+                                             = 0.5                                     0.012                                     = 0.5
+                                             = 8.0                                                                               = 8.0
+ 0.025                                                                                 0.014
+          -05
+
+
+
+
+                          01
+
+
+
+
+                                                       0.1
+
+
+
+                                                                        1
+
+
+
+                                                                            10
+
+
+
+
+                                                                                                -05
+
+
+
+
+                                                                                                              01
+
+
+
+
+                                                                                                                                           0.1
+
+
+
+                                                                                                                                                            1
+
+
+
+                                                                                                                                                                10
+                        0.0
+
+
+
+
+                                                                                                            0.0
+          1e
+
+
+
+
+                                                                                                1e
+
+
+
+
+(a) Clipping bound vs. accuracy for ViT-Base on                                       (b) Clipping bound vs. accuracy for ViT-Tiny on
+CIFAR-100 (full dataset, 8 epochs, δ = 10−5 ). Pri-                                   CIFAR-100 (full dataset, 8 epochs, δ = 10−5 ). Pri-
+vacy settings: ϵ ∈ {0.5, 8}.                                                          vacy settings: ϵ ∈ {0.5, 8}.
+
+                Figure A8: Clipping bound vs. accuracy comparison on CIFAR100 (100%).
+
+Dataset: SUN397
+                    ViT-Base | sun397 (100\%) | peft=film | epochs=8                                    ViT-Tiny | sun397 (100\%) | peft=film | epochs=8
+ 0.0000                                                                                0.0000
+
+ 0.0025                                                                                0.0025
+
+ 0.0050                                                                                0.0050
+
+ 0.0075                                                                                0.0075
+
+ 0.0100                                                                                0.0100
+
+ 0.0125                                                                                0.0125
+
+ 0.0150                                                                                0.0150
+                                             = 0.25                                                                              = 0.25
+                                             = 8.0                                     0.0175                                    = 8.0
+ 0.0175
+          0.1
+            1
+
+
+
+
+                  10
+
+
+
+
+                                                     26
+
+
+
+
+                                                                            42
+
+
+
+
+                                                                                                0.1
+                                                                                                  1
+
+
+
+
+                                                                                                      10
+
+
+
+
+                                                                                                                                         26
+
+
+
+
+                                                                                                                                                                42
+
+
+
+
+(a) Clipping bound vs. accuracy for ViT-Base on                                       (b) Clipping bound vs. accuracy for ViT-Tiny on
+SUN397 (full dataset, 8 epochs, δ = 10−5 ). Privacy                                   SUN397 (full dataset, 8 epochs, δ = 10−5 ). Privacy
+settings: ϵ ∈ {0.25, 8}.                                                              settings: ϵ ∈ {0.25, 8}.
+
+                       Figure A9: Clipping bound vs. accuracy comparison on SUN397.
+
+
+
+
+                                                                                 23
+Published as a conference paper at ICLR 2026
+
+
+
+
+G     F INE - TUNING WITH L O RA
+In this appendix, we will study fine-tuning with LoRA and its effects on the clipping bound.
+
+G.1    I MAGE CLASSIFICATION WITH L O RA
+
+We evaluate fine-tuning image models with LoRA. We fine-tune ViT-Tiny (ε=1, hard) and ViT-Base
+(ε=8, easy) on SUN397 using rank-1 LoRA adapters on all attention layers, training only the LoRA
+parameters and the classifier head. After performing an initial sweep over LoRA ranks 1, 2, 4, 8, 16
+while running HPO on the other parameters, we opter for rank-1 LoRA adapters as they gave the best
+performance (see Table A3.
+We use DP-Adam with the normalized update, Poisson subsampling, PRV accounting, and δ = 10−5 ,
+running for 8 epochs. We jointly tune learning rate, batch size, and clipping bound for each case (see
+Section C.1 for details).
+Fig. A10 shows the effect of the clipping bound on test accuracy. In the easy setting (ViT-Base,
+ε = 8), performance is remarkably stable across a wide range of clipping values, with small C
+performing best. In contrast, in the hard setting (ViT-Tiny, ε = 1) benefits from larger clipping
+bounds, with accuracy improving as C increases. Under higher learning-problem difficulty, the
+optimal clipping bound shifts upward.
+To further analyze if the findings match our analysis, in Fig. A11 we plot the per-class relative retained
+weight and the resulting per-class accuracy change. In the easy ViT-Base case, all clipping bounds
+result in remarkably stable accuracy. However, in the hard (ViT-Tiny, ε=1 case, small clipping
+bounds reduce retained weight for the hardest classes, while C = 10 preserves more gradient signal
+and improves their accuracy.
+Finally, Fig. A12 provides the full accuracy grid over (B, C) for both models.
+
+                                        sun397 (100%) — peft=lora — epochs=8 — ViT-Tiny (ε = 1.0) vs ViT-Base (ε = 8.0)
+                               0.000
+          Accuracy − best(ε)
+
+
+
+
+                        −0.005
+
+                        −0.010
+
+                        −0.015
+                                                                                                      Privacy level
+                        −0.020                                                                         ViT-Tiny, ε = 1.0
+                                                                                                       ViT-Base, ε = 8.0
+                        −0.025
+                                        1
+
+
+
+
+                                                                                1
+
+
+
+
+                                                                                                 1
+
+
+
+
+                                                                                                                      10
+                                       00
+
+
+
+
+                                                                             0.
+                                       0.
+
+
+
+
+                                                                      Clipping bound
+
+Figure A10: Effect of clipping bound on image classification with LoRA. Accuracy difference to the
+best clipping bound at each ε for SUN397 fine-tuning with rank 1 Lora adapters, 8 epochs, δ = 10−5 .
+The hard configuration (ViT-Tiny, ε = 1) benefits from larger C, while the easy configuration
+(ViT-Base, ε = 8) clearly prefers a smaller clipping bound.
+
+
+
+
+                                                                       24
+  Published as a conference paper at ICLR 2026
+
+
+
+
+                                                                                           SUN397,  = 8, LoRA
+
+∆ accuracy Relative Retained weight
+                                                                    ViT-Base (Easy)                                                       ViT-Tiny (Hard)
+                                       1.0                                                                   1.0
+
+                                       0.5                                                                   0.5
+
+                                       0.0                                                                   0.0
+                                                0            100             200       300           400              0             100        200           300            400
+
+                                       0.1                                                                   0.1
+
+                                       0.0                                                                   0.0
+
+                                      −0.1                                                                  −0.1
+                                                0            100             200       300           400              0             100        200           300            400
+                                                                                             Class rank (easy to hard)
+                                                                                   C = 0.001           C = 1.0           C = 10.0
+
+
+
+ Figure A11: Per-class relative retained weight and per-class accuracy change for SUN397 with LoRA
+ rank 1 adapters, 8 epochs, δ = 10−5 , and ε = 8. Left: ViT-Base, ε=8(easy); right: ViT-Tiny, ε=1
+ (hard). Classes are ordered from easy to hard by per-class accuracy. Top: relative retained weight.
+ Bottom: per-class accuracy difference relative to C = 1. For ViT-Tiny, small C reduces retained
+ weight for hard classes and degrades their accuracy, while C = 10 preserves their gradients and
+ improves performance.
+
+                                                      sun397 (100%) — peft=lora — epochs=8 — ViT-Tiny vs ViT-Base
+                                                                   ViT-Tiny (ε = 1.0)                                               ViT-Base (ε = 8.0)
+                                       Full          0.467           0.485         0.494            0.507             0.729           0.733          0.728          0.729
+    Batch size
+
+
+
+
+                                       216           0.497           0.507         0.514            0.518              0.75           0.749          0.749          0.747
+                                       215           0.494           0.506         0.512            0.516             0.744           0.746          0.744          0.743
+                                       214           0.497           0.509         0.516            0.522             0.743           0.744          0.741          0.735
+                                       213           0.487            0.5          0.507            0.512             0.728            0.73          0.725          0.72
+                                       212           0.483           0.494          0.5             0.502             0.721           0.715          0.706           0.7
+                                       210           0.469           0.464         0.456            0.438             0.646           0.639          0.637          0.626
+                                        28           0.317           0.303         0.286            0.261              0.41            0.4           0.396          0.375
+                                                    1
+
+
+
+
+                                                                    1
+
+
+
+
+                                                                                   1
+
+
+
+
+                                                                                                 10
+
+
+
+
+                                                                                                                   1
+
+
+
+
+                                                                                                                                     1
+
+
+
+
+                                                                                                                                                  1
+
+
+
+
+                                                                                                                                                                   10
+                                                 00
+
+
+
+
+                                                                   0.
+
+
+
+
+                                                                                                                   00
+
+
+
+
+                                                                                                                                    0.
+                                                0.
+
+
+
+
+                                                                                                                 0.
+
+
+
+
+                                                                                              Clipping bound
+
+ Figure A12: Accuracy for each configuration of batch size and clipping bound when fine-tuning
+ SUN397 with DP LoRA (8 epochs, δ = 10−5 ). Left: ViT-Tiny with ε = 1; right: ViT-Base with
+ ε = 8. In the hard regime, the best configurations consistently use larger clipping bounds (C ≈ 10),
+ whereas the easy regime is remarkable stable across C’s (see Fig. A10).
+
+
+   G.2                                        T EXT CLASSIFICATION WITH L O RA
+
+ We further validate our observations on a text classification task using parameter-efficient fine-tuning.
+ Following standard practices, we fine-tune DistilBERT Sanh et al. (2019) on the 20 Newsgroups
+ dataset Mitchell (1997) using LoRA with rank-16 adapters (see Section C.1 for details) for 8 epochs.
+ We use maximum sequence length of 512 (model default). We use DP-Adam with the normalized
+ update, Poisson subsampling, and δ = 10−5 while varying the clipping bound C and privacy budget
+ ε.
+  Fig. A13 shows that, although the absolute accuracy differences between clipping bounds are small on
+  this task, different clipping choices still affect performance as our theory suggests. Fig. A14 explains
+  these differences using relative retained weights, revealing the same underlying mechanism: small
+  clipping bound suppresses signal from hard examples, especially under higher learning-problem
+  difficulty. We speculate that the accuracy differences would become larger with a more difficult task
+  or if switching to a lower capability pretrained model.
+  Finally, Fig. A15 reports the full accuracy grid over all configurations. We always tune the learning
+  rate separately for each configuration.
+
+
+                                                                                                       25
+Published as a conference paper at ICLR 2026
+
+
+
+
+Table A3: Test accuracy of LoRA with sweep over ranks. ViT-Tiny on SUN397, 8 epochs, δ=10−5 .
+Each row shows the accuracy results from the best configuration found by HPO over learning rate,
+batch size, with clipping bound fixed to 1 to reduce HPO costs. Higher ranks can degrade performance,
+especially under tighter privacy.
+
+                                      LoRA rank   Accuracy at ε=0.5    Accuracy at ε=8
+                                         1              0.4107             0.6512
+                                         2              0.4020             0.6514
+                                         4              0.4055             0.6535
+                                         8              0.3924             0.6482
+                                         16             0.3800             0.6481
+
+                                  distilbert-base-uncased — 20 newsgroups (100%) — peft=lora — epochs=8
+Accuracy − best(ε)
+
+
+
+
+                     0.000
+
+
+              −0.005                                          Privacy level
+                                                                    ε = 1.0
+              −0.010                                                ε = 8.0
+                             1
+
+
+                                  1
+
+
+
+
+                                                                                                          10
+                             0.
+
+
+
+
+                                                           Clipping bound
+Figure A13: Effect of clipping bound on text classification with LoRA adapters. Accuracy difference
+to the best clipping bound for each privacy level, DistilBERT Sanh et al. (2019) on 20 Newsgroups
+dataset Mitchell (1997) with rank 16 LoRA adapters, 8 epochs, and δ = 10−5 . Lines indicate median
+over three repeats with min–max bands. Tighter privacy (ε = 1) shifts the optimal clipping bound
+towards larger C, while looser privacy (ε = 8) prefers a smaller bound, consistent with our findings.
+
+
+H                AUTOMATIC CLIPPING COMPARISON
+We compare against the automatic clipping method proposed by Bu et al. (2023). Specifically, we
+use the AUTO-S variant, which the authors report to outperform AUTO-V, and set γ = 0.01 as
+recommended by the authors. The results in Table A4 correspond to those shown in Fig. 5, providing
+exact accuracy values across datasets and privacy levels.
+
+
+
+
+                                                             26
+Published as a conference paper at ICLR 2026
+
+
+
+
+                                                    20-newsgroups, distilbert-base-uncased, LoRA
+
+
+    Relative Retained weight
+                                                 = 8 (Easy)                                                  = 1 (Hard)
+                                1.0                                                   1.0
+
+                                0.5                                                   0.5
+
+                                0.0                                                   0.0
+                                           5       10           15            20                         5       10         15           20
+                                                                                      0.1
+∆ accuracy
+
+
+
+
+                               0.05
+                               0.00                                                   0.0
+                  −0.05
+                                                                                    −0.1
+                                           5       10           15            20                         5       10         15           20
+                                                                     Class rank (easy to hard)
+                                                               C = 0.1        C = 1.0        C = 10.0
+
+
+
+Figure A14: Per-class retained weight and accuracy for text classification with LoRA adapters on 20
+Newsgroups dataset Mitchell (1997) using the DistilBERT Sanh et al. (2019), rank 16 LoRA adapters,
+8 epochs, δ = 10−5 . Classes are ordered from easy to hard by per-class accuracy. The batch size
+and the learning rate are tuned separately for each case. Top: change in per-class accuracy relative to
+C = 1. Bottom: relative retained weight for different clipping bounds. Under tight privacy (ε = 1),
+small C over-clips gradients from the hardest classes, while larger C preserves more of their signal
+and improves their accuracy.
+
+                                       DistilBERT — 20 newsgroups (100%) — peft=lora — epochs=8
+                                                     ε=1.0                                                   ε=8.0
+                               Full     0.482        0.482                0.46                   0.513        0.513              0.542
+ Batch size
+
+
+
+
+                                213     0.514        0.517                0.515                  0.589        0.596               0.6
+                                212     0.515        0.523                0.532                  0.615        0.616              0.621
+                                210     0.552        0.56                 0.562                  0.633        0.636              0.632
+                                 28     0.549        0.557                0.562                  0.61         0.613              0.615
+                                       1
+
+
+
+
+                                                    1
+
+
+
+
+                                                                       10
+
+
+
+
+                                                                                                 1
+
+
+
+
+                                                                                                             1
+
+
+
+
+                                                                                                                            10
+                                      0.
+
+
+
+
+                                                                                            0.
+
+
+
+
+                                                                      Clipping bound
+
+Figure A15: Absolute accuracies achieved with each configuration for DP LoRA fine-tuning on
+20 Newsgroups dataset Mitchell (1997) DistilBERT Sanh et al. (2019), rank 16 LoRA adapters, 8
+epochs, δ = 10−5 . Learning rate is tuned separately for each case.
+
+
+ I                             OTHER TRAINING METHODS
+In this appendix, we extend the analysis in Figure 4 by examining the per-class effects of gradient
+clipping under three additional training regimes: (i) training from scratch, (ii) DP-SGD, and (iii)
+full-parameter fine-tuning.
+For comparability across models and optimizers, we plot the relative retained weight after clipping
+for each class, normalized by the class with the highest retained weight under the baseline setting
+(C=1). This metric quantifies the fraction of gradient signal preserved after clipping. Flatter and
+higher curves reflect more uniform gradient preservation across classes, while steep drops indicate
+that difficult classes lose gradient mass disproportionately. Excessive clipping therefore suppresses
+learning for these classes, whereas sufficiently large clipping bounds maintain gradient signal even as
+task difficulty increases.
+
+ I.1                             T RAINING FROM SCRATCH WITH DP-A DAM
+
+We examine training from scratch to assess whether the same clipping effects arise in a setting without
+pre-trained features. We train WideResNet-16-4 (Zagoruyko & Komodakis, 2016) on CIFAR-10
+
+
+                                                                               27
+ Published as a conference paper at ICLR 2026
+
+
+
+
+ Table A4: Comparison of AUTO-S (with γ = 0.01) against our best-tuned clipping bound across
+ datasets and privacy levels. Each row shows mean macro accuracy with [min, max] across three
+ random seeds. These are the absolute accuracies for the lines plotted in Fig. 5.
+
+                                    Dataset       ε              AUTO-S                                    Tuned (Ours)
+                                    SUN397        0.5       0.403 [0.399, 0.405]                      0.430 [0.428, 0.434]
+                                    SUN397        1         0.510 [0.508, 0.512]                      0.536 [0.534, 0.537]
+                                    SUN397        2         0.584 [0.581, 0.586]                      0.601 [0.598, 0.603]
+                                    SUN397        4         0.628 [0.624, 0.631]                      0.639 [0.636, 0.642]
+                                    SUN397        8         0.650 [0.645, 0.655]                      0.660 [0.655, 0.663]
+                                    Cassava       0.5       0.604 [0.584, 0.620]                      0.637 [0.629, 0.648]
+                                    Cassava       1         0.699 [0.691, 0.709]                      0.709 [0.701, 0.718]
+                                    Cassava       2         0.754 [0.752, 0.756]                      0.759 [0.757, 0.762]
+                                    Cassava       4         0.795 [0.792, 0.801]                      0.797 [0.792, 0.802]
+                                    Cassava       8         0.812 [0.799, 0.825]                      0.814 [0.805, 0.827]
+                                    CIFAR-100     0.5       0.781 [0.781, 0.782]                      0.786 [0.784, 0.788]
+                                    CIFAR-100     1         0.812 [0.811, 0.814]                      0.815 [0.815, 0.817]
+                                    CIFAR-100     2         0.830 [0.828, 0.832]                      0.832 [0.831, 0.833]
+                                    CIFAR-100     4         0.841 [0.840, 0.841]                      0.842 [0.841, 0.843]
+                                    CIFAR-100     8         0.846 [0.845, 0.847]                      0.847 [0.847, 0.848]
+
+                                        CIFAR-100                                                                    SUN397
+                                                                                              105
+Optimal Batch Size
+
+
+
+
+                                                                         Optimal Batch Size
+
+
+                     104
+
+
+                                                                                              104                                 epoch=2
+                     103                                                                                                          epoch=4
+                                                                                                                                  epoch=8
+                                                                                                                                  epoch=16
+                                                                                              103
+                           0.25   0.5         1         2           4                               0.25       0.5        1   2         4
+
+                                                                  Epsilon
+ Figure A16: Optimal batch size under fixed-epoch DP-Adam on CIFAR-100 and SUN397 with
+ ViT-Tiny and FiLM (δ = 10−5 ; NCIFAR-100 = 50,000, NSUN397 = 87,002). Curves show means
+ across epochs and ε, with shaded areas indicating variation over 3 seeds. The optimal batch size
+ increases with training epochs, most steeply at low epochs. Smaller ε favor smaller batches, while
+ gains from very large batches taper off as ε or epochs grow.
+
+
+ for 8 epochs using DP-Adam without any PEFT method (namely, no parameter-efficient layers; see
+ Section C.1 for details), varying the clipping bound C and privacy budget ε. Figure A18 summarizes
+ the accuracies achieved under each hyperparameter configuration.
+ Despite the simplicity of the task, different clipping bounds still lead to measurable accuracy differ-
+ ences. Figure A17 explains these differences through per-class retained weights. As in our other
+ results, small clipping bounds disproportionately suppress gradients from the hardest classes, while
+ larger bounds preserve more signal and improve their accuracy, especially under higher learning-
+ problem difficulty.
+
+
+
+
+                                                                        28
+  Published as a conference paper at ICLR 2026
+
+
+
+
+                                                                            CIFAR-10, wrn-16-4
+
+Relative Retained weight
+                                            =8                             =4                              =2                           =1
+                            1.0                             1.0                               1.0                             1.0
+
+                            0.5                             0.5                               0.5                             0.5
+
+                            0.0                             0.0                               0.0                             0.0
+                                             5      10                      5          10                    5         10                  5           10
+
+                                                            0.1                               0.1                             0.1
+                            0.1
+∆ accuracy
+
+
+
+
+                            0.0                             0.0                               0.0                             0.0
+
+                           −0.1                          −0.1                                −0.1                           −0.1
+                                             5      10                      5          10                    5         10                  5           10
+                                                                            Class rank (easy to hard)
+                                                                       C = 0.1         C = 1.0        C = 10.0
+
+
+
+ Figure A17: Relative retained gradient weight per class on CIFAR-10, under increasing task difficulty
+ (left to right). The model is WideResNet-16-4, trained for 8 epochs from scratch using DP-Adam and
+ FiLM (Perez et al., 2018); δ=10−5 .
+
+                                                 wrn-16-4 — cifar10 (100%) — peft=none — epochs=40
+                                                            ε=1.0                                                          ε=2.0
+                            2   11
+                                      0.497         0.517           0.519          0.463             0.537         0.567           0.574       0.542
+Batch size
+
+
+
+
+                            2   10
+                                      0.491         0.513           0.516          0.455             0.533         0.557           0.561       0.536
+                            2    9
+                                      0.498         0.518           0.519          0.45              0.536         0.555           0.561       0.539
+                            2    8
+                                      0.499         0.517           0.518          0.438             0.527         0.552           0.554        0.52
+                                      5
+
+
+
+
+                                                    1
+
+
+
+
+                                                                  10
+
+
+
+
+                                                                                  50
+
+
+
+
+                                                                                                    5
+
+
+
+
+                                                                                                                   1
+
+
+
+
+                                                                                                                               10
+
+
+
+
+                                                                                                                                               50
+                                     -0
+
+
+
+
+                                                                                                    -0
+                                     1e
+
+
+
+
+                                                                                                 1e
+
+
+
+
+                                                            ε=4.0                                                          ε=8.0
+                            2   11
+                                          0.59      0.614           0.623          0.599             0.646         0.67            0.667       0.645
+Batch size
+
+
+
+
+                            2   10
+                                      0.592         0.61            0.607          0.58              0.633         0.653           0.651       0.625
+                            2    9
+                                      0.576         0.596           0.604          0.586             0.602         0.626           0.631       0.613
+                            2    8
+                                          0.56      0.581           0.588          0.562             0.587         0.607           0.613       0.592
+                                      5
+
+
+
+
+                                                    1
+
+
+
+
+                                                                  10
+
+
+
+
+                                                                                  50
+
+
+
+
+                                                                                                    5
+
+
+
+
+                                                                                                                   1
+
+
+
+
+                                                                                                                               10
+
+
+
+
+                                                                                                                                               50
+                                     -0
+
+
+
+
+                                                                                                    -0
+                                     1e
+
+
+
+
+                                                                                                 1e
+
+
+
+
+                                                                                Clipping bound
+  Figure A18: Accuracy achieved with each configuration when training WideResNet-16-4 from
+  scratch on CIFAR-10 with DP-Adam; 8 epochs, δ = 10−5 . The batch size and learning rate are tuned
+  separately for each ε and clipping bound C.
+
+
+  I.2                            F INE - TUNING WITH DP-SGD
+
+We evaluate the behavior of clipping under DP-SGD, focusing on ViT-Tiny fine-tuning on SUN397.
+We train for 8 epochs using DP-SGD with FiLM, Poisson subsampling, and δ = 10−5 , while varying
+the clipping bound C and the privacy budget ε. Figure A20 summarizes the accuracies obtained
+across the hyperparameter configurations.
+  Consistent with our earlier findings, Figure A19 shows that small clipping bounds reduce the retained
+  gradient weight for the hardest classes, especially under high learning-problem difficulty. Larger
+  clipping bounds preserve more class-specific gradient signal and thus lead to improved accuracy for
+  these harder classes, demonstrating that the same mechanism appears also with DP-SGD.
+
+
+                                                                                        29
+  Published as a conference paper at ICLR 2026
+
+
+
+
+                                                                                      SUN397, DP-SGD, ViT-Tiny
+
+∆ accuracy Relative Retained weight
+                                                                        = 8 (Easy)                                                    = 0.25 (Hard)
+                                       1.0                                                                    1.0
+
+                                       0.5                                                                    0.5
+
+                                       0.0                                                                    0.0
+                                                0            100           200         300           400             0          100        200          300        400
+
+                                       0.1                                                                    0.1
+
+                                       0.0                                                                    0.0
+                                      −0.1                                                                   −0.1
+
+                                                0            100           200         300           400             0          100        200          300        400
+                                                                                             Class rank (easy to hard)
+                                                                                      C = 0.1          C = 1.0       C = 42.0
+
+
+
+  Figure A19: Per-class relative retained gradient weight on SUN397 with ViT-Tiny trained for 8
+  epochs using DP-SGD with FiLM; δ = 10−5 . Classes are ordered from easy to hard by per-class
+  accuracy. Small clipping bounds disproportionately suppress gradients for the hardest classes, while
+  larger bounds maintain more signal and improve their performance under higher task difficulty.
+
+                                                              ViT-Tiny — sun397 (100%) — peft=film — epochs=8
+                                                               ε=0.25                                        ε=1.0                                ε=8.0
+
+                                       16834        0.281 0.284 0.299 0.307 0.305             0.432 0.444 0.486 0.462 0.474           0.458 0.472 0.527 0.485 0.501
+Batch size
+
+
+
+
+                                        212         0.269 0.271 0.284 0.299 0.301             0.473 0.485 0.515 0.526 0.528           0.571 0.582 0.619 0.632 0.629
+
+                                        210         0.272 0.274 0.291 0.304 0.305             0.453 0.465 0.499 0.515 0.513           0.56 0.573 0.592 0.59 0.594
+
+                                         28         0.274 0.277 0.291 0.298 0.295             0.425 0.434 0.458 0.455 0.447           0.501 0.51 0.537 0.556 0.555
+                                                 5
+
+
+                                                         1
+
+
+                                                                   1
+
+                                                                          26
+
+
+                                                                                 42
+
+
+
+
+                                                                                             5
+
+
+                                                                                                     1
+
+
+                                                                                                             1
+
+                                                                                                                    26
+
+
+                                                                                                                         42
+
+
+
+
+                                                                                                                                      5
+
+
+                                                                                                                                            1
+
+
+                                                                                                                                                  1
+
+                                                                                                                                                         26
+
+
+                                                                                                                                                              42
+                                                 -0
+
+
+                                                        00
+
+
+
+
+                                                                                          -0
+
+
+                                                                                                   00
+
+
+
+
+                                                                                                                                    -0
+
+
+                                                                                                                                          00
+                                               1e
+
+
+
+
+                                                                                        1e
+
+
+
+
+                                                                                                                                  1e
+                                                       0.
+
+
+
+
+                                                                                                  0.
+
+
+
+
+                                                                                                                                          0.
+
+
+
+
+                                                                                              Clipping bound
+  Figure A20: Accuracy across hyperparameter configurations for DP-SGD training. We tune the
+  learning rate separately for each configuration.
+
+
+   I.3                                   F ULL FINE - TUNE
+
+ Here we evaluate if our findings hold for full fine-tune; meaning that instead of employing parameter-
+ efficient fine-tuning (PEFT) method, we fine-tune all the model parameters. We find that full
+ fine-tuning is different from PEFT fine-tuning: the clipping bound does not clearly depend on task
+ difficulty—instead a very large clipping bound seems to be the most effective, both for easy and
+ hard tasks, which is illustrated in Fig. A22. We speculate this is due to the increase in the number of
+ trainable parameters: with PEFT methods we train just a few percent of all the parameters depending
+ on the method and classifier head size, whereas with full fine-tune we train all the parameters
+ (50 × to 200× more parameters), leading to an increase in average gradient size. Fig. A21 depicts
+ to situation in terms of relative retained weights. Even in the hardest case (ViT-Tiny, ε=0.5) the
+ gradients of the most difficult classes are not over-clipped with the smallest (useful) clipping bound.
+  Fig. A22 shows the full grid results, demonstrating that both the easy and hard classes benefit from
+  a large clipping bound. As the amount of noise increases (smaller ε) the model starts to prefer a
+  slightly smaller (though still large) clipping bound. We explain this in Figs. A23 to A25 which show
+  the gradient norm distributions for three clipping bounds picked from the grid from a reasonable
+  range around the optimum. In all cases most of the gradient norms are way above the typical clipping
+
+
+                                                                                                        30
+  Published as a conference paper at ICLR 2026
+
+
+
+
+                                                                                    SUN397, Train All Parameters
+
+Relative Retained weight
+                                               ViT-Base,  = 8                                         ViT-Tiny,  = 8                                    ViT-Tiny,  = 0.5
+                            1.0                                                       1.0                                               1.0
+
+                            0.5                                                       0.5                                               0.5
+
+                            0.0                                                       0.0                                               0.0
+                                   0                    200                400                0                 200            400               0                200                400
+                           0.05                                                     0.02                                               0.02
+      ∆ accuracy
+
+
+
+
+                                                                                    0.00
+                                                                                                                                       0.00
+                           0.00
+                                                                                 −0.02
+
+                                   0                    200                400                0                 200            400               0                200                400
+                                                                                            Class rank (easy to hard)
+                                                                             C = 40.03322              C = 54.795           C = 75.0
+
+
+
+  Figure A21: Per-class effects of gradient clipping under increasing task difficulty (left to right),
+  SUN397, 8 epochs; δ=10−5 . Class rank is based on sorting classes according to their per-class
+  accuracies. Top: relative retained weight after clipping, computed per class and normalized to the
+  class with the largest retained weight in the baseline (C=54.795). The effective clipping bounds are
+  large enough—due to the increase in the average gradient size—to keep even the hardest classes
+  gradient signal alive.
+
+
+  bounds used (e.g. 0.1, 1.0) and even above the clipping bounds that we have used in this paper for
+  the hard cases (e.g. 10, 26, 42). We speculate that with smaller models (fewer trainable parameters),
+  the easy-vs-hard effect will reappear, as hinted in our from-scratch experiment with WRN-16-4 (see
+  Section I.1).
+  Lastly, we note that training large models with full fine-tune is costly and typically leads at it bets
+  to on-par accuracy with PEFT methods Tobaben et al. (2023) or even degraded accuracy compared,
+  especially under tight privacy Ke et al. (2024); Tobaben et al. (2023).
+
+                                           sun397 (100%) — peft=none — epochs=8 — ViT-Tiny vs ViT-Base
+                                                          ViT-Tiny (ε = 0.5)                                                       ViT-Base (ε = 8.0)
+                            Full       0.145    0.145     0.146    0.146    0.146     0.147    0.142    0.128     0.454    0.454   0.454      0.454   0.454    0.454    0.455    0.458
+   Batch size
+
+
+
+
+                            215        0.212    0.213     0.215    0.216    0.217     0.218    0.217    0.207     0.673    0.676   0.679      0.681   0.684    0.685    0.688     0.69
+                            214        0.229    0.23      0.232    0.232    0.234     0.236    0.236    0.227     0.684    0.685   0.688      0.689    0.69    0.692    0.694    0.696
+                            212        0.243    0.244     0.245    0.246    0.247     0.249    0.249    0.242     0.651    0.654   0.658      0.661   0.663    0.667     0.67    0.673
+                            210        0.239    0.24      0.241    0.243    0.244     0.246    0.246    0.238     0.601    0.604   0.606      0.609   0.614    0.615    0.619    0.622
+                             28        0.217    0.217     0.218    0.219    0.22      0.222    0.222    0.217     0.509    0.511   0.513      0.516   0.512     0.52    0.523    0.525
+                                   25
+
+
+                                               5
+
+                                                        2
+
+                                                                  3
+
+                                                                           4
+
+                                                                                    9
+
+                                                                                              1
+
+                                                                                                       75
+
+
+                                                                                                                 25
+
+
+                                                                                                                          5
+
+                                                                                                                                   2
+
+                                                                                                                                           3
+
+                                                                                                                                                      4
+
+                                                                                                                                                              9
+
+                                                                                                                                                                       1
+
+                                                                                                                                                                                75
+                                           .2
+
+                                                    .2
+
+                                                              .0
+
+                                                                       .8
+
+                                                                                 .7
+
+                                                                                            .1
+
+
+
+
+                                                                                                                      .2
+
+                                                                                                                               .2
+
+                                                                                                                                        .0
+
+                                                                                                                                                  .8
+
+                                                                                                                                                            .7
+
+                                                                                                                                                                   .1
+                                         29
+
+                                                   34
+
+                                                              40
+
+                                                                      46
+
+                                                                                 54
+
+                                                                                        64
+
+
+
+
+                                                                                                                      29
+
+                                                                                                                              34
+
+                                                                                                                                       40
+
+                                                                                                                                                46
+
+                                                                                                                                                          54
+
+                                                                                                                                                                  64
+
+
+
+
+                                                                                              Clipping bound
+
+  Figure A22: Comparison of the accuracies achieved over (B, C) grid with hard (ViT-Tiny, ε=0.5)
+  and easy (ViT-Hard, ε=8) tasks while fine-tuning all the parameters, SUN397, 8 epochs; δ=10−5 .
+  Learning rate is tuned separately for each configuration. Due to the increase in average gradient size,
+  the optimal clipping bounds are much larger than with PEFT fine-tuning. With full fine-tune hard
+  tasks would benefit from even larger clipping bounds, but these start to deteriorate learning due to the
+  increase in injected noise.
+
+
+
+
+                                                                                                        31
+Published as a conference paper at ICLR 2026
+
+
+
+
+                                                                                                               C: 40.03
+
+                                  ViT-Base (eps=8)                                                              ViT-Tiny (eps=8)                                                        ViT-Tiny (eps=0.5)
+
+
+   0.0175
+
+
+
+   0.0150
+
+
+
+   0.0125
+Density
+
+
+
+
+   0.0100
+
+
+
+   0.0075
+
+
+
+   0.0050
+
+
+
+   0.0025
+
+
+
+   0.0000
+            0         500         1000         1500             2000           2500   0         500             1000         1500          2000           2500   0         500           1000         1500          2000           2500
+
+                                                                                                             Gradient norm
+
+
+
+
+Figure A23: Histogram of gradient norms in easy (ViT-Base, ε=8), medium (ViT-Tiny, ε = 8), and
+hard (ViT-Tiny, ε=0.5) tasks, C=40.03; SUN397, 8 epochs; δ=10−5 . The average gradient norm
+distribution has mass way above the usual clipping bounds.
+
+
+
+
+                                                                                                               C: 54.80
+
+                                  ViT-Base (eps=8)                                                              ViT-Tiny (eps=8)                                                        ViT-Tiny (eps=0.5)
+
+   0.025
+
+
+
+
+   0.020
+
+
+
+
+   0.015
+Density
+
+
+
+
+   0.010
+
+
+
+
+   0.005
+
+
+
+
+   0.000
+            0   200         400      600       800       1000          1200           0   200          400          600      800       1000       1200           0   200          400       600       800       1000       1200
+
+                                                                                                             Gradient norm
+
+
+
+
+Figure A24: Histogram of gradient norms in easy (ViT-Base, ε=8), medium (ViT-Tiny, ε = 8), and
+hard (ViT-Tiny, ε=0.5) tasks, C=54.8; SUN397, 8 epochs; δ=10−5 . The average gradient norm
+distribution has mass way above the usual clipping bounds.
+
+
+
+
+                                                                                                               C: 75.00
+
+                                  ViT-Base (eps=8)                                                              ViT-Tiny (eps=8)                                                        ViT-Tiny (eps=0.5)
+
+   0.016
+
+
+   0.014
+
+
+   0.012
+
+
+   0.010
+Density
+
+
+
+
+   0.008
+
+
+   0.006
+
+
+   0.004
+
+
+   0.002
+
+
+   0.000
+            0         500            1000             1500              2000          0          500                1000            1500           2000          0          500              1000            1500           2000
+
+                                                                                                             Gradient norm
+
+
+
+
+Figure A25: Histogram of gradient norms in easy (ViT-Base, ε=8), medium (ViT-Tiny, ε = 8),
+and hard (ViT-Tiny, ε=0.5) tasks, C=75; SUN397, 8 epochs; δ=10−5 . The average gradient norm
+distribution has mass way above the usual clipping bounds.
+
+
+
+
+                                                                                                                 32
+Published as a conference paper at ICLR 2026
+
+
+
+
+J   G RADIENT NORM DISTRIBUTIONS DURING TRAINING FOR SMALL AND
+    LARGE C
+
+                     ε = 8 (Easy)             ε = 1 (Medium)               ε = 0.25 (Hard)
+
+            1
+    Epoch
+
+            3
+            6
+            8
+
+                     50        100               50        100                50        100
+                                            Gradient norm
+
+Figure A26: Gradient norm distributions over training epochs for ViT-Tiny on SUN397 (8 epochs;
+δ=10−5 , C=0.1). Learning-problem difficulty increases from left to right as ε decreases. Thicker
+regions imply higher probability mass. As difficulty increases, the distributions shift toward higher
+gradient norms.
+
+
+                     ε = 8 (Easy)             ε = 1 (Medium)               ε = 0.25 (Hard)
+
+            1
+    Epoch
+
+
+
+
+            3
+            6
+            8
+
+                25        50   75    100    25        50    75   100     25        50   75    100
+                                            Gradient norm
+
+Figure A27: Gradient norm distributions over training epochs for ViT-Tiny on SUN397 (8 epochs;
+δ=10−5 , C=42). Learning-problem difficulty increases from left to right as ε decreases. Thicker
+regions imply higher probability mass. As difficulty increases, the distributions shift toward higher
+gradient norms.
+
+
+
+
+                                                  33
+Published as a conference paper at ICLR 2026
+
+
+
+
+K          P ER - CLASS EFFECTS OF GRADIENT CLIPPING
+
+                                                        ε = 0.5                                                           ε=8
+
+      Relative Retained Weight
+                                    1.0                                                    1.0
+
+                                    0.8                                                    0.8
+
+                                    0.6                                                    0.6
+
+                                    0.4                                                    0.4
+                                                                                                         C=0.1
+                                    0.2                                                    0.2           C=1
+                                                                                                         C=26
+                                    0.0                                                    0.0
+                                          1        2        3          4        5                1               2         3        4     5
+    Relative Per-Class Accuracy
+
+
+
+
+                                                                                          0.02
+                                   0.05
+                                                                                          0.01
+
+                                   0.00                                                   0.00
+
+                                                                                      −0.01
+                                  −0.05
+                                                                                      −0.02
+
+
+                                          1        2        3          4        5                1               2         3        4     5
+
+                                                                  Class rank (easy to hard)
+
+Figure A28: Per-class effects of gradient clipping under increasing task difficulty (left to right).
+Trained on Cassava with 8 epochs and tuned hyperparameters; δ = 10−5 .
+
+
+                                                       Easy (ε = 8)                                              Hard (ε = 0.5)
+    Relative Retained Weight
+
+
+
+
+                                    1.0
+
+                                    0.8
+
+                                    0.6
+
+                                    0.4
+                                                                                                     C=1e-05
+                                    0.2                                                              C=1
+                                                                                                     C=10
+                                    0.0
+                                          0   20       40         60       80       100      0          20           40        60   80   100
+
+
+                                   0.05
+           ∆ accuracy
+
+
+
+
+                                   0.00
+
+                                  −0.05
+
+                                  −0.10
+
+                                  −0.15
+                                          0   20       40         60       80       100      0          20           40        60   80   100
+
+                                                                  Class rank (easy to hard)
+
+Figure A29: Per-class effects of gradient clipping under increasing task difficulty (left to right).
+Trained on CIFAR-100 with 8 epochs and tuned hyperparameters; δ = 10−5 .
+
+
+
+
+                                                                                34
+ Published as a conference paper at ICLR 2026
+
+
+
+
+  L                           M EAN GRADIENT NORM OVER ITERATIONS
+                                  Epochs=2, Epsilon=0.25                                                                       Epochs=2, Epsilon=0.5                                                                          Epochs=2, Epsilon=1.0                                                                                            Epochs=2, Epsilon=2.0
+Mean Gradient Norm
+
+
+
+
+                                                                                              Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                         Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                                                                                                                          Mean Gradient Norm
+                     60                                                                                            60                                                                                         60                                                                                               60
+
+                     50                                                                                            50                                                                                         50                                                                                               50
+
+                     40                                                                                            40                                                                                         40                                                                                               40
+
+                     30                                                                                            30                                                                                         30                                                                                               30
+
+                          0           10          20           30                        40                             0       10         20                        30            40                              0.0         2.5                       5.0            7.5     10.0                                0.0                        2.5          5.0         7.5    10.0
+                                                Iteration                                                                             Iteration                                                                                                         Iteration                                                                                          Iteration
+
+
+                                 Figure A30: The average norm of gradient trace on SUN397 with ViT-Tiny, 2 epochs
+
+
+                                  Epochs=4, Epsilon=0.25                                                                       Epochs=4, Epsilon=0.5                                                                          Epochs=4, Epsilon=1.0                                                                                            Epochs=4, Epsilon=2.0
+Mean Gradient Norm
+
+
+
+
+                                                                                              Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                         Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                                                                                                                          Mean Gradient Norm
+                     60                                                                                            60                                                                                         60                                                                                               60
+
+                     50                                                                                            50                                                                                         50                                                                                               50
+
+                     40                                                                                            40                                                                                         40                                                                                               40
+
+                     30                                                                                            30                                                                                         30                                                                                               30
+
+                          0           20         40         60                       80                                 0       10         20                        30            40                              0                 2                             4            6                                   0                                2             4          6
+                                                Iteration                                                                             Iteration                                                                                                         Iteration                                                                                          Iteration
+
+
+                                 Figure A31: The average norm of gradient trace on SUN397 with ViT-Tiny, 4 epochs
+Mean Gradient Norm
+
+
+
+
+                                                                    Mean Gradient Norm
+
+
+
+
+                                                                                                                                                Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                                                                   Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                                                                                                                                                     Mean Gradient Norm
+                              Epochs=8, Epsilon=0.25                                                  Epochs=8, Epsilon=0.5                                                   Epochs=8, Epsilon=1.0                                                                Epochs=8, Epsilon=2.0                                                                 Epochs=8, Epsilon=8.0
+                     60                                                                  60                                                                          60                                                                                 60                                                                                60
+
+
+                     40                                                                  40                                                                          40                                                                                 40                                                                                40
+
+
+                          0      20        40        60     80                                0                          20          40                                   0                20                            40                                    0               10                        20                                      0                 10              20
+                                        Iteration                                                                       Iteration                                                       Iteration                                                                             Iteration                                                                           Iteration
+
+
+                                 Figure A32: The average norm of gradient trace on SUN397 with ViT-Tiny, 8 epochs
+
+
+                                 Epochs=16, Epsilon=0.25                                                                      Epochs=16, Epsilon=0.5                                                                          Epochs=16, Epsilon=1.0                                                                                       Epochs=16, Epsilon=2.0
+Mean Gradient Norm
+
+
+
+
+                                                                                              Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                         Mean Gradient Norm
+
+
+
+
+                                                                                                                                                                                                                                                                                          Mean Gradient Norm
+
+
+                     60                                                                                            60                                                                                         60                                                                                               60
+
+                     50                                                                                            50                                                                                         50                                                                                               50
+
+                     40                                                                                            40                                                                                         40                                                                                               40
+
+                     30                                                                                            30                                                                                         30                                                                                               30
+
+                          0        20           40        60        80                                                  0      10         20                   30             40                                   0          10                        20             30      40                                   0                          10          20          30     40
+                                                Iteration                                                                             Iteration                                                                                                         Iteration                                                                                          Iteration
+
+
+                                Figure A33: The average norm of gradient trace on SUN397 with ViT-Tiny, 16 epochs
+
+
+
+
+                                                                                                                                                                                        35
+Published as a conference paper at ICLR 2026
+
+
+
+
+M    C UMULATIVE NOISE VS . EFFECTIVE NOISE
+
+                                      102                                                        102
+
+
+
+
+                          2 Epochs
+                                      101                                                        101
+
+
+                                      100                                                        100
+
+
+                                      102                                                        102
+                          4 Epochs
+
+
+
+
+                                      101                                                        101
+        Effective Noise
+
+
+
+
+                                      100                                                        100
+
+
+                                      102                                                        102
+                          8 Epochs
+
+
+
+
+                                      101                                                        101
+                          16 Epochs
+
+
+
+
+                                      102                                                        102
+
+                                                                                                       ε = 0.5
+                                                                                                       ε = 1.0
+                                      101                                                        101   ε = 2.0
+                                                                                                       ε = 4.0
+                                                                                                       ε = 8.0
+                                            28
+                                                 29
+                                                      2 10
+                                                             2 11
+                                                                    2 12
+                                                                           2 13
+                                                                                  2 14
+                                                                                         2 15
+
+
+
+
+                                                                                                          2
+                                                                                                          4
+                                                                                                          8
+                                                                                                         16
+                                                                                                         32
+                                                                                                         64
+                                                                                                        128
+                                                                                                        256
+                                                                                                        512
+                                                                                                           4
+                                                                                                       3138
+                                                                                                           6
+                                                                                            ll
+
+
+
+
+                                                                                                       102
+                                                                                                       204
+                                                                                         Fu
+
+
+
+
+                                                             Batch Size                                    Number of Steps
+
+Figure A34: Effective noise, batch size and the number of steps under fixed-epoch DP-Adam on
+CIFAR-100 (ViT-Tiny, FiLM; N =50000, δ=10−5 ). Results are averaged over 3 seeds. The learning
+rate and clipping bound are tuned separately for each point.
+
+
+
+
+                                                                                          36
+Published as a conference paper at ICLR 2026
+
+
+
+
+                       2 Epochs
+
+
+
+                                   101
+                       4 Epochs
+
+
+
+
+                                   101
+    Cumulative Noise
+
+
+
+
+                                   102
+                       8 Epochs
+
+
+
+
+                                   101
+
+                                                                                               ε = 0.25
+                       16 Epochs
+
+
+
+
+                                                                                               ε = 0.5
+                                   102
+                                                                                               ε = 1.0
+
+                                                                                               ε = 2.0
+
+                                                                                               ε = 4.0
+                                         2 10
+                                                2 11
+                                                       2 12
+                                                              2 13
+                                                                     2 14
+                                                                            2 15
+
+
+
+
+                                                                                              2
+                                                                                              4
+                                                                                              8
+                                                                                                        16
+                                                                                                        32
+                                                                                                        64
+                                                                                                          8
+                                                                                                          6
+                                                                                                          2
+                                                                                                         24
+                                                                                                         48
+                                                                                      ll
+
+
+
+
+                                                                                                       12
+                                                                                                       25
+                                                                                                       51
+                                                                                   Fu
+
+
+
+
+                                                                                                      10
+                                                                                                      20
+
+
+
+
+                                                          Batch Size                                 Number of Steps
+                                                 ∆ Accuracy
+                                                                     0.00      0.01    0.02   0.03   0.04   0.05
+
+
+Figure A35: Cumulative noise, batch size and the number of steps under fixed-epoch DP-Adam on
+SUN397 (ViT-Tiny, FiLM; N =87002, δ=10−5 ). Results are averaged over 3 seeds. The learning
+rate and clipping bound are tuned separately for each point.
+
+
+
+
+                                                                                      37
+Published as a conference paper at ICLR 2026
+
+
+
+
+                                        102
+                            2 Epochs
+
+
+
+
+                                        101
+
+
+
+
+                                        102
+                            4 Epochs
+
+
+
+
+                                        101
+    Effective Noise (σ/q)
+
+
+
+
+                                        102
+                            8 Epochs
+
+
+
+
+                                        101
+                            16 Epochs
+
+
+
+
+                                        102
+                                                                                                    ε = 0.25
+                                                                                                    ε = 0.5
+                                                                                                    ε = 1.0
+                                        101                                                         ε = 2.0
+                                                                                                    ε = 4.0
+                                              2 10
+
+                                                     2 11
+
+                                                            2 12
+
+                                                                   2 13
+
+                                                                           2 14
+
+                                                                                  2 15
+
+
+
+
+                                                                                                   2
+                                                                                                       4
+                                                                                                            8
+                                                                                                           16
+                                                                                                                  32
+                                                                                                                     64
+
+                                                                                                                       8
+                                                                                                                       6
+                                                                                                                       2
+                                                                                                                      24
+                                                                                                                      48
+                                                                                              ll
+
+
+
+
+                                                                                                                    12
+                                                                                                                    25
+                                                                                                                    51
+                                                                                          Fu
+
+
+
+
+                                                                                                                   10
+                                                                                                                   20
+
+
+
+
+                                                               Batch Size                                   Number of Steps
+                                                       ∆ Accuracy
+                                                                          0.00    0.01    0.02     0.03    0.04   0.05
+
+
+Figure A36: Effective noise, batch size and the number of steps under fixed-epoch DP-Adam on
+SUN397 (ViT-Tiny, FiLM; N =87002, δ=10−5 ). Results are averaged over 3 seeds. The learning
+rate and clipping bound are tuned separately for each point.
+
+
+
+
+                                                                                         38
+

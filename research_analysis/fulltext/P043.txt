@@ -1,0 +1,1843 @@
+                                             A Survey of Quantization Methods for Efficient
+                                                       Neural Network Inference
+                                              Amir Gholami∗ , Sehoon Kim∗ , Zhen Dong∗ , Zhewei Yao∗ , Michael W. Mahoney, Kurt Keutzer
+                                                                           University of California, Berkeley
+                                                   {amirgh, sehoonkim, zhendong, zheweiy, mahoneymw, keutzer}@berkeley.edu
+
+
+
+                                            Abstract—As soon as abstract mathematical computa- means that it is not possible to deploy them for many
+                                         tions were adapted to computation on digital computers, resource-constrained applications. This creates a problem
+arXiv:2103.13630v3 [cs.CV] 21 Jun 2021
+
+
+
+
+                                         the problem of efficient representation, manipulation, and for realizing pervasive deep learning, which requires
+                                         communication of the numerical values in those computa- real-time inference, with low energy consumption and
+                                         tions arose. Strongly related to the problem of numerical
+                                                                                                        high accuracy, in resource-constrained environments. This
+                                         representation is the problem of quantization: in what
+                                         manner should a set of continuous real-valued numbers be
+                                                                                                        pervasive deep learning is expected to have a significant
+                                         distributed over a fixed discrete set of numbers to minimize impact on a wide range of applications such as real-time
+                                         the number of bits required and also to maximize the intelligent healthcare monitoring, autonomous driving,
+                                         accuracy of the attendant computations? This perennial audio analytics, and speech recognition.
+                                         problem of quantization is particularly relevant whenever         Achieving efficient, real-time NNs with optimal ac-
+                                         memory and/or computational resources are severely re- curacy requires rethinking the design, training, and
+                                         stricted, and it has come to the forefront in recent years due deployment of NN models [71]. There is a large body of
+                                         to the remarkable performance of Neural Network models literature that has focused on addressing these issues by
+                                         in computer vision, natural language processing, and re-
+                                                                                                        making NN models more efficient (in terms of latency,
+                                         lated areas. Moving from floating-point representations to
+                                         low-precision fixed integer values represented in four bits memory footprint, and energy consumption, etc.), while
+                                         or less holds the potential to reduce the memory footprint still providing optimal accuracy/generalization trade-offs.
+                                         and latency by a factor of 16x; and, in fact, reductions of These efforts can be broadly categorized as follows.
+                                         4x to 8x are often realized in practice in these applications.       a) Designing efficient NN model architectures:
+                                         Thus, it is not surprising that quantization has emerged One line of work has focused on optimizing the NN model
+                                         recently as an important and very active sub-area of architecture in terms of its micro-architecture [101, 111,
+                                         research in the efficient implementation of computations 127, 167, 168, 212, 253, 280] (e.g., kernel types such as
+                                         associated with Neural Networks. In this article, we survey
+                                                                                                        depth-wise convolution or low-rank factorization) as well
+                                         approaches to the problem of quantizing the numerical
+                                                                                                        as its macro-architecture [100, 101, 104, 110, 214, 233]
+                                         values in deep Neural Network computations, covering the
+                                         advantages/disadvantages of current methods. With this         (e.g., module types such as residual, or inception). The
+                                         survey and its organization, we hope to have presented a       classical techniques here mostly found new architecture
+                                         useful snapshot of the current research in quantization modules using manual search, which is not scalable. As
+                                         for Neural Networks and to have given an intelligent such, a new line of work is to design Automated machine
+                                         organization to ease the evaluation of future research in learning (AutoML) and Neural Architecture Search (NAS)
+                                         this area.                                                     methods. These aim to find in an automated way the right
+                                                                                                 NN architecture, under given constraints of model size,
+                                                            I. I NTRODUCTION                     depth, and/or width [161, 194, 232, 245, 252, 291]. We
+                                            Over the past decade, we have observed significant refer interested reader to [54] for a recent survey of NAS
+                                         improvements in the accuracy of Neural Networks (NNs) methods.
+                                         for a wide range of problems, often achieved by highly       b) Co-designing NN architecture and hardware
+                                         over-parameterized models. While the accuracy of these together: Another recent line of work has been to adapt
+                                         over-parameterized (and thus very large) NN models has (and co-design) the NN architecture for a particular target
+                                         significantly increased, the sheer size of these models hardware platform. The importance of this is because the
+                                                                                                 overhead of a NN component (in terms of latency and
+                                           ∗
+                                             Equal contribution.                                 energy) is hardware-dependent. For example, hardware
+with a dedicated cache hierarchy can execute bandwidth              distillation with prior methods (i.e., quantization and
+bound operations much more efficiently than hardware                pruning) has shown great success [195].
+without such cache hierarchy. Similar to NN architecture                  e) Quantization: Finally, quantization is an ap-
+design, initial approaches at architecture-hardware co-             proach that has shown great and consistent success in
+design were manual, where an expert would adapt/change              both training and inference of NN models. While the
+the NN architecture [70], followed by using automated               problems of numerical representation and quantization
+AutoML and/or NAS techniques [22, 23, 100, 252].                    are as old as digital computing, Neural Nets offer unique
+      c) Pruning: Another approach to reducing the                  opportunities for improvement. While this survey on
+memory footprint and computational cost of NNs is to                quantization is mostly focused on inference, we should
+apply pruning. In pruning, neurons with small saliency              emphasize that an important success of quantization has
+(sensitivity) are removed, resulting in a sparse computa-           been in NN training [10, 35, 57, 130, 247]. In particular,
+tional graph. Here, neurons with small saliency are those           the breakthroughs of half-precision and mixed-precision
+whose removal minimally affects the model output/loss               training [41, 72, 79, 175] have been the main drivers that
+function. Pruning methods can be broadly categorized                have enabled an order of magnitude higher throughput in
+into unstructured pruning [49, 86, 139, 143, 191, 257],             AI accelerators. However, it has proven very difficult to
+and structured pruning [91, 106, 156, 166, 274, 275, 279].          go below half-precision without significant tuning, and
+With unstructured pruning, one removes neurons with                 most of the recent quantization research has focused on
+with small saliency, wherever they occur. With this                 inference. This quantization for inference is the focus of
+approach, one can perform aggressive pruning, removing              this article.
+most of the NN parameters, with very little impact on                     f) Quantization and Neuroscience: Loosely related
+the generalization performance of the model. However,               to (and for some a motivation for) NN quantization
+this approach leads to sparse matrix operations, which              is work in neuroscience that suggests that the human
+are known to be hard to accelerate, and which are                   brain stores information in a discrete/quantized form,
+typically memory-bound [21, 66]. On the other hand,                 rather than in a continuous form [171, 236, 240]. A
+with structured pruning, a group of parameters (e.g.,               popular rationale for this idea is that information stored
+entire convolutional filters) is removed. This has the              in continuous form will inevitably get corrupted by noise
+effect of changing the input and output shapes of layers            (which is always present in the physical environment,
+and weight matrices, thus still permitting dense matrix             including our brains, and which can be induced by
+operations. However, aggressive structured pruning often            thermal, sensory, external, synaptic noise, etc.) [27, 58].
+leads to significant accuracy degradation. Training and             However, discrete signal representations can be more
+inference with high levels of pruning/sparsity, while               robust to such low-level noise. Other reasons, including
+maintaining state-of-the-art performance, has remained              the higher generalization power of discrete representa-
+an open problem [16]. We refer the interested reader                tions [128, 138, 242] and their higher efficiency under
+to [66, 96, 134] for a thorough survey of related work              limited resources [241], have also been proposed. We
+in pruning/sparsity.                                                refer the reader to [228] for a thorough review of related
+      d) Knowledge distillation: Model distillation [3, 95,         work in neuroscience literature.
+150, 177, 195, 207, 269, 270] involves training a large                The goal of this work is to introduce current methods
+model and then using it as a teacher to train a more com-           and concepts used in quantization and to discuss the
+pact model. Instead of using “hard” class labels during             current challenges and opportunities in this line of
+the training of the student model, the key idea of model            research. In doing so, we have tried to discuss most
+distillation is to leverage the “soft” probabilities produced       relevant work. It is not possible to discuss every work in
+by the teacher, as these probabilities can contain more             a field as large as NN quantization in the page limit of a
+information about the input. Despite the large body of              short survey; and there is no doubt that we have missed
+work on distillation, a major challenge here is to achieve a        some relevant papers. We apologize in advance both to
+high compression ratio with distillation alone. Compared            the readers and the authors of papers that we may have
+to quantization and pruning, which can maintain the                 neglected.
+performance with ≥ 4× compression (with INT8 and                       In terms of the structure of this survey, we will first
+lower precision), knowledge distillation methods tend to            provide a brief history of quantization in Section II,
+have non-negligible accuracy degradation with aggressive            and then we will introduce basic concepts underlying
+compression. However, the combination of knowledge                  quantization in Section III. These basic concepts are
+
+
+                                                                2
+shared with most of the quantization algorithms, and              (also briefly discussed in Section IV-F). This concept was
+they are necessary for understanding and deploying                extended and became practical in [53, 55, 67, 208] for real
+existing methods. Then we discuss more advanced topics            communication applications. Other important historical
+in Section IV. These mostly involve recent state-of-the-art       research on quantization in signal processing in that time
+methods, especially for low/mixed-precision quantization.         period includes [188], which introduced the Pulse Code
+Then we discuss the implications of quantization in               Modulation (PCM) concept (a pulsing method proposed
+hardware accelerators in Section V, with a special focus          to approximate/represent/encode sampled analog signals),
+on edge processors. Finally, we provide a summary and             as well as the classical result of high resolution quanti-
+conclusions in Section VII.                                       zation [14]. We refer the interested reader to [76] for a
+                                                                  detailed discussion of these issues.
+      II. G ENERAL H ISTORY OF Q UANTIZATION                         Quantization appears in a slightly different way in
+   Gray and Neuhoff have written a very nice survey of the        algorithms that use numerical approximation for problems
+history of quantization up to 1998 [76]. The article is an        involving continuous mathematical quantities, an area that
+excellent one and merits reading in its entirety; however,        also has a long history, but that also received renewed
+for the reader’s convenience we will briefly summarize            interest with the advent of the digital computer. In
+some of the key points here. Quantization, as a method            numerical analysis, an important notion was (and still is)
+to map from input values in a large (often continuous) set        that of a well-posed problem—roughly, a problem is well-
+to output values in a small (often finite) set, has a long        posed if: a solution exists; that solution is unique; and
+history. Rounding and truncation are typical examples.            that solution depends continuously on the input data in
+Quantization is related to the foundations of the calculus,       some reasonable topology. Such problems are sometimes
+and related methods can be seen in the early 1800s                called well-conditioned problems. It turned out that, even
+(as well as much earlier), e.g., in early work on least-          when working with a given well-conditioned problem,
+squares and related techniques for large-scale (by the            certain algorithms that solve that problem “exactly” in
+standards of the early 1800s) data analysis [225]. An             some idealized sense perform very poorly in the presence
+early work on quantization dates back to 1867, where              of “noise” introduced by the peculiarities of roundoff
+discretization was used to approximate the calculation            and truncation errors. These roundoff errors have to do
+of integrals [206]; and, subsequently, in 1897, when              with representing real numbers with only finitely-many
+Shappard investigated the impact of rounding errors on            bits—a quantization specified, e.g., by the IEEE floating
+the integration result [220]. More recently, quantization         point standard; and truncation errors arise since only a
+has been important in digital signal processing, as the           finite number of iterations of an iterative algorithm can
+process of representing a signal in digital form ordinarily       actually be performed. The latter are important even in
+involves rounding, as well as in numerical analysis               “exact arithmetic,” since most problems of continuous
+and the implementation of numerical algorithms, where             mathematics cannot even in principle be solved by a
+computations on real-valued numbers are implemented               finite sequence of elementary operations; but the former
+with finite-precision arithmetic.                                 have to do with quantization. These issues led to the
+   It was not until 1948, around the advent of the digital        notion of the numerical stability of an algorithm. Let us
+computer, when Shannon wrote his seminal paper on the             view a numerical algorithm as a function f attempting
+mathematical theory of communication [215], that the              to map the input data x to the “true” solution y ; but
+effect of quantization and its use in coding theory were          due to roundoff and truncation errors, the output of the
+formally presented. In particular, Shannon argued in his          algorithm is actually some other y ∗ . In this case, the
+lossless coding theory that using the same number of              forward error of the algorithm is ∆y = y ∗ − y ; and the
+bits is wasteful, when events of interest have a non-             backward error of the algorithm is the smallest ∆x such
+uniform probability. He argued that a more optimal                that f (x + ∆x) = y ∗ . Thus, the forward error tells us
+approach would be to vary the number of bits based on the         the difference between the exact or true answer and what
+probability of an event, a concept that is now known as           was output by the algorithm; and the backward error
+variable-rate quantization. Huffman coding in particular          tells us what input data the algorithm we ran actually
+is motivated by this [109]. In subsequent work in                 solved exactly. The forward error and backward error for
+1959 [216], Shannon introduced distortion-rate functions          an algorithm are related by the condition number of the
+(which provide a lower bound on the signal distortion             problem. We refer the interested reader to [237] for a
+after coding) as well as the notion of vector quantization        detailed discussion of these issues.
+
+
+                                                              3
+A. Quantization in Neural Nets                                                  𝑄                                 𝑄
+
+   No doubt thousands of papers have been written on
+these topics, and one might wonder: how is recent work
+on NN quantization different from these earlier works?
+Certainly, many of the recently proposed “novel algo-                                            𝑟                            𝑟
+rithms” have strong connections with (and in some cases
+are essentially rediscoveries of) past work in the literature.
+However, NNs bring unique challenges and opportunities
+to the problem of quantization. First, inference and
+                                                                     Figure 1: Comparison between uniform quantization
+training of Neural Nets are both computationally intensive.
+                                                                     (left) and non-uniform quantization (right). Real values in
+So, the efficient representation of numerical values is
+                                                                     the continuous domain r are mapped into discrete, lower
+particularly important. Second, most current Neural Net
+                                                                     precision values in the quantized domain Q, which are
+models are heavily over-parameterized, so there is ample
+                                                                     marked with the orange bullets. Note that the distances
+opportunity for reducing bit precision without impacting
+                                                                     between the quantized values (quantization levels) are
+accuracy. However, one very important difference is
+                                                                     the same in uniform quantization, whereas they can vary
+that NNs are very robust to aggressive quantization and
+                                                                     in non-uniform quantization.
+extreme discretization. The new degree of freedom here
+has to do with the number of parameters involved, i.e.,
+that we are working with over-parameterized models. This             different fine-tuning methods in Section III-G, followed
+has direct implications for whether we are solving well-             by stochastic quantization in Section III-H.
+posed problems, whether we are interested in forward
+error or backward error, etc. In the NN applications                 A. Problem Setup and Notations
+driving recent developments in quantization, there is not               Assume that the NN has L layers with learnable pa-
+a single well-posed or well-conditioned problem that                 rameters, denoted as {W1 , W2 , ..., WL }, with θ denoting
+is being solved. Instead, one is interested in some sort             the combination of all such parameters. Without loss of
+of forward error metric (based on classification quality,            generality, we focus on the supervised learning problem,
+perplexity, etc.), but due to the over-parameterization,             where the nominal goal is to optimize the following
+there are many very different models that exactly or                 empirical risk minimization function:
+approximately optimize this metric. Thus, it is possible
+                                                                                                     N
+to have high error/distance between a quantized model                                          1 X
+                                                                                      L(θ) =         l(xi , yi ; θ),         (1)
+and the original non-quantized model, while still attaining                                    N i=1
+very good generalization performance. This added degree
+of freedom was not present in many of the classical                  where (x, y) is the input data and the corresponding label,
+research, which mostly focused on finding compression                l(x, y; θ) is the loss function (e.g., Mean Squared Error
+methods that would not change the signal too much,                   or Cross Entropy loss), and N is the total number of data
+or with numerical methods in which there was strong                  points. Let us also denote the input hidden activations of
+control on the difference between the “exact” versus                 the ith layer as hi , and the corresponding output hidden
+the “discretized” computation. This observation that has             activation as ai . We assume that we have the trained
+been the main driver for researching novel techniques for            model parameters θ, stored in floating point precision. In
+NN quantization. Finally,the layered structure of Neural             quantization, the goal is to reduce the precision of both
+Net models offers an additional dimension to explore.                the parameters (θ), as well as the intermediate activation
+Different layers in a Neural Net have different impact on            maps (i.e., hi , ai ) to low-precision, with minimal impact
+the loss function, and this motivates a mixed-precision              on the generalization power/accuracy of the model. To
+approach to quantization.                                            do this, we need to define a quantization operator that
+                                                                     maps a floating point value to a quantized one, which is
+      III. BASIC C ONCEPTS OF Q UANTIZATION                          described next.
+  In this section, we first briefly introduce common
+notations and the problem setup in Section III-A, and                B. Uniform Quantization
+then we describe the basic quantization concepts and                  We need first to define a function that can quantize
+methods in Section III-B-III-F. Afterwards, we discuss the           NN weights and activations to a finite set of values. This
+
+
+                                                                 4
+          𝛼 = −1             0           𝛽=1                               𝛼 = −0.5    0      𝑆𝑍             𝛽 = 1.5
+                                                           𝑟                                                                 𝑟
+
+
+
+
+                                                           𝑄                                                                 𝑄
+ −127                        0                       127           −128          −𝑍            0                       127
+
+Figure 2: Illustration of symmetric quantization and asymmetric quantization. Symmetric quantization with restricted
+range maps real values to [-127, 127], and full range maps to [-128, 127] for 8-bit quantization.
+
+
+function takes real values in floating point, and it maps scaling factor to be defined, the clipping range [α, β]
+them to a lower precision range, as illustrated in Figure 1. should first be determined. The process of choosing
+A popular choice for a quantization function is as follows: the clipping range is often referred to as calibration.
+                                                            A straightforward choice is to use the min/max of
+                    Q(r) = Int r/S − Z,                  (2) the signal for the clipping range, i.e., α = rmin , and
+                                                             β = rmax . This approach is an asymmetric quantization
+where Q is the quantization operator, r is a real valued
+                                                             scheme, since the clipping range is not necessarily
+input (activation or weight), S is a real valued scaling
+                                                             symmetric with respect to the origin, i.e., −α 6= β ,
+factor, and Z is an integer zero point. Furthermore,
+                                                             as illustrated in Figure 2 (Right). It is also possible
+the Int function maps a real value to an integer value
+                                                             to use a symmetric quantization scheme by choosing a
+through a rounding operation (e.g., round to nearest and
+                                                             symmetric clipping range of α = −β . A popular choice
+truncation). In essence, this function is a mapping from
+                                                             is to choose these based on the min/max values of the
+real values r to some integer values. This method of
+                                                             signal: −α = β = max(|rmax |, |rmin |). Asymmetric
+quantization is also known as uniform quantization, as
+                                                             quantization often results in a tighter clipping range as
+the resulting quantized values (aka quantization levels)
+                                                             compared to symmetric quantization. This is especially
+are uniformly spaced (Figure 1, left). There are also non-
+                                                             important when the target weights or activations are
+uniform quantization methods whose quantized values
+                                                             imbalanced, e.g., the activation after ReLU that always
+are not necessarily uniformly spaced (Figure 1, right),
+                                                             has non-negative values. Using symmetric quantization,
+and these methods will be discussed in more detail in
+                                                             however, simplifies the quantization function in Eq. 2 by
+Section III-F. It is possible to recover real values r from
+                                                             replacing the zero point with Z = 0:
+the quantized values Q(r) through an operation that is
+often referred to as dequantization:                                                        r
+                                                                                        Q(r) = Int       .                   (5)
+                    r̃ = S(Q(r) + Z).                    (3)                                         S
+
+Note that the recovered real values r̃ will not exactly            Here, there are two choices for the scaling factor. In “full
+match r due to the rounding operation.                             range” symmetric quantization S is chosen as 2max(|r|)
+                                                                                                                        2n −1
+C. Symmetric and Asymmetric Quantization                           (with floor rounding mode), to use the full INT8 range
+                                                                   of [-128,127]. However, in “restricted range” S is chosen
+  One important factor in uniform quantization is the
+                                                                   as max(|r|)
+                                                                       2n−1 −1 , which only uses the range of [-127,127].
+choice of the scaling factor S in Eq. 2. This scaling factor
+                                                                   As expected, the full range approach is more accurate.
+essentially divides a given range of real values r into a
+                                                                   Symmetric quantization is widely adopted in practice
+number of partitions (as discussed in [113, 133]):
+                                                                   for quantizing weights because zeroing out the zero
+                            β−α                                    point can lead to reduction in computational cost during
+                       S=          ,                     (4)
+                            2b − 1                                 inference [255], and also makes the implementation
+where [α, β] denotes the clipping range, a bounded range           more straightforward. However, note that for activation
+that we are clipping the real values with, and b is                the cross terms occupying due to the offset in the
+the quantization bit width. Therefore, in order for the            asymmetric activations are a static data independent term
+
+
+                                                               5
+                                                ×
+
+
+
+                     !"#$"#%&!"
+
+
+                      !"#$%&'                  !"#$%&' (
+
+
+
+                     !"#$%&'()
+
+                        !                     !"#$%&' )
+
+
+
+                      !"#$%&*
+                                              !"#$%&' *
+
+
+
+
+                                               !!
+
+
+
+
+                                                                                              !
+                                                                        !
+                      !"#$%&)
+
+
+                      '($"#%&#
+
+                                              !"#$%&' +
+                                                                    !"#$%&'($            /0"++$1&'($
+                                                                   )*"+,'-",'.+          )*"+,'-",'.+
+
+Figure 3: Illustration of different quantization granularities. In layerwise quantization, the same clipping range
+is applied to all the filters that belong to the same layer. This can result in bad quantization resolution for the
+channels that have narrow distributions (e.g., Filter 1 in the figure). One can achieve better quantization resolution
+using channelwise quantization that dedicates different clipping ranges to different channels.
+
+
+and can be absorbed in the bias (or used to initialize the         D. Range Calibration Algorithms: Static vs Dynamic
+accumulator) [15].                                                 Quantization
+                                                             So far, we discussed different calibration methods for
+   Using the min/max of the signal for both symmetric     determining the clipping range of [α, β]. Another impor-
+and asymmetric quantization is a popular method. How-     tant differentiator of quantization methods is when the
+ever, this approach is susceptible to outlier data in the clipping range is determined. This range can be computed
+activations. These could unnecessarily increase the range statically for weights, as in most cases the parameters
+and, as a result, reduce the resolution of quantization.  are fixed during inference. However, the activation maps
+One approach to address this is to use percentile instead differ for each input sample (x in Eq. 1). As such, there
+of min/max of the signal [172]. That is to say, instead ofare two approaches to quantizing activations: dynamic
+the largest/smallest value, the i-th largest/smallest values
+                                                          quantization, and static quantization.
+are used as β /α. Another approach is to select α and        In dynamic quantization, this range is dynamically
+β to minimize KL divergence (i.e., information loss)      calculated for each activation map during runtime. This
+between the real values and the quantized values [176].   approach requires real-time computation of the signal
+We refer the interested readers to [255] where the different
+                                                          statistics (min, max, percentile, etc.) which can have a
+calibration methods are evaluated on various models.      very high overhead. However, dynamic quantization often
+                                                          results in higher accuracy as the signal range is exactly
+   Summary (Symmetric vs Asymmetric Quantiza- calculated for each input.
+tion). Symmetric quantization partitions the clipping        Another quantization approach is static quantization,
+using a symmetric range. This has the advantage of easier in which the clipping range is pre-calculated and static
+implementation, as it leads to Z = 0 in Eq. 2. However, during inference. This approach does not add any com-
+it is sub-optimal for cases where the range could be putational overhead, but it typically results in lower
+skewed and not symmetric. For such cases, asymmetric accuracy as compared to dynamic quantization. One
+quantization is preferred.                                popular method for the pre-calculation is to run a
+
+
+                                                               6
+series of calibration inputs to compute the typical range      However, this approach inevitably comes with the extra
+of activations [113, 267]. Multiple different metrics          cost of accounting for different scaling factors.
+have been proposed to find the best range, including                c) Channelwise Quantization: A popular choice
+minimizing Mean Squared Error (MSE) between original           of the clipping range is to use a fixed value for each
+unquantized weight distribution and the corresponding          convolutional filter, independent of other channels [105,
+quantized values [40, 221, 229, 281]. One could also           113, 133, 222, 276, 285], as shown in the last column
+consider using other metrics such as entropy [189],            of Figure 3. That is to say, each channel is assigned a
+although MSE is the most common method used. Another           dedicated scaling factor. This ensures a better quantization
+approach is to learn/impose this clipping range during         resolution and often results in higher accuracy.
+NN training [36, 146, 276, 287]. Notable work here are              d) Sub-channelwise Quantization: The previous
+LQNets [276], PACT [36], LSQ [56], and LSQ+ [15]               approach could be taken to the extreme, where the
+which jointly optimizes the clipping range and the weights     clipping range is determined with respect to any groups
+in NN during training.                                         of parameters in a convolution or fully-connected layer.
+   Summary (Dynamic vs Static Quantization). Dy-               However, this approach could add considerable overhead,
+namic quantization dynamically computes the clipping           since the different scaling factors need to be taken into
+range of each activation and often achieves the highest        account when processing a single convolution or full-
+accuracy. However, calculating the range of a signal           connected layer. Therefore, groupwise quantization could
+dynamically is very expensive, and as such, practitioners      establish a good compromise between the quantization
+most often use static quantization where the clipping          resolution and the computation overhead.
+range is fixed for all inputs.                                    Summary (Quantization Granularity). Channelwise
+                                                               quantization is currently the standard method used for
+E. Quantization Granularity                                    quantizing convolutional kernels. It enables the practi-
+    In most computer vision tasks, the activation input to tioner to adjust the clipping range for each individual ker-
+a layer is convolved with many different convolutional nel with negligible overhead. In contrast, sub-channelwise
+filters, as illustrated in Figure 3. Each of these convo- quantization may result in significant overhead and is not
+lutional filters can have a different range of values. As currently the standard choice (we also refer interested
+such, one differentiator for quantization methods is the reader to [68] for tradeoffs associated with these design
+granularity of how the clipping range [α, β] is calculated choices).
+for the weights. We categorized them as follows.
+      a) Layerwise Quantization: In this approach, the F. Non-Uniform Quantization
+clipping range is determined by considering all of the            Some work in the literature has also explored non-
+weights in convolutional filters of a layer [133], as shown uniform quantization [25, 38, 62, 74, 79, 99, 118, 125,
+in the third column of Figure 3. Here one examines the 153, 159, 179, 189, 190, 238, 248, 256, 264, 266, 276,
+statistics of the entire parameters in that layer (e.g., min, 284], where quantization steps as well as quantization
+max, percentile, etc.), and then uses the same clipping levels are allowed to be non-uniformly spaced. The formal
+range for all the convolutional filters. While this approach definition of non-uniform quantization is shown in Eq. 6,
+is very simple to implement, it often results in sub-optimal where Xi represents the discrete quantization levels and
+accuracy, as the range of each convolutional filter can ∆i the quantization steps (thresholds):
+be vary a lot. For example, a convolutional kernel that
+                                                                             Q(r) = Xi , if r ∈ [∆i , ∆i+1 ).            (6)
+has relatively narrower range of parameters may lose its
+quantization resolution due to another kernel in the same Specifically, when the value of a real number r falls in
+layer with a wider range.                                      between the quantization step ∆i and ∆i+1 , quantizer
+      b) Groupwise Quantization: One could group mul- Q projects it to the corresponding quantization level Xi .
+tiple different channels inside a layer to calculate the clip- Note that neither Xi ’s nor ∆i ’s are uniformly spaced.
+ping range (of either activations or convolution kernels).        Non-uniform quantization may achieve higher accuracy
+This could be helpful for cases where the distribution for a fixed bit-width, because one could better capture the
+of the parameters across a single convolution/activation distributions by focusing more on important value regions
+varies a lot. For instance, this approach was found or finding appropriate dynamic ranges. For instance, many
+useful in Q-BERT [219] for quantizing Transformer [243] non-uniform quantization methods have been designed for
+models that consist of fully-connected attention layers. bell-shaped distributions of the weights and activations
+
+
+                                                             7
+                 Pre-trained model                                    Pre-trained model      Calibration data
+                                           Training data
+                   Quantization                                                     Calibration
+
+
+                          Retraining / Finetuning                                  Quantization
+
+
+                             Quantized model                                      Quantized model
+
+Figure 4: Comparison between Quantization-Aware Training (QAT, Left) and Post-Training Quantization (PTQ,
+Right). In QAT, a pre-trained model is quantized and then finetuned using training data to adjust parameters and
+recover accuracy degradation. In PTQ, a pre-trained model is calibrated using calibration data (e.g., a small subset
+of training data) to compute the clipping ranges and the scaling factors. Then, the model is quantized based on the
+calibration result. Note that the calibration process is often conducted in parallel with the finetuning process for
+QAT.
+
+
+that often involve long tails [12, 25, 61, 115, 147, 179].            Summary (Uniform vs Non-uniform Quantization).
+A typical rule-based non-uniform quantization is to                Generally, non-uniform quantization enables us to better
+use a logarithmic distribution [179, 283], where the               capture the signal information, by assigning bits and
+quantization steps and levels increase exponentially               discreitizing the range of parameters non-uniformly.
+instead of linearly. Another popular branch is binary-             However, non-uniform quantization schemes are typically
+code-based quantization [78, 107, 118, 258, 276] where             difficult to deploy efficiently on general computation
+a real-number vector r ∈ RnPis quantized into m binary             hardware, e.g., GPU and CPU. As such, the uniform
+vectors by representing r ≈ m   i=1 αi bi , with the scaling       quantization is currently the de-facto method due to its
+factors αi ∈ R and the binary vectors bi ∈ {−1, +1}n .             simplicity and its efficient mapping to hardware.
+Since there is no closed-form
+                           P solution for minimizing
+the error between r and m     i=1 αi bi , previous research        G. Fine-tuning Methods
+relies on heuristic solutions. To further improve the
+                                                               It is often necessary to adjust the parameters in the NN
+quantizer, more recent work [78, 234, 258] formulates
+                                                            after quantization. This can either be performed by re-
+non-uniform quantization as an optimization problem.
+                                                            training the model, a process that is called Quantization-
+As shown in Eq. 7, the quantization steps/levels in the
+                                                            Aware Training (QAT), or done without re-training,
+quantizer Q are adjusted to minimize the difference
+                                                            a process that is often referred to as Post-Training
+between the original tensor and the quantized counterpart.
+                                                            Quantization (PTQ). A schematic comparison between
+                                                            these two approaches is illustrated in Figure 4, and further
+                     min kQ(r) − rk2                    (7) discussed below (we refer interested reader to [183] for
+                       Q
+                                                            more detailed discussion on this topic).
+Furthermore, the quantizer itself can also be jointly          1) Quantization-Aware Training: Given a trained
+trained with the model parameters. These methods are model, quantization may introduce a perturbation to the
+referred to as learnable quantizers, and the quantization trained model parameters, and this can push the model
+steps/levels are generally trained with iterative optimiza- away from the point to which it had converged when it
+tion [258, 276] or gradient descent [125, 158, 264].        was trained with floating point precision. It is possible to
+   In addition to rule-based and optimization-based non- address this by re-training the NN model with quantized
+uniform quantization, clustering can also be beneficial to parameters so that the model can converge to a point with
+alleviate the information loss due to quantization. Some better loss. One popular approach is to use Quantization-
+works [74, 256] use k-means on different tensors to Aware Training (QAT), in which the usual forward
+determine the quantization steps and levels, while other and backward pass are performed on the quantized
+work [38] applies a Hessian-weighted k-means clustering model in floating point, but the model parameters are
+on weights to minimize the performance loss. Further quantized after each gradient update (similar to projected
+discussion can be found in Section IV-F.                    gradient descent). In particular, it is important to do
+
+
+                                                               8
+Figure 5: Illustration of Quantization-Aware Training procedure, including the use of Straight Through Estimator
+(STE).
+
+
+this projection after the weight update is performed               in Section III-H). Other approaches using combinatorial
+in floating point precision. Performing the backward               optimization [65], target propagation [140], or Gumbel-
+pass with floating point is important, as accumulating             softmax [116] have also been proposed. Another different
+the gradients in quantized precision can result in zero-           class of alternative methods tries to use regularization
+gradient or gradients that have high error, especially in          operators to enforce the weight to be quantized. This
+low-precision [42, 80, 81, 107, 159, 186, 204, 231].               removes the need to use the non-differentiable quanti-
+   An important subtlety in backpropagation is how the             zation operator in Eq. 2. These are often referred to
+the non-differentiable quantization operator (Eq. 2) is            as Non-STE methods [4, 8, 39, 99, 144, 184, 283].
+treated. Without any approximation, the gradient of this           Recent research in this area includes ProxQuant [8]
+operator is zero almost everywhere, since the rounding             which removes the rounding operation in the quantization
+operation in Eq. 2 is a piece-wise flat operator. A                formula Eq. 2, and instead uses the so-called W-shape,
+popular approach to address this is to approximate                 non-smooth regularization function to enforce the weights
+the gradient of this operator by the so-called Straight            to quantized values. Other notable research includes
+Through Estimator (STE) [13]. STE essentially ignores              using pulse training to approximate the derivative of
+the rounding operation and approximates it with an                 discontinuous points [45], or replacing the quantized
+identity function, as illustrated in Figure 5.                     weights with an affine combination of floating point and
+   Despite the coarse approximation of STE, it often               quantized parameters [165]. The recent work of [181]
+works well in practice, except for ultra low-precision quan-       also suggests AdaRound, which is an adaptive rounding
+tization such as binary quantization [8]. The work of [271]        method as an alternative to round-to-nearest method.
+provides a theoretical justification for this phenomena,           Despite interesting works in this area, these methods
+and it finds that the coarse gradient approximation of STE         often require a lot of tuning and so far STE approach is
+can in expectation correlate with population gradient (for         the most commonly used method.
+a proper choice of STE). From a historical perspective,               In addition to adjusting model parameters, some prior
+we should note that the original idea of STE can be                work found it effective to learn quantization parameters
+traced back to the seminal work of [209, 210], where an            during QAT as well. PACT [36] learns the clipping
+identity operator was used to approximate gradient from            ranges of activations under uniform quantization, while
+the binary neurons.                                                QIT [125] also learns quantization steps and levels as an
+   While STE is the mainstream approach [226, 289],                extension to a non-uniform quantization setting. LSQ [56]
+other approaches have also been explored in the lit-               introduces a new gradient estimate to learn scaling factors
+erature [2, 25, 31, 59, 144, 164]. We should first                 for non-negative activations (e.g., ReLU) during QAT, and
+mention that [13] also proposes a stochastic neuron                LSQ+ [15] further extends this idea to general activation
+approach as an alternative to STE (this is briefly discussed       functions such as swish [202] and h-swish [100] that
+
+
+                                                               9
+produce negative values.                                      that better reduces the loss. While AdaRound restricts
+   Summary (QAT). QAT has been shown to work                  the changes of the quantized weights to be within ±1
+despite the coarse approximation of STE. However, the         from their full-precision counterparts, AdaQuant [108]
+main disadvantage of QAT is the computational cost of         proposes a more general method that allows the quantized
+re-training the NN model. This re-training may need           weights to change as needed. PTQ schemes can be taken
+to be performed for several hundred epochs to recover         to the extreme, where neither training nor testing data
+accuracy, especially for low-bit precision quantization. If   are utilized during quantization (aka zero-shot scenarios),
+a quantized model is going to be deployed for an extended     which is discussed next.
+period, and if efficiency and accuracy are especially            Summary (PTQ). In PTQ, all the weights and acti-
+important, then this investment in re-training is likely      vations quantization parameters are determined without
+to be worth it. However, this is not always the case, as      any re-training of the NN model. As such, PTQ is a very
+some models have a relatively short lifetime. Next, we        fast method for quantizing NN models. However, this
+next discuss an alternative approach that does not have       often comes at the cost of lower accuracy as compared
+this overhead.                                                to QAT.
+   2) Post-Training Quantization: An alternative to the          3) Zero-shot Quantization: As discussed so far, in
+expensive QAT method is Post-Training Quantization            order to achieve minimal accuracy degradation after
+(PTQ) which performs the quantization and the adjust-         quantization, we need access to the entire of a fraction
+ments of the weights, without any fine-tuning [11, 24, 40,    of training data. First, we need to know the range of
+60, 61, 68, 69, 89, 108, 142, 148, 174, 182, 223, 281].       activations so that we can clip the values and determine
+As such, the overhead of PTQ is very low and often            the proper scaling factors (which is usually referred to as
+negligible. Unlike QAT, which requires a sufficient           calibration in the literature). Second, quantized models
+amount of training data for retraining, PTQ has an            often require fine-tuning to adjust the model parameters
+additional advantage that it can be applied in situations     and recover the accuracy degradation. In many cases,
+where data is limited or unlabeled. However, this often       however, access to the original training data is not possible
+comes at the cost of lower accuracy as compared to QAT,       during the quantization procedure. This is because the
+especially for low-precision quantization.                    training dataset is either too large to be distributed,
+   For this reason, multiple approaches have been pro-        proprietary (e.g., Google’s JFT-300M), or sensitive due to
+posed to mitigate the accuracy degradation of PTQ. For        security or privacy concerns (e.g., medical data). Several
+example, [11, 63] observe inherent bias in the mean and       different methods have been proposed to address this
+variance of the weight values following their quantization    challenge, which we refer to as zero-shot quantization
+and propose bias correction methods; and [174, 182]           (ZSQ). Inspired by [182], here we first describe two
+show that equalizing the weight ranges (and implicitly        different levels of zero-shot quantization:
+activation ranges) between different layers or channels          • Level 1: No data and no finetuning (ZSQ + PTQ).
+can reduce quantization errors. ACIQ [11] analytically           • Level 2: No data but requires finetuning (ZSQ +
+computes the optimal clipping range and the channel-wise            QAT).
+bitwidth setting for PTQ. Although ACIQ can achieve           Level 1 allows faster and easier quantization without
+low accuracy degradation, the channel-wise activation         any finetuning. Finetuning is in general time-consuming
+quantization used in ACIQ is hard to efficiently deploy on    and often requires additional hyperparamenter search.
+hardware. In order to address this, the OMSE method [40]      However, Level 2 usually results in higher accuracy,
+removes channel-wise quantization on activation and           as finetuning helps the quantized model to recover
+proposes to conduct PTQ by optimizing the L2 distance         the accuracy degradation, particularly in ultra-low bit
+between the quantized tensor and the corresponding            precision settings [85]. The work of [182] uses a Level
+floating point tensor. Furthermore, to better alleviate       1 approach that relies on equalizing the weight ranges
+the adverse impact of outliers on PTQ, an outlier             and correcting bias errors to make a given NN model
+channel splitting (OCS) method is proposed in [281]           more amenable to quantization without any data or
+which duplicates and halves the channels containing           finetuning. However, as this method is based on the scale-
+outlier values. Another notable work is AdaRound [181]        equivariance property of (piece-wise) linear activation
+which shows that the naive round-to-nearest method for        functions, it can be sub-optimal for NNs with non-linear
+quantization can counter-intuitively results in sub-optimal   activations, such as BERT [46] with GELU [94] activation
+solutions, and it proposes an adaptive rounding method        or MobileNetV3 [100] with swish activation [203].
+
+
+                                                          10
+       FP32 Weight     FP32 Activation       INT4 Weight       INT4 Activation       INT4 Weight    INT4 Activation
+
+                                                      Dequantize
+                                                         FP32
+            Multiplication (FP32)                Multiplication (FP32)                   Multiplication (INT4)
+                        FP32                                   FP32                                  INT4
+            Accumulation (FP32)                  Accumulation (FP32)                     Accumulation (INT32)
+                                                               FP32                                  INT32
+                                                      Requantize                              Requantize
+
+
+              FP32 Activation                       INT4 Activation                        INT4 Activation
+
+Figure 6: Comparison between full-precision inference (Left), inference with simulated quantization (Middle), and
+inference with integer-only quantization (Right).
+
+
+   A popular branch of research in ZSQ is to generate           and directly perform backpropagation on them until their
+synthetic data similar to the real data from which the          internal statistics become similar to those of the real data.
+target pre-trained model is trained. The synthetic data is      To take a step further, recent research [37, 90, 259] finds
+then used for calibrating and/or finetuning the quantized       it effective to train and exploit generative models that
+model. An early work in this area [28] exploits Generative      can better capture the real data distribution and generate
+Adversarial Networks (GANs) [75] for synthetic data             more realistic synthetic data.
+generation. Using the pre-trained model as a discriminator,        Summary (ZSQ). Zero Shot (aka data free) quan-
+it trains the generator so that its outputs can be well         tization performs the entire quantization without any
+classified by the discriminator. Then, using the synthetic      access to the training/validation data. This is particularly
+data samples collected from the generator, the quantized        important for Machine Learning as a Service (MLaaS)
+model can be finetuned with knowledge distillation from         providers who want to accelerate the deployment of a
+the full-precision counterpart (see Section IV-D for more       customer’s workload, without the need to access their
+details). However, this method fails to capture the internal    dataset. Moreover, this is important for cases where
+statistics (e.g., distributions of the intermediate layer       security or privacy concerns may limit access to the
+activations) of the real data, as it is generated only using    training data.
+the final outputs of the model. Synthetic data which
+does not take the internal statistics into account may
+not properly represent the real data distribution [85]. To      H. Stochastic Quantization
+address this, a number of subsequent efforts use the statis-       During inference, the quantization scheme is usually
+tics stored in Batch Normalization (BatchNorm) [112],           deterministic. However, this is not the only possibility,
+i.e., channel-wise mean and variance, to generate more          and some works have explored stochastic quantization for
+realistic synthetic data. In particular, [85] generates data    quantization aware training as well as reduced precision
+by directly minimizing the KL divergence of the internal        training [13, 79]. The high level intuition has been that the
+statistics, and it uses the synthetic data to calibrate and     stochastic quantization may allow a NN to explore more,
+finetune the quantized models. Furthermore, ZeroQ [24]          as compared to deterministic quantization. One popular
+shows that the synthetic data can be used for sensitivity       supporting argument has been that small weight updates
+measurement as well as calibration, thereby enabling            may not lead to any weight change, as the rounding
+mixed-precision post-training quantization without any          operation may always return the same weights. However,
+access to the training/validation data. ZeroQ also extends      enabling a stochastic rounding may provide the NN an
+ZSQ to the object detection tasks, as it does not rely          opportunity to escape, thereby updating its parameters.
+on the output labels when generating data. Both [85]               More formally, stochastic quantization maps the float-
+and [24] set the input images as trainable parameters           ing number up or down with a probability associated
+
+
+                                                           11
+                                                                                                  Relative Energy Cost                     Relative Area Cost
+                                                             Operation:         Energy(pJ):                              Area(μm𝟐 ):
+                   103     Titan RTX                         8b Add
+                                                             16b Add
+                                                                                0.03
+                                                                                0.05
+                                                                                                                         36
+                                                                                                                         67
+                           A100                              32b Add            0.1                                      137
+Operators (Tops)
+
+
+
+
+                                                             16b FP Add         0.4                                      1360
+                                                             32b FP Add         0.9                                      4184
+                                                             8b Mult            0.2                                      282
+                   102                                       32b Mult           3.1                                      3495
+                                                             16b FP Mult        1.1                                      1640
+                                                             32b FP Mult        3.7                                      7700
+                                                             32b SRAM Read (8kb)5.0                                      N/A
+                                                             32b DRAM Read      640                                      N/A
+                         FP32      FP16        INT8   INT4                                    1     10   100   1000 10000              1      10   100   1000
+                                       Data Type
+
+Figure 7: (Left) Comparison between peak throughput for different bit-precision logic on Titan RTX and A100
+GPU. (Right) Comparison of the corresponding energy cost and relative area cost for different precision for
+45nm technology [97]. As one can see, lower precision provides exponentially better energy efficiency and higher
+throughput.
+
+
+to the magnitude of the weight update. For instance, Then we will describe how distillation can be used to
+in [29, 79], the Int operator in Eq. 2 is defined as        boost the quantization accuracy in Section IV-D, and then
+                 (                                          we will discuss extremely low bit precision quantization
+                   bxc with probability dxe − x,
+        Int(x) =                                        (8) in Section IV-E. Finally, we will briefly describe the
+                   dxe with probability x − bxc.            different methods for vector quantization in Section IV-F.
+However, this definition cannot be used for binary
+quantization. Hence, [42] extends this to                   A. Simulated and Integer-only Quantization
+                   (                                           There are two common approaches to deploy a quan-
+                     −1 with probability 1 − σ(x),
+      Binary(x) =                                       (9) tized NN model, simulated quantization (aka fake quan-
+                     +1 with probability σ(x),
+                                                            tization) and integer-only quantization (aka fixed-point
+where Binary is a function to binarize the real value x, quantization). In simulated quantization, the quantized
+and σ(·) is the sigmoid function.                           model parameters are stored in low-precision, but the
+   Recently, another stochastic quantization method is operations (e.g. matrix multiplications and convolutions)
+introduced in QuantNoise [59]. QuantNoise quantizes a are carried out with floating point arithmetic. Therefore,
+different random subset of weights during each forward the quantized parameters need to be dequantized before
+pass and trains the model with unbiased gradients. This the floating point operations as schematically shown
+allows lower-bit precision quantization without significant in Figure 6 (Middle). As such, one cannot fully benefit
+accuracy drop in many computer vision and natural from fast and efficient low-precision logic with simulated
+language processing models. However, a major challenge quantization. However, in integer-only quantization, all
+with stochastic quantization methods is the overhead of the operations are performed using low-precision integer
+creating random numbers for every single weight update, arithmetic [113, 132, 154, 193, 267], as illustrated
+and as such they are not yet adopted widely in practice. in Figure 6 (Right). This permits the entire inference
+                                                            to be carried out with efficient integer arithmetic, without
+IV. A DVANCED C ONCEPTS : Q UANTIZATION B ELOW 8 any floating point dequantization of any parameters or
+                           BITS                             activations.
+   In this section, we will discuss more advanced topics       In general, performing the inference in full-precision
+in quantization which are mostly used for sub-INT8 with floating point arithmetic may help the final quantiza-
+quantization. We will first discuss simulated quantiza- tion accuracy, but this comes at the cost of not being able
+tion and its difference with integer-only quantization to benefit from the low-precision logic. Low-precision
+in Section IV-A. Afterward, we will discuss different logic has multiple benefits over the full-precision coun-
+methods for mixed-precision quantization in Section IV-B, terpart in terms of latency, power consumption, and
+followed by hardware-aware quantization in Section IV-C. area efficiency. As shown in Figure 7 (left), many
+
+
+                                                                     12
+                                                                                       Sensitivity: Flat vs. Sharp Local Minima
+          Inference Latency                                                                                                            17th Block       0 = 0.7
+
+                                                                                              1
+
+
+
+
+                                                                                 Loss(Log)
+                                                                                                                                                                               1
+
+
+
+
+                                                                                                                                                                   Loss(Log)
+                                                       Balance the
+                                                                                             0.5                                                                               0
+
+                                                                                              0                                                                                1
+
+
+                                                        Trade-off
+                                                                                                                                                                               2
+                                                                                               0.4
+                                                                                                     0.2                                                                       0.4
+                                                                                                           0                                                                         0.2
+                                                                                                               0.2                                         0.4                             0
+                                                                                                   ✏1                                    0        0.2                                                                                  0.4
+                                                                                                                     0.4         0.2                                               ✏1          0.2                      0        0.2
+                                                                                                                           0.4                                                                       0.4         0.2
+                                                                                                                                             ✏2                                                            0.4
+
+             INT8     INT4
+                                                                                                                                                                                                                            ✏2
+
+
+
+
+                                 +              +                +                                         +               ...                    +                                                              +
+
+                                                                                                                                                                   512 512
+                                                                                                                                                                  conv16/17
+                                                      128 128          128 128
+                                                     conv6/7          conv8/9
+
+                64       6464           6464
+              conv1    conv2/3        conv4/5
+                                                                                                                                                                                                                       FC&softmax
+
+
+
+             4 Bits    4 Bits        4 Bits         4 Bits           4 Bits                                                ...                                    4 Bits                                               4 Bits
+             8 Bits    8 Bits        8 Bits         8 Bits           8 Bits                                                                                       8 Bits                                               8 Bits
+
+Figure 8: Illustration of mixed-precision quantization. In mixed-precision quantization the goal is to keep sensitive
+and efficient layers in higher precision, and only apply low-precision quantization to insensitive and inefficient
+layers. The efficiency metric is hardware dependant, and it could be latency or energy consumption.
+
+
+hardware processors, including NVIDIA V100 and Titan      shifting, but no integer division. Importantly, in this
+RTX, support fast processing of low-precision arithmetic  approach, all the additions (e.g. residual connections)
+that can boost the inference throughput and latency.      are enforced to have the same dyadic scale, which can
+Moreover, as illustrated in Figure 7 (right) for a 45nm   make the addition logic simpler with higher efficiency.
+technology [97], low-precision logic is significantly more   Summary (Simulated vs Integer-only Quantiza-
+efficient in terms of energy and area. For example,       tion). In general integer-only and dyadic quantization
+performing INT8 addition is 30× more energy efficient     are more desirable as compared to simulated/fake quanti-
+and 116× more area efficient as compared to FP32          zation. This is because integer-only uses lower precision
+addition [97].                                            logic for the arithmetic, whereas simulated quantization
+                                                          uses floating point logic to perform the operations.
+   Notable integer-only quantization works include [154],
+                                                          However, this does not mean that fake quantization is
+which fuses Batch Normalization into the previous
+                                                          never useful. In fact, fake quantization methods can
+convolution layer, and [113], which proposes an integer-
+                                                          be beneficial for problems that are bandwidth-bound
+only computation method for residual networks with
+                                                          rather than compute-bound, such as in recommendation
+batch normalization. However, both methods are limited
+                                                          systems [185]. For these tasks, the bottleneck is the
+to ReLU activation. The recent work of [132] addresses
+                                                          memory footprint and the cost of loading parameters
+this limitation by approximating GELU [94], Softmax,
+                                                          from memory. Therefore, performing fake quantization
+and Layer Normalization [6] with integer arithmetic
+                                                          can be acceptable for these cases.
+and further extends integer-only quantization to Trans-
+former [243] architectures.                               B. Mixed-Precision Quantization
+  Dyadic quantization is another class of integer-only     It is easy to see that the hardware performance im-
+quantization, where all the scaling is performed with proves as we use lower precision quantization. However,
+dyadic numbers, which are rational numbers with integer uniformly quantizing a model to ultra low-precision can
+values in their numerator and a power of 2 in the cause significant accuracy degradation. It is possible to
+denominator [267]. This results in a computational graph address this with mixed-precision quantization [51, 82,
+that only requires integer addition, multiplication, bit 102, 162, 187, 199, 211, 239, 246, 249, 263, 282, 286].
+
+
+                                                                13
+In this approach, each layer is quantized with different        of different NN models. In this approach, the layers of a
+bit precision, as illustrated in Figure 8. One challenge        NN are grouped into sensitive/insensitive to quantization,
+with this approach is that the search space for choosing        and higher/lower bits are used for each layer. As such,
+this bit setting is exponential in the number of layers.        one can minimize accuracy degradation and still benefit
+Different approaches have been proposed to address this         from reduced memory footprint and faster speed up with
+huge search space.                                              low precision quantization. Recent work [267] has also
+   Selecting this mixed-precision for each layer is essen-      shown that this approach is hardware-efficient as mixed-
+tially a searching problem, and many different methods          precision is only used across operations/layers.
+have been proposed for it. The recent work of [246]
+proposed a reinforcement learning (RL) based method to          C. Hardware Aware Quantization
+determine automatically the quantization policy, and the           One of the goals of quantization is to improve the
+authors used a hardware simulator to take the hardware          inference latency. However, not all hardware provide
+accelerator’s feedback in the RL agent feedback. The            the same speed up after a certain layer/operation is
+paper [254] formulated the mixed-precision configuration        quantized. In fact, the benefits from quantization is
+searching problem as a Neural Architecture Search (NAS)         hardware-dependant, with many factors such as on-chip
+problem and used the Differentiable NAS (DNAS) method           memory, bandwidth, and cache hierarchy affecting the
+to efficiently explore the search space. One disadvantage       quantization speed up.
+of these exploration-based methods [246, 254] is that they         It is important to consider this fact for achieving
+often require large computational resources, and their          optimal benefits through hardware-aware quantization [87,
+performance is typically sensitive to hyperparameters and       91, 246, 250, 254, 256, 265, 267]. In particular, the
+even initialization.                                            work [246] uses a reinforcement learning agent to
+   Another class of mixed-precision methods uses periodic       determine the hardware-aware mixed-precision setting
+function regularization to train mixed-precision models         for quantization, based on a look-up table of latency
+by automatically distinguishing different layers and            with respect to different layers with different bitwidth.
+their varying importance with respect to accuracy while         However, this approach uses simulated hardware latency.
+learning their respective bitwidths [184].                      To address this the recent work of [267] directly deploys
+   Different than these exploration and regularization-         quantized operations in hardware, and measures the
+based approaches, HAWQ [51] introduces an automatic             actual deployment latency of each layer for different
+way to find the mixed-precision settings based on second-       quantization bit precisions.
+order sensitivity of the model. It was theoretically shown
+                                                                D. Distillation-Assisted Quantization
+that the trace of the second-order operator (i.e., the
+Hessian) can be used to measure the sensitivity of a              An interesting line of work in quantization is to
+layer to quantization [50], similar to results for pruning     incorporate model distillation to boost quantization accu-
+in the seminal work of Optimal Brain Damage [139].             racy [126, 177, 195, 267]. Model distillation [3, 95, 150,
+In HAWQv2, this method was extended to mixed-                  177, 195, 207, 268, 270, 289] is a method in which a
+precision activation quantization [50], and was shown to       large model with higher accuracy is used as a teacher to
+be more than 100x faster than RL based mixed-precision         help the training of a compact student model. During the
+methods [246]. Recently, in HAWQv3, an integer-only,           training of the student model, instead of using just the
+hardware-aware quantization was introduced [267] that          ground-truth class labels, model distillation proposes to
+proposed a fast Integer Linear Programming method to           leverage the soft probabilities produced by the teacher,
+find the optimal bit precision for a given application-        which may contain more information of the input. That is
+specific constraint (e.g., model size or latency). This work   the overall loss function incorporates both the student loss
+also addressed the common question about hardware              and the distillation loss, which is typically formulated as
+efficiency of mixed-precision quantization by directly         follows:
+deploying them on T4 GPUs, showing up to 50% speed                      L = αH(y, σ(zs )) + βH(σ(zt , T ), σ(zs , T ))   (10)
+up with mixed-precision (INT4/INT8) quantization as
+compared to INT8 quantization.                                     In Eq. 10, α and β are weighting coefficients to tune the
+   Summary (Mixed-precision Quantization). Mixed-               amount of loss from the student model and the distillation
+precision quantization has proved to be an effective and        loss, y is the ground-truth class label, H is the cross-
+hardware-efficient method for low-precision quantization        entropy loss function, zs /zt are logits generated by the
+
+
+                                                           14
+student/teacher model, σ is the softmax function, and T            chosen to minimize the distance between the real-valued
+is its temperature defined as follows:                             weights and the resulting binarized weights. In other
+                                                                   words, a real-valued weight matrix W can be formulated
+                            exp zTi
+                      pi = P        zj                 (11)        as W ≈ αB , where B is a binary weight matrix that
+                            j exp T                                satisfies the following optimization problem:
+   Previous methods of knowledge distillation focus on                           α, B = argminkW − αBk2 .             (12)
+exploring different knowledge sources. [95, 150, 192] use
+logits (the soft probabilities) as the source of knowledge,       Furthermore, inspired by the observation that many
+while [3, 207, 269] try to leverage the knowledge              learned weights are close to zero, there have been
+from intermediate layers. The choices of teacher models        attempts to ternarize network by constraining the
+are also well studied, where [235, 273] use multiple           weights/activations with ternary values, e.g., +1, 0 and
+teacher models to jointly supervise the student model,         -1, thereby explicitly permitting the quantized values to
+while [43, 277] apply self-distillation without an extra       be zero [145, 159]. Ternarization also drastically reduces
+teacher model.                                                 the inference latency by eliminating the costly matrix
+                                                               multiplications as binarization does. Later, Ternary-Binary
+E. Extreme Quantization                                        Network (TBN) [244] shows that combining binary
+   Binarization, where the quantized values are con-           network weights and ternary activations can achieve an
+strained to a 1-bit representation, thereby drastically        optimal tradeoff between the accuracy and computational
+reducing the memory requirement by 32×, is the most            efficiency.
+extreme quantization method. Besides the memory ad-               Since the naive binarization and ternarization methods
+vantages, binary (1-bit) and ternary (2-bit) operations can    generally result in severe accuracy degradation, especially
+often be computed efficiently with bit-wise arithmetic and     for complex tasks such as ImageNet classification, a
+can achieve significant acceleration over higher precisions,   number of solutions have been proposed to reduce the
+such as FP32 and INT8. For instance, the peak binary           accuracy degradation in extreme quantization. The work
+arithmetic on NVIDIA V100 GPUs is 8x higher than               of [197] broadly categorizes these solutions into three
+INT8. However, a naive binarization method would lead          branches. Here, we briefly discuss each branch, and we
+to significant accuracy degradation. As such, there is a       refer the interested readers to [197] for more details.
+large body of work that has proposed different solutions             a) Quantization Error Minimization: The first
+to address this [18, 25, 47, 52, 77, 78, 83, 92, 93, 120,      branch of solutions aims to minimize the quantization
+122, 124, 129, 131, 135, 141, 149, 155, 160, 196, 198,         error, i.e., the gap between the real values and the
+205, 217, 249, 251, 260, 262, 288, 290].                       quantized values [19, 34, 62, 103, 151, 158, 164, 169,
+   An important work here is BinaryConnect [42] which          178, 218, 248]. Instead of using a single binary matrix
+constrains the weights to either +1 or -1. In this approach,   to represent real-value weights/activations, HORQ [151]
+the weights are kept as real values and are only binarized     and ABC-Net [158] use a linear combination of multiple
+during the forward and backward passes to simulate the         binary matrices, i.e., W ≈ α1 B1 + · · · + αM BM , to
+binarization effect. During the forward pass, the real-        reduce the quantization error. Inspired by the fact that
+value weights are converted into +1 or -1 based on the         binarizing the activations reduces their representational
+sign function. Then the network can be trained using           capability for the succeeding convolution block, [178]
+the standard training method with STE to propagate the         and [34] show that binarization of wider networks (i.e.,
+gradients through the non-differentiable sign function. Bi-    networks with larger number of filters) can achieve a
+narized NN [107] (BNN) extends this idea by binarizing         good trade-off between the accuracy and the model size.
+the activations as well as the weights. Jointly binarizing           b) Improved Loss function: Another branch of
+weights and activations has the additional benefit of          works focuses on the choice of loss function [48, 98,
+improved latency, since the costly floating-point matrix       99, 251, 284]. Important works here are loss-aware
+multiplications can be replaced with lightweight XNOR          binarization and ternarization [98, 99] that directly min-
+operations followed by bit-counting. Another interesting       imize the loss with respect to the binarized/ternatized
+work is Binary Weight Network (BWN) and XNOR-                  weights. This is different from other approaches that
+Net proposed in [45], which achieve higher accuracy by         only approximate the weights and do not consider the
+incorporating a scaling factor to the weights and using        final loss. Knowledge distillation from full-precision
++α or -α instead of +1 or -1. Here, α is the scaling factor    teacher models has also been shown as a promising
+
+
+                                                              15
+method to recover the accuracy degradation after bina-            that results in as small loss as possible. As such, it is
+rization/ternarization [33, 177, 195, 260].                       completely acceptable if the quantized weights/activations
+      c) Improved Training Method: Another interesting            are far away from the non-quantized ones.
+branch of work aims for better training methods for                  Having said that, there are a lot of interesting ideas
+binary/ternary models [5, 20, 44, 73, 160, 164, 285, 288].        in the classical quantization methods in DSP that have
+A number of efforts point out the limitation of STE               been applied to NN quantization, and in particular vector
+in backpropagating gradients through the sign function:           quantization [9]. In particular, the work of [1, 30, 74,
+STE only propagate the gradients for the weights and/or           84, 117, 170, 180, 189, 256] clusters the weights into
+activations that are in the range of [-1, 1]. To address this,    different groups and use the centroid of each group as
+BNN+ [44] introduces a continuous approximation for               quantized values during inference. As shown in Eq. 13,
+the derivative of the sign function, while [198, 261, 272]        i is the index of weights in a tensor, c1 , ..., ck are
+replace the sign function with smooth, differentiable             the k centroids found by the clustering, and cj is the
+functions that gradually sharpens and approaches the sign         corresponding centroid to wi . After clustering, weight wi
+function. Bi-Real Net [164] introduces identity shortcuts         will have a cluster index j related to cj in the codebook
+connecting activations to activations in consecutive blocks,      (look-up table).
+through which 32-bit activations can be propagated. While                                        X
+most research focuses on reducing the inference time                                  min            kwi − cj k2        (13)
+                                                                                    c1 ,...,ck
+                                                                                                 i
+latency, DoReFa-Net [285] quantizes the gradients in
+addition to the weights and activations, in order to              It has been found that using a k-means clustering is
+accelerate the training as well.                                  sufficient to reduce the model size up to 8× without
+   Extreme quantization has been successful in drastically        significant accuracy degradation [74]. In addition to that,
+reducing the inference/training latency as well as the            jointly applying k-means based vector quantization with
+model size for many CNN models on computer vision                 pruning and Huffman coding can further reduce the model
+tasks. Recently, there have been attempts to extend this          size [84].
+idea to Natural Language Processing (NLP) tasks [7, 119,             Product quantization [74, 227, 256] is an extension of
+121, 278]. Considering the prohibitive model size and             vector quantization, where the weight matrix is divided
+inference latency of state-of-the-art NLP models (e.g.,           into submatrices and vector quantization is applied to each
+BERT [46], RoBERTa [163], and the GPT family [17,                 submatrix. Besides basic product quantization method,
+200, 201]) that are pre-trained on a large amount of              more fine-grained usage of clustering can further improve
+unlabeled data, extreme quantization is emerging as a             the accuracy. For example, in [74] the residuals after
+powerful tool for bringing NLP inference tasks to the             k-means product quantization are further recursively
+edge.                                                             quantized. And in [189], the authors apply more clusters
+   Summary (Extreme Quantization). Extreme low-                   for more important quantization ranges to better preserve
+bit precision quantization is a very promising line of            the information.
+research. However, existing methods often incur high
+                                                                    V. Q UANTIZATION AND H ARDWARE P ROCESSORS
+accuracy degradation as compared to baseline, unless very
+extensive tuning and hyperparameter search is performed.       We have said that quantization not only reduces the
+But this accuracy degradation may be acceptable for less    model size, but it also enables faster speed and requires
+critical applications.                                      less power, in particular for hardware that has low-
+                                                            precision logic. As such, quantization has been particu-
+F. Vector Quantization                                      larly crucial for edge deployment in IoT and mobile
+   As discussed in Section II, quantization has not been applications. Edge devices often have tight resource
+invented in machine learning, but has been widely studied constraints including compute, memory, and importantly
+in the past century in information theory, and particularly power budget. These are often too costly to meet for many
+in digital signal processing field as a compression deep NN models. In addition, many edge processors do
+tool. However, the main difference between quantization not have any support floating point operations, especially
+methods for machine learning is that fundamentally we in micro-controllers.
+are not interested to compress the signal with minimum         Here, we briefly discuss different hardware platforms
+change/error as compared to the original signal. Instead, in the context of quantization. ARM Cortex-M is a group
+the goal is to find a reduced-precision representation of 32-bit RISC ARM processor cores that are designed
+
+
+                                                             16
+                                                                                                             Tesla FSD
+
+                                                                                Mythic M1108
+                                                                     SnapDragon 888             MobileEye Q5
+                                                                      Qualcomm XR2
+
+                                                                                        FlexLogix Infer X1
+                                                          Kneron KL720
+
+                                               Synaptics AS-371         Kneron KL720
+
+
+
+                          GreenWaves GAP9
+                     Lattice CrossLink-NX-40
+
+
+
+
+         Qualcomm Wear 4100+
+
+
+
+
+    Figure 9: Throughput comparison of different commercial edge processors for NN inference at the edge.
+
+
+for low-cost and power-efficient embedded devices. For          at the edge. In the past few years, there has been a
+instance, the STM32 family are the microcontrollers             significant improvement in the computing power of the
+based on the ARM Cortex-M cores that are also used              edge processors, and this allows deployment and inference
+for NN inference at the edge. Because some of the               of costly NN models that were previously available only
+ARM Cortex-M cores do not include dedicated floating-           on servers. Quantization, combined with efficient low-
+point units, the models should first be quantized before        precision logic and dedicated deep learning accelerators,
+deployment. CMSIS-NN [136] is a library from ARM                has been one important driving force for the evolution
+that helps quantizing and deploying NN models onto the          of such edge processors.
+ARM Cortex-M cores. Specifically, the library leverages            While quantization is an indispensable technique for
+fixed-point quantization [113, 154, 267] with power-of-         a lot of edge processors, it can also bring a remarkable
+two scaling factors so that quantization and dequantization     improvement for non-edge processors, e.g., to meet Ser-
+processes can be carried out efficiently with bit shifting      vice Level Agreement (SLA) requirements such as 99th
+operations. GAP-8 [64], a RISC-V SoC (System on Chip)           percentile latency. A good example is provided by the
+for edge inference with a dedicated CNN accelerator, is         recent NVIDIA Turing GPUs, and in particular T4 GPUs,
+another example of an edge processor that only supports         which include the Turing Tensor Cores. Tensor Cores
+integer arithmetic. While programmable general-purpose          are specialized execution units designed for efficient low-
+processors are widely adopted due to their flexibility,         precision matrix multiplications.
+Google Edge TPU, a purpose-built ASIC chip, is another
+emerging solution for running inference at the edge.                VI. F UTURE D IRECTIONS FOR R ESEARCH IN
+Unlike Cloud TPUs that run in Google data centers with                           Q UANTIZATION
+a large amount of computing resources, the Edge TPU is
+                                                                   Here, we briefly discuss several high level challenges
+designed for small and low-power devices, and thereby
+                                                                and opportunities for future research in quantization. This
+it only supports 8-bit arithmetic. NN models must be
+                                                                is broken down into quantization software, hardware and
+quantized using either quantization-aware training or post-
+                                                                NN architecture co-design, coupled compression methods,
+training quantization of TensorFlow.
+                                                                and quantized training.
+  Figure 9 plots the throughput of different commercial            Quantization Software: With current methods, it is
+edge processors that are widely used for NN inference           straightforward to quantize and deploy different NN
+
+
+                                                           17
+models to INT8, without losing accuracy. There are            tured/unstructured pruning and quantization. Similarly,
+several software packages that can be used to deploy          another future direction is to study the coupling between
+INT8 quantized models (e.g., Nvidia’s TensorRT, TVM,          these methods and other approaches described above.
+etc.), each with good documentation. Furthermore, the            Quantized Training: Perhaps the most important use
+implementations are also quite optimal and one can            of quantization has been to accelerate NN training with
+easily observe speed up with quantization. However, the       half-precision [41, 72, 79, 175]. This has enabled the use
+software for lower bit-precision quantization is not widely   of much faster and more power-efficient reduced-precision
+available, and sometimes it is non-existent. For instance,    logic for training. However, it has been very difficult
+Nvidia’s TensorRT does not currently support sub-INT8         to push this further down to INT8 precision training.
+quantization. Moreover, support for INT4 quantization         While several interesting works exist in this area [10, 26,
+was only recently added to TVM [267]. Recent work has         123, 137, 173], the proposed methods often require a lot
+shown that low precision and mixed-precision quantiza-        of hyperparameter tuning, or they only work for a few
+tion with INT4/INT8 works in practice [51, 82, 102, 108,      NN models on relatively easy learning tasks. The basic
+187, 199, 211, 239, 246, 246, 249, 263, 267, 286]. Thus,      problem is that, with INT8 precision, the training can
+developing efficient software APIs for lower precision        become unstable and diverge. Addressing this challenge
+quantization will have an important impact.                   can have a high impact on several applications, especially
+   Hardware and NN Architecture Co-Design: As dis-            for training at the edge.
+cussed above, an important difference between classical
+work in low-precision quantization and the recent work in              VII. S UMMARY AND C ONCLUSIONS
+machine learning is the fact that NN parameters may have         As soon as abstract mathematical computations were
+very different quantized values but may still generalize      adapted to computation on digital computers, the problem
+similarly well. For example, with quantization-aware          of efficient representation, manipulation, and communi-
+training, we might converge to a different solution, far      cation of the numerical values in those computations
+away from the original solution with single precision         arose. Strongly related to the problem of numerical
+parameters, but still get good accuracy. One can take         representation is the problem of quantization: in what
+advantage of this degree of freedom and also adapt the        manner should a set of continuous real-valued numbers
+NN architecture as it is being quantized. For instance,       be distributed over a fixed discrete set of numbers
+the recent work of [34] shows that changing the width of      to minimize the number of bits required and also to
+the NN architecture could reduce/remove generalization        maximize the accuracy of the attendant computations?
+gap after quantization. One line of future work is to         While these problems are as old as computer science,
+adapt jointly other architecture parameters, such as depth    these problems are especially relevant to the design
+or individual kernels, as the model is being quantized.       of efficient NN models. There are several reasons for
+Another line of future work is to extend this co-design       this. First, NNs are computationally intensive. So, the
+to hardware architecture. This may be particularly useful     efficient representation of numerical values is particularly
+for FPGA deployment, as one can explore many different        important. Second, most current NN models are heavily
+possible hardware configurations (such as different micro-    over-parameterized. So, there is ample opportunity for
+architectures of multiply-accumulate elements), and then      reducing the bit precision without impacting accuracy.
+couple this with the NN architecture and quantization         Third, the layered structure of NN models offers an
+co-design.                                                    additional dimension to explore. Thus, different layers in
+   Coupled Compression Methods: As discussed above,           the NN have different impact on the loss function, and this
+quantization is only one of the methods for efficient         motivates interesting approaches such mixed-precision
+deployment of NNs. Other methods include efficient            quantization.
+NN architecture design, co-design of hardware and                Moving from floating-point representations to low-
+NN architecture, pruning, and knowledge distillation.         precision fixed integer values represented in eight/four
+Quantization can be coupled with these other approaches.      bits or less holds the potential to reduce the memory
+However, there is currently very little work exploring        footprint and latency. [157] shows that INT8 inference of
+what are the optimal combinations of these methods. For       popular computer vision models, including ResNet50 [88],
+instance, pruning and quantization can be applied together    VGG-19 [224], and inceptionV3 [230] using TVM [32]
+to a model to reduce its overhead [87, 152], and it is        quantization library, can achieve 3.89×, 3.32×, and
+important to understand the best combination of struc-        5.02× speedup on NVIDIA GTX 1080, respectively.
+
+
+                                                          18
+[213] further shows that INT4 inference of ResNet50                              ACKNOWLEDGMENTS
+could bring an additional 50-60% speedup on NVIDIA T4               The UC Berkeley team also acknowledges gracious
+and RTX, compared to its INT8 counterpart, emphasizing           support from Samsung (in particular Joseph Hassoun),
+the importance of using lower-bit precision to maxi-             Intel corporation, Intel VLAB team, Google TRC team,
+mize efficiency. Recently, [267] leverages mix-precision         and Google Brain (in particular Prof. David Patterson,
+quantization to achieve 23% speedup for ResNet50, as             Dr. Ed Chi, and Jing Li). Amir Gholami was supported
+compared to INT8 inference without accuracy degrada-             through through funding from Samsung SAIT. Our
+tion, and [132] extends INT8-only inference to BERT              conclusions do not necessarily reflect the position or
+model to enable up to 4.0× faster inference than FP32.           the policy of our sponsors, and no official endorsement
+While the aforementioned works focus on acceleration             should be inferred.
+on GPUs, [114] also obtained 2.35× and 1.40× latency
+speedup on Intel Cascade Lake CPU and Raspberry Pi4                                   R EFERENCES
+(which are both non-GPU architectures), respectively,              [1] Eirikur Agustsson, Fabian Mentzer, Michael
+through INT8 quantization of various computer vision                   Tschannen, Lukas Cavigelli, Radu Timofte, Luca
+models. As a result, as our bibliography attests, the                  Benini, and Luc Van Gool. Soft-to-hard vector
+problem of quantization in NN models has been a highly                 quantization for end-to-end learning compressible
+active research area.                                                  representations. arXiv preprint arXiv:1704.00648,
+   In this work, we have tried to bring some conceptual                2017.
+structure to these very diverse efforts. We began with             [2] Eirikur Agustsson and Lucas Theis. Universally
+a discussion of topics common to many applications of                  quantized neural compression. Advances in neural
+quantization, such as uniform, non-uniform, symmetric,                 information processing systems, 2020.
+asymmetric, static, and dynamic quantization. We then              [3] Sungsoo Ahn, Shell Xu Hu, Andreas Damianou,
+considered quantization issues that are more unique to                 Neil D Lawrence, and Zhenwen Dai. Variational
+the quantization of NNs. These include layerwise, group-               information distillation for knowledge transfer.
+wise, channelwise, and sub-channelwise quantization. We                In Proceedings of the IEEE/CVF Conference on
+further considered the inter-relationship between training             Computer Vision and Pattern Recognition, pages
+and quantization, and we discussed the advantages and                  9163–9171, 2019.
+disadvantages of quantization-aware training as compared           [4] Milad Alizadeh, Arash Behboodi, Mart van Baalen,
+to post-training quantization. Further nuancing the discus-            Christos Louizos, Tijmen Blankevoort, and Max
+sion of the relationship between quantization and training             Welling. Gradient l1 regularization for quantization
+is the issue of the availability of data. The extreme case             robustness. arXiv preprint arXiv:2002.07520,
+of this is one in which the data used in training are,                 2020.
+due to a variety of sensible reasons such as privacy, no           [5] Milad Alizadeh, Javier Fernández-Marqués,
+longer available. This motivates the problem of zero-shot              Nicholas D Lane, and Yarin Gal. An empirical
+quantization.                                                          study of binary neural networks’ optimisation.
+                                                                       In International Conference on Learning
+   As we are particularly concerned about efficient NNs                Representations, 2018.
+targeted for edge-deployment, we considered problems               [6] Jimmy Lei Ba, Jamie Ryan Kiros, and Geoffrey E
+that are unique to this environment. These include                     Hinton. Layer normalization. arXiv preprint
+quantization techniques that result in parameters rep-                 arXiv:1607.06450, 2016.
+resented by fewer than 8 bits, perhaps as low as binary            [7] Haoli Bai, Wei Zhang, Lu Hou, Lifeng Shang,
+values. We also considered the problem of integer-only                 Jing Jin, Xin Jiang, Qun Liu, Michael Lyu, and
+quantization, which enables the deployment of NNs on                   Irwin King. Binarybert: Pushing the limit of bert
+low-end microprocessors which often lack floating-point                quantization. arXiv preprint arXiv:2012.15701,
+units.                                                                 2020.
+   With this survey and its organization, we hope to have          [8] Yu Bai, Yu-Xiang Wang, and Edo Liberty. Prox-
+presented a useful snapshot of the current research in                 quant: Quantized neural networks via proximal
+quantization for Neural Networks and to have given an                  operators. arXiv preprint arXiv:1810.00861, 2018.
+intelligent organization to ease the evaluation of future          [9] Dana Harry Ballard. An introduction to natural
+research in this area.                                                 computation. MIT press, 1999.
+
+
+                                                            19
+[10] Ron Banner, Itay Hubara, Elad Hoffer, and Daniel            advances in parallel sparse matrix-matrix multipli-
+     Soudry. Scalable methods for 8-bit training of              cation. In 2008 37th International Conference on
+     neural networks. Advances in neural information             Parallel Processing, pages 503–510. IEEE, 2008.
+     processing systems, 2018.                              [22] Han Cai, Chuang Gan, Tianzhe Wang, Zhekai
+[11] Ron Banner, Yury Nahshan, Elad Hoffer, and                  Zhang, and Song Han. Once-for-all: Train one
+     Daniel Soudry. Post-training 4-bit quantization of          network and specialize it for efficient deployment.
+     convolution networks for rapid-deployment. arXiv            arXiv preprint arXiv:1908.09791, 2019.
+     preprint arXiv:1810.05723, 2018.                       [23] Han Cai, Ligeng Zhu, and Song Han. Proxylessnas:
+[12] Chaim Baskin, Eli Schwartz, Evgenii Zheltonozh-             Direct neural architecture search on target task and
+     skii, Natan Liss, Raja Giryes, Alex M Bronstein,            hardware. arXiv preprint arXiv:1812.00332, 2018.
+     and Avi Mendelson. Uniq: Uniform noise injection       [24] Yaohui Cai, Zhewei Yao, Zhen Dong, Amir Gho-
+     for non-uniform quantization of neural networks.            lami, Michael W Mahoney, and Kurt Keutzer.
+     arXiv preprint arXiv:1804.10969, 2018.                      Zeroq: A novel zero shot quantization framework.
+[13] Yoshua Bengio, Nicholas Léonard, and Aaron                  In Proceedings of the IEEE/CVF Conference on
+     Courville. Estimating or propagating gradients              Computer Vision and Pattern Recognition, pages
+     through stochastic neurons for conditional compu-           13169–13178, 2020.
+     tation. arXiv preprint arXiv:1308.3432, 2013.          [25] Zhaowei Cai, Xiaodong He, Jian Sun, and Nuno
+[14] William Ralph Bennett. Spectra of quantized sig-            Vasconcelos. Deep learning with low precision by
+     nals. The Bell System Technical Journal, 27(3):446–         half-wave gaussian quantization. In Proceedings
+     472, 1948.                                                  of the IEEE Conference on Computer Vision and
+[15] Yash Bhalgat, Jinwon Lee, Markus Nagel, Tijmen              Pattern Recognition, pages 5918–5926, 2017.
+     Blankevoort, and Nojun Kwak. Lsq+: Improv-             [26] Léopold Cambier, Anahita Bhiwandiwalla, Ting
+     ing low-bit quantization through learnable offsets          Gong, Mehran Nekuii, Oguz H Elibol, and Hanlin
+     and better initialization. In Proceedings of the            Tang. Shifted and squeezed 8-bit floating point
+     IEEE/CVF Conference on Computer Vision and                  format for low-precision training of deep neural
+     Pattern Recognition Workshops, pages 696–697,               networks. arXiv preprint arXiv:2001.05674, 2020.
+     2020.                                                  [27] Rishidev Chaudhuri and Ila Fiete. Computa-
+[16] Davis Blalock, Jose Javier Gonzalez Ortiz,                  tional principles of memory. Nature neuroscience,
+     Jonathan Frankle, and John Guttag. What is the              19(3):394, 2016.
+     state of neural network pruning? arXiv preprint        [28] Hanting Chen, Yunhe Wang, Chang Xu, Zhaohui
+     arXiv:2003.03033, 2020.                                     Yang, Chuanjian Liu, Boxin Shi, Chunjing Xu,
+[17] Tom B Brown, Benjamin Mann, Nick Ryder,                     Chao Xu, and Qi Tian. Data-free learning of
+     Melanie Subbiah, Jared Kaplan, Prafulla Dhariwal,           student networks. In Proceedings of the IEEE/CVF
+     Arvind Neelakantan, Pranav Shyam, Girish Sastry,            International Conference on Computer Vision,
+     Amanda Askell, et al. Language models are few-              pages 3514–3522, 2019.
+     shot learners. arXiv preprint arXiv:2005.14165,        [29] Jianfei Chen, Yu Gai, Zhewei Yao, Michael W
+     2020.                                                       Mahoney, and Joseph E Gonzalez. A statistical
+[18] Adrian Bulat, Brais Martinez, and Georgios Tz-              framework for low-bitwidth training of deep neural
+     imiropoulos. High-capacity expert binary networks.          networks. arXiv preprint arXiv:2010.14298, 2020.
+     International Conference on Learning Representa-       [30] Kuilin Chen and Chi-Guhn Lee. Incremental
+     tions, 2021.                                                few-shot learning via vector quantization in deep
+[19] Adrian Bulat and Georgios Tzimiropoulos. Xnor-              embedded space. In International Conference on
+     net++: Improved binary neural networks. arXiv               Learning Representations, 2021.
+     preprint arXiv:1909.13863, 2019.                       [31] Shangyu Chen, Wenya Wang, and Sinno Jialin
+[20] Adrian Bulat, Georgios Tzimiropoulos, Jean Kos-             Pan. Metaquant: Learning to quantize by learn-
+     saifi, and Maja Pantic. Improved training of binary         ing to penetrate non-differentiable quantization.
+     networks for human pose estimation and image                In H. Wallach, H. Larochelle, A. Beygelzimer,
+     recognition. arXiv preprint arXiv:1904.05868,               F. d'Alché-Buc, E. Fox, and R. Garnett, editors,
+     2019.                                                       Advances in Neural Information Processing Sys-
+[21] Aydin Buluc and John R Gilbert. Challenges and              tems, volume 32. Curran Associates, Inc., 2019.
+
+
+                                                       20
+[32] Tianqi Chen, Thierry Moreau, Ziheng Jiang, Lian-           In Advances in neural information processing
+     min Zheng, Eddie Yan, Haichen Shen, Meghan                 systems, pages 3123–3131, 2015.
+     Cowan, Leyuan Wang, Yuwei Hu, Luis Ceze,              [43] Elliot J Crowley, Gavin Gray, and Amos J Storkey.
+     et al. TVM: An automated end-to-end optimizing             Moonshine: Distilling with cheap convolutions. In
+     compiler for deep learning. In 13th {USENIX}               NeurIPS, pages 2893–2903, 2018.
+     Symposium on Operating Systems Design and Im-         [44] Sajad Darabi, Mouloud Belbahri, Matthieu Cour-
+     plementation ({OSDI} 18), pages 578–594, 2018.             bariaux, and Vahid Partovi Nia. Bnn+: Improved
+[33] Xiuyi Chen, Guangcan Liu, Jing Shi, Jiaming Xu,            binary network training. 2018.
+     and Bo Xu. Distilled binary neural network for        [45] Lei Deng, Peng Jiao, Jing Pei, Zhenzhi Wu,
+     monaural speech separation. In 2018 International          and Guoqi Li. Gxnor-net: Training deep neural
+     Joint Conference on Neural Networks (IJCNN),               networks with ternary weights and activations
+     pages 1–8. IEEE, 2018.                                     without full-precision memory under a unified dis-
+[34] Ting-Wu Chin, Pierce I-Jen Chuang, Vikas Chan-             cretization framework. Neural Networks, 100:49–
+     dra, and Diana Marculescu. One weight bitwidth             58, 2018.
+     to rule them all. Proceedings of the European         [46] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and
+     Conference on Computer Vision (ECCV), 2020.                Kristina Toutanova. Bert: Pre-training of deep bidi-
+[35] Brian Chmiel, Liad Ben-Uri, Moran Shkolnik, Elad           rectional transformers for language understanding.
+     Hoffer, Ron Banner, and Daniel Soudry. Neural              arXiv preprint arXiv:1810.04805, 2018.
+     gradients are near-lognormal: improved quantized      [47] James Diffenderfer and Bhavya Kailkhura. Multi-
+     and sparse training. In International Conference           prize lottery ticket hypothesis: Finding accurate
+     on Learning Representations, 2021.                         binary neural networks by pruning a randomly
+[36] Jungwook Choi, Zhuo Wang, Swagath Venkatara-               weighted network. In International Conference on
+     mani, Pierce I-Jen Chuang, Vijayalakshmi Srini-            Learning Representations, 2021.
+     vasan, and Kailash Gopalakrishnan. Pact: Param-       [48] Ruizhou Ding, Ting-Wu Chin, Zeye Liu, and
+     eterized clipping activation for quantized neural          Diana Marculescu. Regularizing activation dis-
+     networks. arXiv preprint arXiv:1805.06085, 2018.           tribution for training binarized deep networks.
+[37] Yoojin Choi, Jihwan Choi, Mostafa El-Khamy, and            In Proceedings of the IEEE/CVF Conference on
+     Jungwon Lee. Data-free network quantization with           Computer Vision and Pattern Recognition, pages
+     adversarial knowledge distillation. In Proceedings         11408–11417, 2019.
+     of the IEEE/CVF Conference on Computer Vision         [49] Xin Dong, Shangyu Chen, and Sinno Jialin Pan.
+     and Pattern Recognition Workshops, pages 710–              Learning to prune deep neural networks via
+     711, 2020.                                                 layer-wise optimal brain surgeon. arXiv preprint
+[38] Yoojin Choi, Mostafa El-Khamy, and Jungwon Lee.            arXiv:1705.07565, 2017.
+     Towards the limit of network quantization. arXiv      [50] Zhen Dong, Zhewei Yao, Daiyaan Arfeen, Amir
+     preprint arXiv:1612.01543, 2016.                           Gholami, Michael W. Mahoney, and Kurt Keutzer.
+[39] Yoojin Choi, Mostafa El-Khamy, and Jungwon                 HAWQ-V2: Hessian aware trace-weighted quan-
+     Lee. Learning low precision deep neural net-               tization of neural networks. Advances in neural
+     works through regularization. arXiv preprint               information processing systems, 2020.
+     arXiv:1809.00095, 2, 2018.                            [51] Zhen Dong, Zhewei Yao, Amir Gholami,
+[40] Yoni Choukroun, Eli Kravchik, Fan Yang, and                Michael W Mahoney, and Kurt Keutzer. Hawq:
+     Pavel Kisilev. Low-bit quantization of neural net-         Hessian aware quantization of neural networks
+     works for efficient inference. In ICCV Workshops,          with mixed-precision. In Proceedings of the
+     pages 3009–3018, 2019.                                     IEEE/CVF International Conference on Computer
+[41] Matthieu Courbariaux, Yoshua Bengio, and Jean-             Vision, pages 293–302, 2019.
+     Pierre David. Training deep neural networks           [52] Yueqi Duan, Jiwen Lu, Ziwei Wang, Jianjiang
+     with low precision multiplications. arXiv preprint         Feng, and Jie Zhou. Learning deep binary descrip-
+     arXiv:1412.7024, 2014.                                     tor with multi-quantization. In Proceedings of the
+[42] Matthieu Courbariaux, Yoshua Bengio, and Jean-             IEEE conference on computer vision and pattern
+     Pierre David. BinaryConnect: Training deep neural          recognition, pages 1183–1192, 2017.
+     networks with binary weights during propagations.     [53] JG Dunn. The performance of a class of n dimen-
+
+
+                                                      21
+     sional quantizers for a gaussian source. In Proc.             iot. In 2018 IEEE 29th International Conference
+     Columbia Symp. Signal Transmission Processing,                on Application-specific Systems, Architectures and
+     pages 76–81, 1965.                                            Processors (ASAP), pages 1–4. IEEE, 2018.
+[54] Thomas Elsken, Jan Hendrik Metzen, Frank Hutter,         [65] Abram L Friesen and Pedro Domingos. Deep learn-
+     et al. Neural architecture search: A survey. J. Mach.         ing as a mixed convex-combinatorial optimization
+     Learn. Res., 20(55):1–21, 2019.                               problem. arXiv preprint arXiv:1710.11573, 2017.
+[55] William H Equitz. A new vector quantization clus-        [66] Trevor Gale, Erich Elsen, and Sara Hooker. The
+     tering algorithm. IEEE transactions on acoustics,             state of sparsity in deep neural networks. arXiv
+     speech, and signal processing, 37(10):1568–1575,              preprint arXiv:1902.09574, 2019.
+     1989.                                                    [67] AE Gamal, L Hemachandra, Itzhak Shperling, and
+[56] Steven K Esser, Jeffrey L McKinstry, Deepika                  V Wei. Using simulated annealing to design good
+     Bablani, Rathinakumar Appuswamy, and Dharmen-                 codes. IEEE Transactions on Information Theory,
+     dra S Modha. Learned step size quantization. arXiv            33(1):116–123, 1987.
+     preprint arXiv:1902.08153, 2019.                         [68] Sahaj Garg, Anirudh Jain, Joe Lou, and Mitchell
+[57] Fartash Faghri, Iman Tabrizian, Ilia Markov, Dan              Nahmias.       Confounding tradeoffs for neu-
+     Alistarh, Daniel Roy, and Ali Ramezani-Kebrya.                ral network quantization.          arXiv preprint
+     Adaptive gradient quantization for data-parallel              arXiv:2102.06366, 2021.
+     sgd. Advances in neural information processing           [69] Sahaj Garg, Joe Lou, Anirudh Jain, and Mitchell
+     systems, 2020.                                                Nahmias. Dynamic precision analog computing for
+[58] A Aldo Faisal, Luc PJ Selen, and Daniel M                     neural networks. arXiv preprint arXiv:2102.06365,
+     Wolpert. Noise in the nervous system. Nature                  2021.
+     reviews neuroscience, 9(4):292–303, 2008.                [70] Amir Gholami, Kiseok Kwon, Bichen Wu, Zizheng
+[59] Angela Fan, Pierre Stock, Benjamin Graham,                    Tai, Xiangyu Yue, Peter Jin, Sicheng Zhao, and
+     Edouard Grave, Rémi Gribonval, Hervé Jégou, and               Kurt Keutzer. SqueezeNext: Hardware-aware
+     Armand Joulin. Training with quantization noise               neural network design. Workshop paper in CVPR,
+     for extreme model compression. arXiv e-prints,                2018.
+     pages arXiv–2004, 2020.                                  [71] Amir Gholami, Michael W Mahoney, and Kurt
+[60] Jun Fang, Ali Shafiee, Hamzah Abdel-Aziz, David               Keutzer. An integrated approach to neural network
+     Thorsley, Georgios Georgiadis, and Joseph Has-                design, training, and inference. Univ. California,
+     soun. Near-lossless post-training quantization                Berkeley, Berkeley, CA, USA, Tech. Rep, 2020.
+     of deep neural networks via a piecewise linear           [72] Boris Ginsburg, Sergei Nikolaev, Ahmad Kiswani,
+     approximation. arXiv preprint arXiv:2002.00104,               Hao Wu, Amir Gholaminejad, Slawomir Kierat,
+     2020.                                                         Michael Houston, and Alex Fit-Florea. Tensor pro-
+[61] Jun Fang, Ali Shafiee, Hamzah Abdel-Aziz, David               cessing using low precision format, December 28
+     Thorsley, Georgios Georgiadis, and Joseph H Has-              2017. US Patent App. 15/624,577.
+     soun. Post-training piecewise linear quantization        [73] Ruihao Gong, Xianglong Liu, Shenghu Jiang,
+     for deep neural networks. In European Conference              Tianxiang Li, Peng Hu, Jiazhen Lin, Fengwei Yu,
+     on Computer Vision, pages 69–86. Springer, 2020.              and Junjie Yan. Differentiable soft quantization:
+[62] Julian Faraone, Nicholas Fraser, Michaela Blott,              Bridging full-precision and low-bit neural networks.
+     and Philip HW Leong. Syq: Learning symmetric                  In Proceedings of the IEEE/CVF International
+     quantization for efficient deep neural networks. In           Conference on Computer Vision, pages 4852–4861,
+     Proceedings of the IEEE Conference on Computer                2019.
+     Vision and Pattern Recognition, pages 4300–4309,         [74] Yunchao Gong, Liu Liu, Ming Yang, and Lubomir
+     2018.                                                         Bourdev. Compressing deep convolutional net-
+[63] Alexander Finkelstein, Uri Almog, and Mark                    works using vector quantization. arXiv preprint
+     Grobman. Fighting quantization bias with bias.                arXiv:1412.6115, 2014.
+     arXiv preprint arXiv:1906.03193, 2019.                   [75] Ian J Goodfellow, Jean Pouget-Abadie, Mehdi
+[64] Eric Flamand, Davide Rossi, Francesco Conti, Igor             Mirza, Bing Xu, David Warde-Farley, Sherjil
+     Loi, Antonio Pullini, Florent Rotenberg, and Luca             Ozair, Aaron Courville, and Yoshua Bengio. Gen-
+     Benini. Gap-8: A risc-v soc for ai at the edge of the         erative adversarial networks. arXiv preprint
+
+
+                                                         22
+     arXiv:1406.2661, 2014.                                 [87] Benjamin Hawks, Javier Duarte, Nicholas J Fraser,
+[76] Robert M. Gray and David L. Neuhoff. Quanti-                Alessandro Pappalardo, Nhan Tran, and Yaman
+     zation. IEEE transactions on information theory,            Umuroglu. Ps and qs: Quantization-aware pruning
+     44(6):2325–2383, 1998.                                      for efficient low latency neural network inference.
+[77] Nianhui Guo, Joseph Bethge, Haojin Yang, Kai                arXiv preprint arXiv:2102.11289, 2021.
+     Zhong, Xuefei Ning, Christoph Meinel, and              [88] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and
+     Yu Wang. Boolnet: Minimizing the energy con-                Jian Sun. Deep residual learning for image
+     sumption of binary neural networks. arXiv preprint          recognition. In Proceedings of the IEEE conference
+     arXiv:2106.06991, 2021.                                     on computer vision and pattern recognition, pages
+[78] Yiwen Guo, Anbang Yao, Hao Zhao, and Yurong                 770–778, 2016.
+     Chen. Network sketching: Exploiting binary             [89] Xiangyu He and Jian Cheng. Learning compression
+     structure in deep cnns. In Proceedings of the               from limited unlabeled data. In Proceedings of the
+     IEEE Conference on Computer Vision and Pattern              European Conference on Computer Vision (ECCV),
+     Recognition, pages 5955–5963, 2017.                         pages 752–769, 2018.
+[79] Suyog Gupta, Ankur Agrawal, Kailash Gopalakr-          [90] Xiangyu He, Qinghao Hu, Peisong Wang, and Jian
+     ishnan, and Pritish Narayanan. Deep learning                Cheng. Generative zero-shot network quantization.
+     with limited numerical precision. In International          arXiv preprint arXiv:2101.08430, 2021.
+     conference on machine learning, pages 1737–1746.       [91] Yihui He, Ji Lin, Zhijian Liu, Hanrui Wang, Li-
+     PMLR, 2015.                                                 Jia Li, and Song Han. Amc: Automl for model
+[80] Philipp Gysel, Mohammad Motamedi, and So-                   compression and acceleration on mobile devices.
+     heil Ghiasi. Hardware-oriented approximation                In Proceedings of the European Conference on
+     of convolutional neural networks. arXiv preprint            Computer Vision (ECCV), pages 784–800, 2018.
+     arXiv:1604.03168, 2016.                                [92] Zhezhi He and Deliang Fan. Simultaneously
+[81] Philipp Gysel, Jon Pimentel, Mohammad Mo-                   optimizing weight and quantizer of ternary neural
+     tamedi, and Soheil Ghiasi. Ristretto: A framework           network using truncated gaussian approximation.
+     for empirical study of resource-efficient inference         In Proceedings of the IEEE/CVF Conference on
+     in convolutional neural networks. IEEE transac-             Computer Vision and Pattern Recognition, pages
+     tions on neural networks and learning systems,              11438–11446, 2019.
+     29(11):5784–5789, 2018.                                [93] Koen Helwegen, James Widdicombe, Lukas Geiger,
+[82] Hai Victor Habi, Roy H Jennings, and Arnon                  Zechun Liu, Kwang-Ting Cheng, and Roeland
+     Netzer. Hmq: Hardware friendly mixed preci-                 Nusselder. Latent weights do not exist: Rethinking
+     sion quantization block for cnns. arXiv preprint            binarized neural network optimization. Advances
+     arXiv:2007.09952, 2020.                                     in neural information processing systems, 2019.
+[83] Kai Han, Yunhe Wang, Yixing Xu, Chunjing Xu,           [94] Dan Hendrycks and Kevin Gimpel. Gaussian
+     Enhua Wu, and Chang Xu. Training binary neural              error linear units (GELUs).         arXiv preprint
+     networks through learning with noisy supervision.           arXiv:1606.08415, 2016.
+     In International Conference on Machine Learning,       [95] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean.
+     pages 4017–4026. PMLR, 2020.                                Distilling the knowledge in a neural network. arXiv
+[84] Song Han, Huizi Mao, and William J Dally. Deep              preprint arXiv:1503.02531, 2015.
+     compression: Compressing deep neural networks          [96] Torsten Hoefler, Dan Alistarh, Tal Ben-Nun, Nikoli
+     with pruning, trained quantization and huffman              Dryden, and Alexandra Peste. Sparsity in deep
+     coding. arXiv preprint arXiv:1510.00149, 2015.              learning: Pruning and growth for efficient inference
+[85] Matan Haroush, Itay Hubara, Elad Hoffer, and                and training in neural networks. arXiv preprint
+     Daniel Soudry. The knowledge within: Methods                arXiv:2102.00554, 2021.
+     for data-free model compression. In Proceedings        [97] Mark Horowitz. 1.1 computing’s energy problem
+     of the IEEE/CVF Conference on Computer Vision               (and what we can do about it). In 2014 IEEE In-
+     and Pattern Recognition, pages 8494–8502, 2020.             ternational Solid-State Circuits Conference Digest
+[86] Babak Hassibi and David G Stork. Second order               of Technical Papers (ISSCC), pages 10–14. IEEE,
+     derivatives for network pruning: Optimal brain              2014.
+     surgeon. Morgan Kaufmann, 1993.                        [98] Lu Hou and James T Kwok. Loss-aware weight
+
+
+                                                       23
+      quantization of deep networks. arXiv preprint                 arXiv:2006.10518, 2020.
+      arXiv:1802.08635, 2018.                                 [109] David A Huffman. A method for the construction
+ [99] Lu Hou, Quanming Yao, and James T Kwok.                       of minimum-redundancy codes. Proceedings of
+      Loss-aware binarization of deep networks. arXiv               the IRE, 40(9):1098–1101, 1952.
+      preprint arXiv:1611.01600, 2016.                        [110] Forrest N Iandola, Song Han, Matthew W
+[100] Andrew Howard, Mark Sandler, Grace Chu, Liang-                Moskewicz, Khalid Ashraf, William J Dally, and
+      Chieh Chen, Bo Chen, Mingxing Tan, Weijun                     Kurt Keutzer. SqueezeNet: Alexnet-level accuracy
+      Wang, Yukun Zhu, Ruoming Pang, Vijay Va-                      with 50x fewer parameters and< 0.5 mb model
+      sudevan, et al. Searching for MobilenetV3. In                 size. arXiv preprint arXiv:1602.07360, 2016.
+      Proceedings of the IEEE International Conference        [111] Yani Ioannou, Duncan Robertson, Roberto Cipolla,
+      on Computer Vision, pages 1314–1324, 2019.                    and Antonio Criminisi. Deep roots: Improving
+[101] Andrew G Howard, Menglong Zhu, Bo Chen,                       cnn efficiency with hierarchical filter groups. In
+      Dmitry Kalenichenko, Weijun Wang, Tobias                      Proceedings of the IEEE conference on computer
+      Weyand, Marco Andreetto, and Hartwig Adam.                    vision and pattern recognition, pages 1231–1240,
+      MobileNets: Efficient convolutional neural net-               2017.
+      works for mobile vision applications. arXiv             [112] Sergey Ioffe and Christian Szegedy. Batch nor-
+      preprint arXiv:1704.04861, 2017.                              malization: Accelerating deep network training by
+[102] Peng Hu, Xi Peng, Hongyuan Zhu, Mohamed                       reducing internal covariate shift. In International
+      M Sabry Aly, and Jie Lin. Opq: Compress-                      conference on machine learning, pages 448–456.
+      ing deep neural networks with one-shot pruning-               PMLR, 2015.
+      quantization. 2021.                                     [113] Benoit Jacob, Skirmantas Kligys, Bo Chen, Men-
+[103] Qinghao Hu, Peisong Wang, and Jian Cheng.                     glong Zhu, Matthew Tang, Andrew Howard,
+      From hashing to cnns: Training binary weight                  Hartwig Adam, and Dmitry Kalenichenko. Quanti-
+      networks via hashing. In Proceedings of the AAAI              zation and training of neural networks for efficient
+      Conference on Artificial Intelligence, volume 32,             integer-arithmetic-only inference. In Proceedings
+      2018.                                                         of the IEEE Conference on Computer Vision and
+[104] Gao Huang, Zhuang Liu, Laurens Van Der Maaten,                Pattern Recognition (CVPR), 2018.
+      and Kilian Q Weinberger. Densely connected              [114] Animesh Jain, Shoubhik Bhattacharya, Masahiro
+      convolutional networks. In Proceedings of the                 Masuda, Vin Sharma, and Yida Wang. Efficient ex-
+      IEEE conference on computer vision and pattern                ecution of quantized deep learning models: A com-
+      recognition, pages 4700–4708, 2017.                           piler approach. arXiv preprint arXiv:2006.10226,
+[105] Qijing Huang, Dequan Wang, Zhen Dong, Yizhao                  2020.
+      Gao, Yaohui Cai, Tian Li, Bichen Wu, Kurt               [115] Shubham Jain, Swagath Venkataramani, Vijay-
+      Keutzer, and John Wawrzynek. Codenet: Efficient               alakshmi Srinivasan, Jungwook Choi, Kailash
+      deployment of input-adaptive object detection                 Gopalakrishnan, and Leland Chang. Biscaled-
+      on embedded fpgas. In The 2021 ACM/SIGDA                      dnn: Quantizing long-tailed datastructures with two
+      International Symposium on Field-Programmable                 scale factors for deep neural networks. In 2019
+      Gate Arrays, pages 206–216, 2021.                             56th ACM/IEEE Design Automation Conference
+[106] Zehao Huang and Naiyan Wang. Data-driven                      (DAC), pages 1–6. IEEE, 2019.
+      sparse structure selection for deep neural networks.    [116] Eric Jang, Shixiang Gu, and Ben Poole. Categorical
+      In Proceedings of the European conference on                  reparameterization with gumbel-softmax. arXiv
+      computer vision (ECCV), pages 304–320, 2018.                  preprint arXiv:1611.01144, 2016.
+[107] Itay Hubara, Matthieu Courbariaux, Daniel Soudry,       [117] Herve Jegou, Matthijs Douze, and Cordelia Schmid.
+      Ran El-Yaniv, and Yoshua Bengio. Binarized                    Product quantization for nearest neighbor search.
+      neural networks. In Advances in neural information            IEEE transactions on pattern analysis and machine
+      processing systems, pages 4107–4115, 2016.                    intelligence, 33(1):117–128, 2010.
+[108] Itay Hubara, Yury Nahshan, Yair Hanani, Ron             [118] Yongkweon Jeon, Baeseong Park, Se Jung Kwon,
+      Banner, and Daniel Soudry. Improving post                     Byeongwook Kim, Jeongin Yun, and Dongsoo Lee.
+      training neural quantization: Layer-wise calibra-             Biqgemm: matrix multiplication with lookup table
+      tion and integer programming. arXiv preprint                  for binary-coding-based quantized dnns. arXiv
+
+
+                                                         24
+      preprint arXiv:2005.09904, 2020.                                binary activations. International Conference on
+[119] Tianchu Ji, Shraddhan Jain, Michael Ferdman,                    Learning Representations, 2020.
+      Peter Milder, H Andrew Schwartz, and Niranjan             [130] Jangho Kim, KiYoon Yoo, and Nojun Kwak.
+      Balasubramanian. On the distribution, sparsity, and             Position-based scaled gradient for model quan-
+      inference-time quantization of attention values in              tization and sparse training. Advances in neural
+      transformers. arXiv preprint arXiv:2106.01335,                  information processing systems, 2020.
+      2021.                                                     [131] Minje Kim and Paris Smaragdis. Bitwise neural
+[120] Kai Jia and Martin Rinard. Efficient exact verifi-              networks. arXiv preprint arXiv:1601.06071, 2016.
+      cation of binarized neural networks. Advances in          [132] Sehoon Kim, Amir Gholami, Zhewei Yao,
+      neural information processing systems, 2020.                    Michael W Mahoney, and Kurt Keutzer. I-bert:
+[121] Jing Jin, Cai Liang, Tiancheng Wu, Liqin Zou,                   Integer-only bert quantization. arXiv preprint
+      and Zhiliang Gan. Kdlsq-bert: A quantized bert                  arXiv:2101.01321, 2021.
+      combining knowledge distillation with learned step        [133] Raghuraman Krishnamoorthi. Quantizing deep
+      size quantization. arXiv preprint arXiv:2101.05938,             convolutional networks for efficient inference: A
+      2021.                                                           whitepaper. arXiv preprint arXiv:1806.08342,
+[122] Qing Jin, Linjie Yang, and Zhenyu Liao. Adabits:                2018.
+      Neural network quantization with adaptive bit-            [134] Andrey Kuzmin, Markus Nagel, Saurabh Pitre,
+      widths. In Proceedings of the IEEE/CVF Confer-                  Sandeep Pendyam, Tijmen Blankevoort, and Max
+      ence on Computer Vision and Pattern Recognition,                Welling. Taxonomy and evaluation of structured
+      pages 2146–2156, 2020.                                          compression of convolutional neural networks.
+[123] Jeff Johnson. Rethinking floating point for deep                arXiv preprint arXiv:1912.09802, 2019.
+      learning. arXiv preprint arXiv:1811.01721, 2018.          [135] Se Jung Kwon, Dongsoo Lee, Byeongwook Kim,
+[124] Felix Juefei-Xu, Vishnu Naresh Boddeti, and Mar-                Parichay Kapoor, Baeseong Park, and Gu-Yeon
+      ios Savvides. Local binary convolutional neural                 Wei. Structured compression by weight encryption
+      networks. In Proceedings of the IEEE conference                 for unstructured pruning and quantization. In
+      on computer vision and pattern recognition, pages               Proceedings of the IEEE/CVF Conference on
+      19–28, 2017.                                                    Computer Vision and Pattern Recognition, pages
+[125] Sangil Jung, Changyong Son, Seohyung Lee, Jin-                  1909–1918, 2020.
+      woo Son, Jae-Joon Han, Youngjun Kwak, Sung Ju             [136] Liangzhen Lai, Naveen Suda, and Vikas Chan-
+      Hwang, and Changkyu Choi. Learning to quantize                  dra. CMSIS-NN: Efficient neural network ker-
+      deep networks by optimizing quantization intervals              nels for arm cortex-m cpus. arXiv preprint
+      with task loss. In Proceedings of the IEEE/CVF                  arXiv:1801.06601, 2018.
+      Conference on Computer Vision and Pattern Recog-          [137] Hamed F Langroudi, Zachariah Carmichael, David
+      nition, pages 4350–4359, 2019.                                  Pastuch, and Dhireesha Kudithipudi. Cheetah:
+[126] Prad Kadambi, Karthikeyan Natesan Ramamurthy,                   Mixed low-precision hardware & software co-
+      and Visar Berisha. Comparing fisher information                 design framework for dnns on the edge. arXiv
+      regularization with distillation for dnn quantization.          preprint arXiv:1908.02386, 2019.
+      Advances in neural information processing systems,        [138] Kenneth W Latimer, Jacob L Yates, Miriam LR
+      2020.                                                           Meister, Alexander C Huk, and Jonathan W Pillow.
+[127] PP Kanjilal, PK Dey, and DN Banerjee. Reduced-                  Single-trial spike trains in parietal cortex reveal
+      size neural networks through singular value decom-              discrete steps during decision-making. Science,
+      position and subset selection. Electronics Letters,             349(6244):184–187, 2015.
+      29(17):1516–1518, 1993.                                   [139] Yann LeCun, John S Denker, and Sara A Solla.
+[128] Mel Win Khaw, Luminita Stevens, and Michael                     Optimal brain damage. In Advances in neural
+      Woodford. Discrete adjustment to a changing                     information processing systems, pages 598–605,
+      environment: Experimental evidence. Journal of                  1990.
+      Monetary Economics, 91:88–103, 2017.                      [140] Dong-Hyun Lee, Saizheng Zhang, Asja Fischer,
+[129] Hyungjun Kim, Kyungsu Kim, Jinseok Kim, and                     and Yoshua Bengio. Difference target propagation.
+      Jae-Joon Kim. Binaryduo: Reducing gradient                      In Joint european conference on machine learning
+      mismatch in binary activation network by coupling               and knowledge discovery in databases, pages 498–
+
+
+                                                           25
+      515. Springer, 2015.                                         Shi. Pruning and quantization for deep neural
+[141] Dongsoo Lee, Se Jung Kwon, Byeongwook Kim,                   network acceleration: A survey. arXiv preprint
+      Yongkweon Jeon, Baeseong Park, and Jeongin Yun.              arXiv:2101.09671, 2021.
+      Flexor: Trainable fractional quantization. Advances    [153] Zhenyu Liao, Romain Couillet, and Michael W
+      in neural information processing systems, 2020.              Mahoney. Sparse quantized spectral clustering.
+[142] Jun Haeng Lee, Sangwon Ha, Saerom Choi, Won-                 International Conference on Learning Representa-
+      Jo Lee, and Seungwon Lee. Quantization for                   tions, 2021.
+      rapid deployment of deep neural networks. arXiv        [154] Darryl Lin, Sachin Talathi, and Sreekanth Anna-
+      preprint arXiv:1810.05488, 2018.                             pureddy. Fixed point quantization of deep con-
+[143] Namhoon Lee, Thalaiyasingam Ajanthan, and                    volutional networks. In International conference
+      Philip HS Torr. Snip: Single-shot network pruning            on machine learning, pages 2849–2858. PMLR,
+      based on connection sensitivity. arXiv preprint              2016.
+      arXiv:1810.02340, 2018.                                [155] Mingbao Lin, Rongrong Ji, Zihan Xu, Baochang
+[144] Cong Leng, Zesheng Dou, Hao Li, Shenghuo Zhu,                Zhang, Yan Wang, Yongjian Wu, Feiyue Huang,
+      and Rong Jin. Extremely low bit neural network:              and Chia-Wen Lin. Rotated binary neural network.
+      Squeeze the last bit out with admm. In Proceedings           Advances in neural information processing systems,
+      of the AAAI Conference on Artificial Intelligence,           2020.
+      volume 32, 2018.                                       [156] Shaohui Lin, Rongrong Ji, Yuchao Li, Yongjian
+[145] Fengfu Li, Bo Zhang, and Bin Liu. Ternary weight             Wu, Feiyue Huang, and Baochang Zhang. Acceler-
+      networks. arXiv preprint arXiv:1605.04711, 2016.             ating convolutional networks via global & dynamic
+[146] Rundong Li, Yan Wang, Feng Liang, Hongwei                    filter pruning. In IJCAI, pages 2425–2432, 2018.
+      Qin, Junjie Yan, and Rui Fan. Fully quantized          [157] Wuwei Lin.          Automating optimization of
+      network for object detection. In Proceedings of              quantized deep learning models on cuda:
+      the IEEE Conference on Computer Vision and                   https://tvm.apache.org/2019/04/29/opt-cuda-
+      Pattern Recognition (CVPR), 2019.                            quantized, 2019.
+[147] Yuhang Li, Xin Dong, and Wei Wang. Addi-               [158] Xiaofan Lin, Cong Zhao, and Wei Pan. Towards ac-
+      tive powers-of-two quantization: An efficient non-           curate binary convolutional neural network. arXiv
+      uniform discretization for neural networks. arXiv            preprint arXiv:1711.11294, 2017.
+      preprint arXiv:1909.13144, 2019.                       [159] Zhouhan Lin, Matthieu Courbariaux, Roland
+[148] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang,                   Memisevic, and Yoshua Bengio. Neural net-
+      Peng Hu, Qi Zhang, Fengwei Yu, Wei Wang, and                 works with few multiplications. arXiv preprint
+      Shi Gu. Brecq: Pushing the limit of post-training            arXiv:1510.03009, 2015.
+      quantization by block reconstruction. International    [160] Chunlei Liu, Wenrui Ding, Xin Xia, Baochang
+      Conference on Learning Representations, 2021.                Zhang, Jiaxin Gu, Jianzhuang Liu, Rongrong Ji,
+[149] Yuhang Li, Ruihao Gong, Fengwei Yu, Xin Dong,                and David Doermann. Circulant binary convo-
+      and Xianglong Liu. Dms: Differentiable dimension             lutional networks: Enhancing the performance
+      search for binary neural networks. International             of 1-bit dcnns with circulant back propagation.
+      Conference on Learning Representations, 2020.                In Proceedings of the IEEE/CVF Conference on
+[150] Yuncheng Li, Jianchao Yang, Yale Song, Lian-                 Computer Vision and Pattern Recognition, pages
+      gliang Cao, Jiebo Luo, and Li-Jia Li. Learning               2691–2699, 2019.
+      from noisy labels with distillation. In Proceedings    [161] Hanxiao Liu, Karen Simonyan, and Yiming Yang.
+      of the IEEE International Conference on Computer             Darts: Differentiable architecture search. arXiv
+      Vision, pages 1910–1918, 2017.                               preprint arXiv:1806.09055, 2018.
+[151] Zefan Li, Bingbing Ni, Wenjun Zhang, Xiaokang          [162] Hongyang Liu, Sara Elkerdawy, Nilanjan Ray, and
+      Yang, and Wen Gao. Performance guaranteed                    Mostafa Elhoushi. Layer importance estimation
+      network acceleration via high-order residual quan-           with imprinting for neural network quantization.
+      tization. In Proceedings of the IEEE international           In Proceedings of the IEEE/CVF Conference on
+      conference on computer vision, pages 2584–2592,              Computer Vision and Pattern Recognition, pages
+      2017.                                                        2408–2417, 2021.
+[152] Tailin Liang, John Glossner, Lei Wang, and Shaobo      [163] Yinhan Liu, Myle Ott, Naman Goyal, Jingfei Du,
+
+
+                                                        26
+      Mandar Joshi, Danqi Chen, Omer Levy, Mike                     training with 8-bit floating point. arXiv preprint
+      Lewis, Luke Zettlemoyer, and Veselin Stoyanov.                arXiv:1905.12334, 2019.
+      RoBERTa: A robustly optimized bert pretraining          [174] Eldad Meller, Alexander Finkelstein, Uri Almog,
+      approach. arXiv preprint arXiv:1907.11692, 2019.              and Mark Grobman. Same, same but different: Re-
+[164] Zechun Liu, Baoyuan Wu, Wenhan Luo, Xin Yang,                 covering neural network quantization error through
+      Wei Liu, and Kwang-Ting Cheng. Bi-real net:                   weight factorization. In International Conference
+      Enhancing the performance of 1-bit cnns with                  on Machine Learning, pages 4486–4495. PMLR,
+      improved representational capability and advanced             2019.
+      training algorithm. In Proceedings of the European      [175] Paulius Micikevicius, Sharan Narang, Jonah Alben,
+      conference on computer vision (ECCV), pages 722–              Gregory Diamos, Erich Elsen, David Garcia, Boris
+      737, 2018.                                                    Ginsburg, Michael Houston, Oleksii Kuchaiev,
+[165] Zhi-Gang Liu and Matthew Mattina. Learning low-               Ganesh Venkatesh, et al. Mixed precision training.
+      precision neural networks without straight-through            arXiv preprint arXiv:1710.03740, 2017.
+      estimator (STE). arXiv preprint arXiv:1903.01061,       [176] Szymon Migacz. Nvidia 8-bit inference with
+      2019.                                                         tensorrt. GPU Technology Conference, 2017.
+[166] Jian-Hao Luo, Jianxin Wu, and Weiyao Lin. Thinet:       [177] Asit Mishra and Debbie Marr. Apprentice: Us-
+      A filter level pruning method for deep neural                 ing knowledge distillation techniques to improve
+      network compression. In Proceedings of the IEEE               low-precision network accuracy. arXiv preprint
+      international conference on computer vision, pages            arXiv:1711.05852, 2017.
+      5058–5066, 2017.                                        [178] Asit Mishra, Eriko Nurvitadhi, Jeffrey J Cook,
+[167] Ningning Ma, Xiangyu Zhang, Hai-Tao Zheng, and                and Debbie Marr. Wrpn: Wide reduced-precision
+      Jian Sun. Shufflenet V2: Practical guidelines for             networks. arXiv preprint arXiv:1709.01134, 2017.
+      efficient cnn architecture design. In Proceedings       [179] Daisuke Miyashita, Edward H Lee, and Boris
+      of the European Conference on Computer Vision                 Murmann. Convolutional neural networks using
+      (ECCV), pages 116–131, 2018.                                  logarithmic data representation. arXiv preprint
+[168] Franck Mamalet and Christophe Garcia. Simpli-                 arXiv:1603.01025, 2016.
+      fying convnets for fast learning. In International      [180] Lopamudra Mukherjee, Sathya N Ravi, Jiming
+      Conference on Artificial Neural Networks, pages               Peng, and Vikas Singh. A biresolution spectral
+      58–65. Springer, 2012.                                        framework for product quantization. In Proceed-
+[169] Brais Martinez, Jing Yang, Adrian Bulat, and                  ings of the IEEE Conference on Computer Vision
+      Georgios Tzimiropoulos. Training binary neural                and Pattern Recognition, pages 3329–3338, 2018.
+      networks with real-to-binary convolutions. arXiv        [181] Markus Nagel, Rana Ali Amjad, Mart Van Baalen,
+      preprint arXiv:2003.11535, 2020.                              Christos Louizos, and Tijmen Blankevoort. Up or
+[170] Julieta Martinez, Shobhit Zakhmi, Holger H Hoos,              down? adaptive rounding for post-training quanti-
+      and James J Little. Lsq++: Lower running time                 zation. In International Conference on Machine
+      and higher recall in multi-codebook quantization.             Learning, pages 7197–7206. PMLR, 2020.
+      In Proceedings of the European Conference on            [182] Markus Nagel, Mart van Baalen, Tijmen
+      Computer Vision (ECCV), pages 491–506, 2018.                  Blankevoort, and Max Welling. Data-free quanti-
+[171] Warren S McCulloch and Walter Pitts. A logical                zation through weight equalization and bias correc-
+      calculus of the ideas immanent in nervous activity.           tion. In Proceedings of the IEEE/CVF International
+      The bulletin of mathematical biophysics, 5(4):115–            Conference on Computer Vision, pages 1325–1334,
+      133, 1943.                                                    2019.
+[172] Jeffrey L McKinstry, Steven K Esser, Rathinaku-         [183] Markus Nagel, Marios Fournarakis, Rana Ali Am-
+      mar Appuswamy, Deepika Bablani, John V Arthur,                jad, Yelysei Bondarenko, Mart van Baalen, and Tij-
+      Izzet B Yildiz, and Dharmendra S Modha. Discov-               men Blankevoort. A white paper on neural network
+      ering low-precision networks close to full-precision          quantization. arXiv preprint arXiv:2106.08295,
+      networks for efficient embedded inference. arXiv              2021.
+      preprint arXiv:1809.04191, 2018.                        [184] Maxim Naumov, Utku Diril, Jongsoo Park, Ben-
+[173] Naveen Mellempudi, Sudarshan Srinivasan, Di-                  jamin Ray, Jedrzej Jablonski, and Andrew Tul-
+      pankar Das, and Bharat Kaul. Mixed precision                  loch. On periodic functions as regularizers for
+
+
+                                                         27
+      quantization of neural networks. arXiv preprint        [195] Antonio Polino, Razvan Pascanu, and Dan Alistarh.
+      arXiv:1811.09862, 2018.                                      Model compression via distillation and quantiza-
+[185] Maxim Naumov, Dheevatsa Mudigere, Hao-                       tion. arXiv preprint arXiv:1802.05668, 2018.
+      Jun Michael Shi, Jianyu Huang, Narayanan Sun-          [196] Haotong Qin, Zhongang Cai, Mingyuan Zhang,
+      daraman, Jongsoo Park, Xiaodong Wang, Udit                   Yifu Ding, Haiyu Zhao, Shuai Yi, Xianglong Liu,
+      Gupta, Carole-Jean Wu, Alisson G Azzolini, et al.            and Hao Su. Bipointnet: Binary neural network for
+      Deep learning recommendation model for person-               point clouds. International Conference on Learning
+      alization and recommendation systems. arXiv                  Representations, 2021.
+      preprint arXiv:1906.00091, 2019.                       [197] Haotong Qin, Ruihao Gong, Xianglong Liu, Xiao
+[186] Renkun Ni, Hong-min Chu, Oscar Castañeda,                    Bai, Jingkuan Song, and Nicu Sebe. Binary
+      Ping-yeh Chiang, Christoph Studer, and Tom                   neural networks: A survey. Pattern Recognition,
+      Goldstein. Wrapnet: Neural net inference with                105:107281, 2020.
+      ultra-low-resolution arithmetic. arXiv preprint        [198] Haotong Qin, Ruihao Gong, Xianglong Liu,
+      arXiv:2007.13242, 2020.                                      Mingzhu Shen, Ziran Wei, Fengwei Yu, and
+[187] Lin Ning, Guoyang Chen, Weifeng Zhang, and                   Jingkuan Song. Forward and backward information
+      Xipeng Shen. Simple augmentation goes a long                 retention for accurate binary neural networks.
+      way: {ADRL} for {dnn} quantization. In Inter-                In Proceedings of the IEEE/CVF Conference on
+      national Conference on Learning Representations,             Computer Vision and Pattern Recognition, pages
+      2021.                                                        2250–2259, 2020.
+[188] BM Oliver, JR Pierce, and Claude E Shannon.            [199] Zhongnan Qu, Zimu Zhou, Yun Cheng, and Lothar
+      The philosophy of pcm. Proceedings of the IRE,               Thiele. Adaptive loss-aware quantization for
+      36(11):1324–1331, 1948.                                      multi-bit networks. In IEEE/CVF Conference on
+[189] Eunhyeok Park, Junwhan Ahn, and Sungjoo Yoo.                 Computer Vision and Pattern Recognition (CVPR),
+      Weighted-entropy-based quantization for deep neu-            June 2020.
+      ral networks. In Proceedings of the IEEE Confer-       [200] Alec Radford, Karthik Narasimhan, Tim Salimans,
+      ence on Computer Vision and Pattern Recognition,             and Ilya Sutskever. Improving language under-
+      pages 5456–5464, 2017.                                       standing by generative pre-training, 2018.
+[190] Eunhyeok Park, Sungjoo Yoo, and Peter Vajda.           [201] Alec Radford, Jeffrey Wu, Rewon Child, David
+      Value-aware quantization for training and inference          Luan, Dario Amodei, and Ilya Sutskever. Lan-
+      of neural networks. In Proceedings of the European           guage models are unsupervised multitask learners.
+      Conference on Computer Vision (ECCV), pages                  OpenAI blog, 1(8):9, 2019.
+      580–595, 2018.                                         [202] Prajit Ramachandran, Barret Zoph, and Quoc V Le.
+[191] Sejun Park, Jaeho Lee, Sangwoo Mo, and Jin-                  Searching for activation functions. arXiv preprint
+      woo Shin. Lookahead: a far-sighted alternative               arXiv:1710.05941, 2017.
+      of magnitude-based pruning. arXiv preprint             [203] Prajit Ramachandran, Barret Zoph, and Quoc V
+      arXiv:2002.04809, 2020.                                      Le. Swish: a self-gated activation function. arXiv
+[192] Wonpyo Park, Dongju Kim, Yan Lu, and Minsu                   preprint arXiv:1710.05941, 7:1, 2017.
+      Cho. Relational knowledge distillation. In Proceed-    [204] Mohammad Rastegari, Vicente Ordonez, Joseph
+      ings of the IEEE/CVF Conference on Computer                  Redmon, and Ali Farhadi. Xnor-net: Imagenet
+      Vision and Pattern Recognition, pages 3967–3976,             classification using binary convolutional neural
+      2019.                                                        networks. In European conference on computer
+[193] Peng Peng, Mingyu You, Weisheng Xu, and                      vision, pages 525–542. Springer, 2016.
+      Jiaxin Li. Fully integer-based quantization for        [205] Ryan Razani, Gregoire Morin, Eyyub Sari, and
+      mobile convolutional neural network inference.               Vahid Partovi Nia. Adaptive binary-ternary quanti-
+      Neurocomputing, 432:194–205, 2021.                           zation. In Proceedings of the IEEE/CVF Confer-
+[194] Hieu Pham, Melody Guan, Barret Zoph, Quoc                    ence on Computer Vision and Pattern Recognition,
+      Le, and Jeff Dean. Efficient neural architecture             pages 4613–4618, 2021.
+      search via parameters sharing. In International        [206] Bernhard Riemann. Ueber die Darstellbarkeit
+      Conference on Machine Learning, pages 4095–                  einer Function durch eine trigonometrische Reihe,
+      4104. PMLR, 2018.                                            volume 13. Dieterich, 1867.
+
+
+                                                        28
+[207] Adriana Romero, Nicolas Ballas, Samira Ebrahimi                with gated residual. In ICASSP 2020-2020 IEEE
+      Kahou, Antoine Chassang, Carlo Gatta, and Yoshua               International Conference on Acoustics, Speech and
+      Bengio. Fitnets: Hints for thin deep nets. arXiv               Signal Processing (ICASSP), pages 4197–4201.
+      preprint arXiv:1412.6550, 2014.                                IEEE, 2020.
+[208] Kenneth Rose, Eitan Gurewitz, and Geoffrey Fox.          [219] Sheng Shen, Zhen Dong, Jiayu Ye, Linjian Ma,
+      A deterministic annealing approach to clustering.              Zhewei Yao, Amir Gholami, Michael W Mahoney,
+      Pattern Recognition Letters, 11(9):589–594, 1990.              and Kurt Keutzer. Q-BERT: Hessian based ultra
+[209] Frank Rosenblatt. The perceptron, a perceiving                 low precision quantization of bert. In AAAI, pages
+      and recognizing automaton Project Para. Cornell                8815–8821, 2020.
+      Aeronautical Laboratory, 1957.                           [220] William Fleetwood Sheppard. On the calculation
+[210] Frank Rosenblatt. Principles of neurodynamics.                 of the most probable values of frequency-constants,
+      perceptrons and the theory of brain mechanisms.                for data arranged according to equidistant division
+      Technical report, Cornell Aeronautical Lab Inc                 of a scale. Proceedings of the London Mathemati-
+      Buffalo NY, 1961.                                              cal Society, 1(1):353–380, 1897.
+[211] Manuele Rusci, Marco Fariselli, Alessandro Capo-         [221] Sungho Shin, Kyuyeon Hwang, and Wonyong
+      tondi, and Luca Benini. Leveraging automated                   Sung. Fixed-point performance analysis of recur-
+      mixed-low-precision quantization for tiny edge                 rent neural networks. In 2016 IEEE International
+      microcontrollers. In IoT Streams for Data-Driven               Conference on Acoustics, Speech and Signal Pro-
+      Predictive Maintenance and IoT, Edge, and Mobile               cessing (ICASSP), pages 976–980. IEEE, 2016.
+      for Embedded Machine Learning, pages 296–308.            [222] Moran Shkolnik, Brian Chmiel, Ron Banner, Gil
+      Springer, 2020.                                                Shomron, Yuri Nahshan, Alex Bronstein, and
+[212] Tara N Sainath, Brian Kingsbury, Vikas Sindhwani,              Uri Weiser. Robust quantization: One model to
+      Ebru Arisoy, and Bhuvana Ramabhadran. Low-                     rule them all. Advances in neural information
+      rank matrix factorization for deep neural network              processing systems, 2020.
+      training with high-dimensional output targets. In        [223] Gil Shomron, Freddy Gabbay, Samer Kurzum,
+      2013 IEEE international conference on acoustics,               and Uri Weiser. Post-training sparsity-aware
+      speech and signal processing, pages 6655–6659.                 quantization. arXiv preprint arXiv:2105.11010,
+      IEEE, 2013.                                                    2021.
+[213] Dave Salvator, Hao Wu, Milind Kulkarni, and              [224] K. Simonyan and A. Zisserman. Very deep
+      Niall Emmart.        Int4 precision for ai infer-              convolutional networks for large-scale image recog-
+      ence: https://developer.nvidia.com/blog/int4-for-ai-           nition. In International Conference on Learning
+      inference/, 2019.                                              Representations, 2015.
+[214] Mark Sandler, Andrew Howard, Menglong Zhu,               [225] S. M. Stigler. The History of Statistics: The
+      Andrey Zhmoginov, and Liang-Chieh Chen. Mo-                    Measurement of Uncertainty before 1900. Harvard
+      bilenetV2: Inverted residuals and linear bottlenecks.          University Press, Cambridge, 1986.
+      In Proceedings of the IEEE Conference on Com-            [226] Pierre Stock, Angela Fan, Benjamin Graham,
+      puter Vision and Pattern Recognition, pages 4510–              Edouard Grave, Rémi Gribonval, Herve Jegou, and
+      4520, 2018.                                                    Armand Joulin. Training with quantization noise
+[215] Claude E Shannon. A mathematical theory of                     for extreme model compression. In International
+      communication. The Bell system technical journal,              Conference on Learning Representations, 2021.
+      27(3):379–423, 1948.                                     [227] Pierre Stock, Armand Joulin, Rémi Gribonval,
+[216] Claude E Shannon. Coding theorems for a discrete               Benjamin Graham, and Hervé Jégou. And the bit
+      source with a fidelity criterion. IRE Nat. Conv. Rec,          goes down: Revisiting the quantization of neural
+      4(142-163):1, 1959.                                            networks. arXiv preprint arXiv:1907.05686, 2019.
+[217] Alexander Shekhovtsov, Viktor Yanush, and Boris          [228] John Z Sun, Grace I Wang, Vivek K Goyal, and
+      Flach. Path sample-analytic gradient estimators                Lav R Varshney. A framework for bayesian
+      for stochastic binary networks. Advances in neural             optimality of psychophysical laws. Journal of
+      information processing systems, 2020.                          Mathematical Psychology, 56(6):495–501, 2012.
+[218] Mingzhu Shen, Xianglong Liu, Ruihao Gong,                [229] Wonyong Sung, Sungho Shin, and Kyuyeon
+      and Kai Han. Balanced binary neural networks                   Hwang. Resiliency of deep neural networks under
+
+
+                                                          29
+      quantization. arXiv preprint arXiv:1511.06488,         [241] Lav R Varshney, Per Jesper Sjöström, and Dmitri B
+      2015.                                                        Chklovskii. Optimal information storage in noisy
+[230] Christian Szegedy, Vincent Vanhoucke, Sergey                 synapses under resource constraints. Neuron,
+      Ioffe, Jon Shlens, and Zbigniew Wojna. Rethinking            52(3):409–423, 2006.
+      the Inception architecture for computer vision. In     [242] Lav R Varshney and Kush R Varshney. Decision
+      Proceedings of the IEEE conference on computer               making with quantized priors leads to discrimina-
+      vision and pattern recognition, pages 2818–2826,             tion. Proceedings of the IEEE, 105(2):241–255,
+      2016.                                                        2016.
+[231] Shyam A Tailor, Javier Fernandez-Marques, and          [243] Ashish Vaswani, Noam Shazeer, Niki Parmar,
+      Nicholas D Lane. Degree-quant: Quantization-                 Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+      aware training for graph neural networks. Inter-             Łukasz Kaiser, and Illia Polosukhin. Attention is
+      national Conference on Learning Representations,             all you need. In Advances in neural information
+      2021.                                                        processing systems, pages 5998–6008, 2017.
+[232] Mingxing Tan, Bo Chen, Ruoming Pang, Vijay             [244] Diwen Wan, Fumin Shen, Li Liu, Fan Zhu, Jie
+      Vasudevan, Mark Sandler, Andrew Howard, and                  Qin, Ling Shao, and Heng Tao Shen. Tbn: Con-
+      Quoc V Le. Mnasnet: Platform-aware neural                    volutional neural network with ternary inputs and
+      architecture search for mobile. In Proceedings               binary weights. In Proceedings of the European
+      of the IEEE/CVF Conference on Computer Vision                Conference on Computer Vision (ECCV), pages
+      and Pattern Recognition, pages 2820–2828, 2019.              315–332, 2018.
+[233] Mingxing Tan and Quoc V Le. EfficientNet:              [245] Dilin Wang, Meng Li, Chengyue Gong, and Vikas
+      Rethinking model scaling for convolutional neural            Chandra. Attentivenas: Improving neural architec-
+      networks. arXiv preprint arXiv:1905.11946, 2019.             ture search via attentive sampling. arXiv preprint
+[234] Wei Tang, Gang Hua, and Liang Wang. How to                   arXiv:2011.09011, 2020.
+      train a compact binary neural network with high        [246] Kuan Wang, Zhijian Liu, Yujun Lin, Ji Lin, and
+      accuracy? In Proceedings of the AAAI Conference              Song Han. HAQ: Hardware-aware automated quan-
+      on Artificial Intelligence, volume 31, 2017.                 tization. In Proceedings of the IEEE conference
+[235] Antti Tarvainen and Harri Valpola. Mean teachers             on computer vision and pattern recognition, 2019.
+      are better role models: Weight-averaged consis-        [247] Naigang Wang, Jungwook Choi, Daniel Brand,
+      tency targets improve semi-supervised deep learn-            Chia-Yu Chen, and Kailash Gopalakrishnan. Train-
+      ing results. arXiv preprint arXiv:1703.01780, 2017.          ing deep neural networks with 8-bit floating point
+[236] James Tee and Desmond P Taylor. Is information               numbers. Advances in neural information process-
+      in the brain represented in continuous or discrete           ing systems, 2018.
+      form? IEEE Transactions on Molecular, Biological       [248] Peisong Wang, Qinghao Hu, Yifan Zhang, Chunjie
+      and Multi-Scale Communications, 6(3):199–209,                Zhang, Yang Liu, and Jian Cheng. Two-step
+      2020.                                                        quantization for low-bit neural networks. In
+[237] L.N. Trefethen and D. Bau III. Numerical Linear              Proceedings of the IEEE Conference on computer
+      Algebra. SIAM, Philadelphia, 1997.                           vision and pattern recognition, pages 4376–4384,
+[238] Frederick Tung and Greg Mori. Clip-q: Deep net-              2018.
+      work compression learning by in-parallel pruning-      [249] Tianzhe Wang, Kuan Wang, Han Cai, Ji Lin,
+      quantization. In Proceedings of the IEEE Confer-             Zhijian Liu, Hanrui Wang, Yujun Lin, and Song
+      ence on Computer Vision and Pattern Recognition,             Han. Apq: Joint search for network architecture,
+      pages 7873–7882, 2018.                                       pruning and quantization policy. In Proceedings
+[239] Mart van Baalen, Christos Louizos, Markus Nagel,             of the IEEE/CVF Conference on Computer Vision
+      Rana Ali Amjad, Ying Wang, Tijmen Blankevoort,               and Pattern Recognition, pages 2078–2087, 2020.
+      and Max Welling. Bayesian bits: Unifying quanti-       [250] Ying Wang, Yadong Lu, and Tijmen Blankevoort.
+      zation and pruning. Advances in neural information           Differentiable joint pruning and quantization for
+      processing systems, 2020.                                    hardware efficiency. In European Conference on
+[240] Rufin VanRullen and Christof Koch. Is percep-                Computer Vision, pages 259–277. Springer, 2020.
+      tion discrete or continuous? Trends in cognitive       [251] Ziwei Wang, Jiwen Lu, Chenxin Tao, Jie Zhou,
+      sciences, 7(5):207–213, 2003.                                and Qi Tian. Learning channel-wise interactions
+
+
+                                                        30
+      for binary convolutional neural networks. In                  Su. A main/subsidiary network framework for
+      Proceedings of the IEEE/CVF Conference on                     simplifying binary neural networks. In Proceedings
+      Computer Vision and Pattern Recognition, pages                of the IEEE/CVF Conference on Computer Vision
+      568–577, 2019.                                                and Pattern Recognition, pages 7154–7162, 2019.
+[252] Bichen Wu, Xiaoliang Dai, Peizhao Zhang, Yang-          [261] Zhe Xu and Ray CC Cheung. Accurate and com-
+      han Wang, Fei Sun, Yiming Wu, Yuandong Tian,                  pact convolutional neural networks with trained
+      Peter Vajda, Yangqing Jia, and Kurt Keutzer.                  binarization. arXiv preprint arXiv:1909.11366,
+      FBNet: Hardware-aware efficient convnet design                2019.
+      via differentiable neural architecture search. In       [262] Haichuan Yang, Shupeng Gui, Yuhao Zhu, and
+      Proceedings of the IEEE Conference on Computer                Ji Liu. Automatic neural network compression by
+      Vision and Pattern Recognition, pages 10734–                  sparsity-quantization joint learning: A constrained
+      10742, 2019.                                                  optimization-based approach. In Proceedings of
+[253] Bichen Wu, Alvin Wan, Xiangyu Yue, Peter Jin,                 the IEEE/CVF Conference on Computer Vision
+      Sicheng Zhao, Noah Golmant, Amir Gholaminejad,                and Pattern Recognition, pages 2178–2188, 2020.
+      Joseph Gonzalez, and Kurt Keutzer. Shift: A zero        [263] Huanrui Yang, Lin Duan, Yiran Chen, and Hai
+      flop, zero parameter alternative to spatial convolu-          Li. Bsq: Exploring bit-level sparsity for mixed-
+      tions. In Proceedings of the IEEE Conference on               precision neural network quantization. arXiv
+      Computer Vision and Pattern Recognition, pages                preprint arXiv:2102.10462, 2021.
+      9127–9135, 2018.                                        [264] Jiwei Yang, Xu Shen, Jun Xing, Xinmei Tian,
+[254] Bichen Wu, Yanghan Wang, Peizhao Zhang, Yuan-                 Houqiang Li, Bing Deng, Jianqiang Huang, and
+      dong Tian, Peter Vajda, and Kurt Keutzer. Mixed               Xian-sheng Hua. Quantization networks. In
+      precision quantization of convnets via differen-              Proceedings of the IEEE/CVF Conference on
+      tiable neural architecture search. arXiv preprint             Computer Vision and Pattern Recognition, pages
+      arXiv:1812.00090, 2018.                                       7308–7316, 2019.
+[255] Hao Wu, Patrick Judd, Xiaojie Zhang, Mikhail            [265] Tien-Ju Yang, Andrew Howard, Bo Chen, Xiao
+      Isaev, and Paulius Micikevicius. Integer quan-                Zhang, Alec Go, Mark Sandler, Vivienne Sze,
+      tization for deep learning inference: Princi-                 and Hartwig Adam. Netadapt: Platform-aware
+      ples and empirical evaluation. arXiv preprint                 neural network adaptation for mobile applications.
+      arXiv:2004.09602, 2020.                                       In Proceedings of the European Conference on
+[256] Jiaxiang Wu, Cong Leng, Yuhang Wang, Qinghao                  Computer Vision (ECCV), pages 285–300, 2018.
+      Hu, and Jian Cheng. Quantized convolutional             [266] Zhaohui Yang, Yunhe Wang, Kai Han, Chun-
+      neural networks for mobile devices. In Proceedings            jing Xu, Chao Xu, Dacheng Tao, and Chang
+      of the IEEE Conference on Computer Vision and                 Xu. Searching for low-bit weights in quantized
+      Pattern Recognition, pages 4820–4828, 2016.                   neural networks. Advances in neural information
+[257] Xia Xiao, Zigeng Wang, and Sanguthevar Ra-                    processing systems, 2020.
+      jasekaran. Autoprune: Automatic network pruning         [267] Zhewei Yao, Zhen Dong, Zhangcheng Zheng,
+      by regularizing auxiliary parameters. In Advances             Amir Gholami, Jiali Yu, Eric Tan, Leyuan Wang,
+      in Neural Information Processing Systems, pages               Qijing Huang, Yida Wang, Michael W Mahoney,
+      13681–13691, 2019.                                            et al. Hawqv3: Dyadic neural network quantization.
+[258] Chen Xu, Jianqiang Yao, Zhouchen Lin, Wenwu                   arXiv preprint arXiv:2011.10680, 2020.
+      Ou, Yuanbin Cao, Zhirong Wang, and Hong-                [268] Jianming Ye, Shiliang Zhang, and Jingdong Wang.
+      bin Zha.      Alternating multi-bit quantization              Distillation guided residual learning for binary
+      for recurrent neural networks. arXiv preprint                 convolutional neural networks. arXiv preprint
+      arXiv:1802.00150, 2018.                                       arXiv:2007.05223, 2020.
+[259] Shoukai Xu, Haokun Li, Bohan Zhuang, Jing Liu,          [269] Junho Yim, Donggyu Joo, Jihoon Bae, and Junmo
+      Jiezhang Cao, Chuangrun Liang, and Mingkui Tan.               Kim. A gift from knowledge distillation: Fast
+      Generative low-bitwidth data free quantization. In            optimization, network minimization and transfer
+      European Conference on Computer Vision, pages                 learning. In Proceedings of the IEEE Conference
+      1–17. Springer, 2020.                                         on Computer Vision and Pattern Recognition,
+[260] Yinghao Xu, Xin Dong, Yudian Li, and Hao                      pages 4133–4141, 2017.
+
+
+                                                         31
+[270] Hongxu Yin, Pavlo Molchanov, Jose M Alvarez,                   Zhao, Wenjun Zhang, and Qi Tian. Variational
+      Zhizhong Li, Arun Mallya, Derek Hoiem, Niraj K                 convolutional neural network pruning. In Proceed-
+      Jha, and Jan Kautz. Dreaming to distill: Data-                 ings of the IEEE Conference on Computer Vision
+      free knowledge transfer via deepinversion. In                  and Pattern Recognition, pages 2780–2789, 2019.
+      Proceedings of the IEEE/CVF Conference on                [280] Qibin Zhao, Masashi Sugiyama, Longhao Yuan,
+      Computer Vision and Pattern Recognition, pages                 and Andrzej Cichocki. Learning efficient tensor
+      8715–8724, 2020.                                               representations with ring-structured networks. In
+[271] Penghang Yin, Jiancheng Lyu, Shuai Zhang, Stan-                ICASSP 2019-2019 IEEE International Confer-
+      ley Osher, Yingyong Qi, and Jack Xin. Un-                      ence on Acoustics, Speech and Signal Processing
+      derstanding straight-through estimator in training             (ICASSP), pages 8608–8612. IEEE, 2019.
+      activation quantized neural nets. arXiv preprint         [281] Ritchie Zhao, Yuwei Hu, Jordan Dotzel, Christo-
+      arXiv:1903.05662, 2019.                                        pher De Sa, and Zhiru Zhang. Improving neural
+[272] Penghang Yin, Shuai Zhang, Jiancheng Lyu, Stan-                network quantization without retraining using out-
+      ley Osher, Yingyong Qi, and Jack Xin. Blended                  lier channel splitting. Proceedings of Machine
+      coarse gradient descent for full quantization of               Learning Research, 2019.
+      deep neural networks. Research in the Mathemati-         [282] Sijie Zhao, Tao Yue, and Xuemei Hu. Distribution-
+      cal Sciences, 6(1):14, 2019.                                   aware adaptive multi-bit quantization. In Proceed-
+[273] Shan You, Chang Xu, Chao Xu, and Dacheng Tao.                  ings of the IEEE/CVF Conference on Computer
+      Learning from multiple teacher networks. In Pro-               Vision and Pattern Recognition, pages 9281–9290,
+      ceedings of the 23rd ACM SIGKDD International                  2021.
+      Conference on Knowledge Discovery and Data               [283] Aojun Zhou, Anbang Yao, Yiwen Guo, Lin Xu, and
+      Mining, pages 1285–1294, 2017.                                 Yurong Chen. Incremental network quantization:
+[274] Ruichi Yu, Ang Li, Chun-Fu Chen, Jui-Hsin Lai,                 Towards lossless cnns with low-precision weights.
+      Vlad I Morariu, Xintong Han, Mingfei Gao, Ching-               arXiv preprint arXiv:1702.03044, 2017.
+      Yung Lin, and Larry S Davis. Nisp: Pruning               [284] Aojun Zhou, Anbang Yao, Kuan Wang, and Yurong
+      networks using neuron importance score propa-                  Chen. Explicit loss-error-aware quantization for
+      gation. In Proceedings of the IEEE Conference on               low-bit deep neural networks. In Proceedings of the
+      Computer Vision and Pattern Recognition, pages                 IEEE conference on computer vision and pattern
+      9194–9203, 2018.                                               recognition, pages 9426–9435, 2018.
+[275] Shixing Yu, Zhewei Yao, Amir Gholami, Zhen               [285] Shuchang Zhou, Yuxin Wu, Zekun Ni, Xinyu
+      Dong, Michael W Mahoney, and Kurt Keutzer.                     Zhou, He Wen, and Yuheng Zou. Dorefa-net:
+      Hessian-aware pruning and optimal neural implant.              Training low bitwidth convolutional neural net-
+      arXiv preprint arXiv:2101.08940, 2021.                         works with low bitwidth gradients. arXiv preprint
+[276] Dongqing Zhang, Jiaolong Yang, Dongqiangzi Ye,                 arXiv:1606.06160, 2016.
+      and Gang Hua. Lq-nets: Learned quantization              [286] Yiren Zhou, Seyed-Mohsen Moosavi-Dezfooli,
+      for highly accurate and compact deep neural                    Ngai-Man Cheung, and Pascal Frossard. Adaptive
+      networks. In European conference on computer                   quantization for deep neural network. arXiv
+      vision (ECCV), 2018.                                           preprint arXiv:1712.01048, 2017.
+[277] Linfeng Zhang, Jiebo Song, Anni Gao, Jingwei             [287] Chenzhuo Zhu, Song Han, Huizi Mao, and
+      Chen, Chenglong Bao, and Kaisheng Ma. Be                       William J Dally. Trained ternary quantization.
+      your own teacher: Improve the performance of                   arXiv preprint arXiv:1612.01064, 2016.
+      convolutional neural networks via self distillation.     [288] Shilin Zhu, Xin Dong, and Hao Su. Binary
+      In Proceedings of the IEEE/CVF International                   ensemble neural network: More bits per network
+      Conference on Computer Vision, pages 3713–3722,                or more networks per bit? In Proceedings of the
+      2019.                                                          IEEE/CVF Conference on Computer Vision and
+[278] Wei Zhang, Lu Hou, Yichun Yin, Lifeng Shang,                   Pattern Recognition, pages 4923–4932, 2019.
+      Xiao Chen, Xin Jiang, and Qun Liu. Ternarybert:          [289] Bohan Zhuang, Chunhua Shen, Mingkui Tan,
+      Distillation-aware ultra-low bit bert. arXiv preprint          Lingqiao Liu, and Ian Reid. Towards effective
+      arXiv:2009.12812, 2020.                                        low-bitwidth convolutional neural networks. In
+[279] Chenglong Zhao, Bingbing Ni, Jian Zhang, Qiwei                 Proceedings of the IEEE conference on computer
+
+
+                                                          32
+      vision and pattern recognition, pages 7920–7928,
+      2018.
+[290] Bohan Zhuang, Chunhua Shen, Mingkui Tan,
+      Lingqiao Liu, and Ian Reid. Structured binary
+      neural networks for accurate image classification
+      and semantic segmentation. In Proceedings of the
+      IEEE/CVF Conference on Computer Vision and
+      Pattern Recognition, pages 413–422, 2019.
+[291] Barret Zoph and Quoc V Le. Neural architecture
+      search with reinforcement learning. arXiv preprint
+      arXiv:1611.01578, 2016.
+
+
+
+
+                                                       33
+

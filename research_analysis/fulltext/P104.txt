@@ -1,0 +1,776 @@
+                                              How Quantization Impacts Privacy Risk on LLMs for Code?
+                                                                         Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+                                                                                1 North Carolina State University, 2 University of Alberta
+
+                                                                                {mhaque4,hyang45,bxu22}@ncsu.edu,zy25@ualberta.ca
+
+                                         Abstract                                                                unauthorized usage of license-restricted code, highlighting its po-
+                                         Large language models for code (LLMs4Code) rely heavily on mas-         tential for auditing and enforcing compliance in large-scale model
+                                         sive training data, including sensitive data, such as cloud service     training [39]. On the other hand, a successful MI poses a critical
+                                         credentials of the projects and personal identifiable information       threat: it could reveal that proprietary algorithms, confidential busi-
+                                         of the developers, raising serious privacy concerns. Membership         ness logic, or sensitive data embedded within code comments or
+                                         inference (MI) has recently emerged as an effective tool for assess-    strings (e.g., credentials, API keys) were part of the training corpus,
+                                         ing privacy risk by identifying whether specific data belong to a       which can serve as an attack vector for a backdoor attack.
+arXiv:2508.00128v1 [cs.SE] 31 Jul 2025
+
+
+
+
+                                         model’s training set. In parallel, model compression techniques,           Concurrently, the practical deployment of LLMs4Code is hin-
+                                         especially quantization, have gained traction for reducing computa-     dered by its sheer scale. These models often comprise billions of pa-
+                                         tional costs and enabling the deployment of large models. However,      rameters, demanding substantial computational resources for train-
+                                         while quantized models still retain knowledge learned from the orig-    ing and inference, significant memory allocation, and resulting in
+                                         inal training data, it remains unclear whether quantization affects     considerable latency [19]. To address these challenges, model com-
+                                         their ability to retain and expose privacy information. Answering       pression techniques—primarily pruning, quantization, and knowl-
+                                         this question is of great importance to understanding privacy risks     edge distillation—have become indispensable tools [19]. These tech-
+                                         in real-world deployments.                                              niques aim to reduce the model’s size and computational require-
+                                            In this work, we conduct the first empirical study on how quan-      ments, thereby facilitating deployment in resource-constrained
+                                         tization influences task performance and privacy risk simultane-        environments, such as edge devices, or enabling faster and more
+                                         ously in LLMs4Code. To do this, we implement widely used quan-          cost-effective inference in cloud settings [38]. Hong et al. found
+                                         tization techniques (static and dynamic) to three representative        that quantization is currently a more effective technique than oth-
+                                         model families, namely Pythia, CodeGen, and GPT-Neo. Our results        ers in achieving efficiency [17]. The quantized version of many
+                                         demonstrate that quantization has a significant impact on reducing      well-known LLMs4Code have been released on HuggingFace, such
+                                         the privacy risk relative to the original model. We also uncover a      as CodeLlama-13B [34] and StarCoder2-15B [29].
+                                         positive correlation between task performance and privacy risk,            While quantized models reduce memory and computational
+                                         indicating an underlying trade-off. Moreover, we reveal the pos-        costs, their impact on privacy risk remains an open and critical
+                                         sibility that quantizing larger models could yield better balance       question. Intriguingly, the very act of reducing precision through
+                                         than using full-precision small models. Finally, we demonstrate         quantization could inadvertently sharpen the model’s output char-
+                                         that these findings generalize across different architectures, model    acteristics. This increased determinism, where predictions become
+                                         sizes and MI methods, offering practical guidance for safeguarding      more consistent for a given input, might create a more discernible
+                                         privacy when deploying compressed LLMs4Code.                            fingerprint of the training data. Attackers could potentially ex-
+                                                                                                                 ploit these subtle, yet consistent, output patterns to more easily
+                                         1   Introduction                                                        differentiate between training data and non-training data, thereby
+                                                                                                                 increasing MI risks. In privacy-sensitive applications, such risks are
+                                         The advent of Large Language Models for Code (LLMs4Code) rep-
+                                                                                                                 exacerbated. Despite the potential impact of quantization on MI, its
+                                         resents a significant milestone in software engineering, specifi-
+                                                                                                                 effect has not been empirically validated yet. Hence, we propose
+                                         cally engineered to assist in software development by understand-
+                                                                                                                 our central research question (RQ):
+                                         ing, generating, and manipulating programming code [18]. These
+                                         models, often trained on vast repositories of source code from
+                                         GitHub [2, 14, 21], offer substantial productivity gains through fea-       How does quantization impact privacy risk on LLMs4Code?
+                                         tures like code completion, test case generation, summarization,
+                                         bug detection, code translation, etc [22, 24, 25].
+                                            However, their dependence on vast amounts of training data              To answer this RQ, we experimented with quantization tech-
+                                         raises significant privacy concerns. On the one hand, one critical      niques and evaluated their effects on three well-known families of
+                                         concern is the potential violation of intellectual property rights      models, Pythia, CodeGen, and GPT-Neo. Then, we assessed the im-
+                                         through the misuse of code governed by restrictive licenses. In         pact of quantization on both task and MI performance. Our results
+                                         particular, malicious developers might train LLMs4Code on license-      reveal a nuanced trade-off: 8-bit static quantization can preserve
+                                         restricted code, yet remain undetected due to the lack of effective     task performance while significantly reducing privacy risk com-
+                                         auditing mechanisms. To mitigate such threats, recent studies ex-       pared to the original models, whereas 4-bit quantization can also
+                                         plored Membership Inference (MI) methods as a detection mech-           significantly reduce privacy but at the cost of substantial drops
+                                         anism [35, 39]. MI reveals whether a specific data point, such as       in task performance. This suggests that while quantization offers
+                                         a piece of code, was included in the LLMs4Code training dataset.        potential privacy-preserving benefits, lower bit quantization may
+                                         Prior research has demonstrated that MI can effectively identify        compromise task performance. Also, we found scenarios where a
+Conference acronym ’XX, June 03–05, 2018, Woodstock, NY                                      Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+
+
+lower bit quantization of a larger model yields resilient task per-     2.2    Membership Inference on LLMs4Code
+formance while improving privacy compared to smaller, original          MI methods are invented to determine whether a specific data sam-
+models. The main contributions of this study are as follows:            ple was included in the training set of a target model. Hence, MI
+                                                                        has been widely used to measure the privacy risk of an LLM. The
+• We conduct the first empirical study on how quantization affects      earliest formalization of MI was proposed by Shokri et al. [31],
+  privacy risk in LLMs4Code. Along with this, we also analyze           who leveraged multiple shadow models to approximate the deci-
+  its effect on task performance. We find that 8-bit quantization       sion boundaries of the target model. Later, Yeom et al. [41] showed
+  maintain comparable task performance with significant privacy         that the training loss of a model on a given input could effectively
+  improvement, while 4-bit quantization reduce the privacy risk         estimate its membership status, linking overfitting to privacy leak-
+  but at a cost of significant task performance drops, especially       age. Li et al. [23] demonstrated that even under constrained condi-
+  in smaller models. We uncover a positive correlation between          tions—where only the final predicted label is exposed—MI remain
+  task performance and MI effectiveness, revealing a fundamental        feasible. Carlini et al. [6] introduced a novel strategy based on the
+  privacy risk-effectiveness trade-off in quantized models.             zlib compression size of an input sample as a proxy for difficulty,
+• We validate our findings across three LLMs4Code families such         setting instance-specific thresholds to infer membership.
+  as Pythia, CodeGen, and GPT-Neo and demonstrate that the ob-             Recent reference-based MI methods [5, 13, 40] have shown im-
+  served trends generalize across architectures and model sizes.        proved effectiveness by calibrating model outputs with auxiliary
+• We identify cases where quantized larger models achieve com-          reference models. However, these methods are typically expensive
+  parable or even smaller model sizes than their full-precision         and impractical in real-world scenarios due to the requirement of
+  smaller counterparts, while delivering better task performance        training and maintaining high-quality reference models that closely
+  and lower privacy risks. This highlights strategic quantization as    align with the target architecture.
+  a dual-purpose solution for efficiency and privacy.                      While MI has been extensively studied in the domains of image
+• We provide an actionable guideline for model developers to iden-      and text classification, its application to code-related models and
+  tify optimal quantization configurations.                             data remains limited. Yang et al. [39] proposed an MI approach
+                                                                        for auto-regressive code pre-trained language models (CPLM), con-
+Data availability. We release experimental results and replication
+                                                                        firming its effectiveness on code generation tasks. More recently,
+package at https://anonymous.4open.science/r/mimir-4746.
+                                                                        Zhang et al. [42] introduced a comprehensive framework for Code
+                                                                        Membership Inference that integrates signal extraction from pre-
+2 Background                                                            training tasks, calibration via hard-to-learn samples, and weighted
+                                                                        inference strategies.
+2.1 Quantization for LLMs4Code
+There are two main quantization strategies: Quantization-Aware          2.3    Preliminary Results
+Training (QAT) and Post-Training Quantization (PTQ). QAT [12]           The most relevant prior work is by Wei et al. [36]. While they ex-
+incorporates quantization operations into the training loop, en-        plored the effects of quantization, their study has several limitations.
+abling the model to adapt to precision loss. However, due to its high   First, it did not consider the code completion task, which is widely
+computational and memory requirements, QAT is often impractical         used in practice and has been shown to be particularly vulnerable
+for large-scale models. In contrast, PTQ [4] performs quantization      to privacy leakage [1, 11]. Second, their analysis did not consider
+on a pre-trained model without requiring access to the original         popularly used quantization techniques [8–10]; rather, they focused
+training procedure. PTQ typically relies on a calibration dataset to    solely on the static quantization technique proposed by themselves.
+adjust the model’s scaling factors and minimize quantization errors,       To address the above limitations, we conducted our preliminary
+offering a much lower computational burden. Because of the above        experiment. To address the first limitation, we focus on the models
+advantages, we choose PTQ over QAT as the quantization strategy         from the Pythia model family for two main reasons. First, Pythia
+in our experiment.                                                      models are widely adopted for code completion [1, 11]. Second,
+    In the context of quantization specifically for LLMs4Code, Wei et   there are multiple variants of Pythia models in different scales,
+al. [36] conducted an empirical study demonstrating that applying       which enable a controlled experiment to observe the impact of
+PTQ to a 16B-parameter model reduced its memory usage by 29%            model sizes. To address the second limitation, we evaluate both
+with negligible performance degradation. To optimize inference          static and dynamic quantization techniques: for static quantization,
+speed, Sun et al. [33] proposed a Dynamic Inference method that im-     we consider 8-bit and 4-bit precision levels, while for dynamic
+proves efficiency for code completion tasks by selectively skipping     quantization, we include only the 8-bit variant, as 4-bit dynamic
+layers, achieving an 11.2% reduction in latency. Extending this line    quantization is not currently supported in PyTorch.
+of research, [15] investigated extreme quantization on LLM4Code            We focus on measuring the impact on code completion task
+models up to 33B parameters. Their study examined advanced              performance in our preliminary experiment. We use CodeBLEU
+PTQ techniques under various calibration settings—including code-       score [28] across five Pythia models under three precision settings:
+specific datasets—and revealed that 4-bit quantization can reduce       the Original model with full precision (32-bit), 8-bit quantization,
+memory consumption by approximately 70% on average, without             and 4-bit quantization. Results are summarized in Figure 1 and
+significant loss in code generation quality. Different from the prior   present all the detailed numbers in our replication package. To
+works, our study investigates the impact of quantization uniquely       assess statistical significance for task performance, we apply the
+from a privacy perspective.                                             Wilcoxon signed-rank test [37] under a 95% confidence interval.
+How Quantization Impacts Privacy Risk on LLMs for Code?                                                                    Conference acronym ’XX, June 03–05, 2018, Woodstock, NY
+
+
+    From original to 8-bit static quantization. From the Figure 1,                                44.00
+it is shown that for all the Pythia models, 8-bit static quantization
+maintains comparable performance to the original. The relative                                    42.00
+
+
+
+
+                                                                             CodeBLEU Score (%)
+performance drop ranges from 0.04% to 1.45%. For example, Pythia-
+70M drops slightly from 42.00 to 41.39 (-1.44%), and Pythia-1.4B                                  40.00
+drops negligibly from 44.46 to 44.44 (-0.04%). Exceptionally, we                                                   P-70M
+                                                                                                                            Models (P=Pythia)
+                                                                                                                                    P-410M          P-1.4B
+observe two smaller models (i.e., Pythia-70M and 160M) experience                                 38.00
+                                                                                                                   P-160M           P-1B
+
+a statistically significant drop in performance, medium and larger
+models show no significant degradation. This trend suggests that                                  36.00
+static quantization is highly effective for the code completion task.                               Original (32-bit)             Static (8-bit)              Static (4-bit)          Dynamic (8-bit)
+                                                                                                                                                Precision Level
+    From original to 4-bit static quantization. Differently, 4-bit
+static quantization leads to more noticeable task performance drops      Figure 1: Task Performance (CodeBLEU) of the original and
+(𝑝 < 0.05) as compare with the original one, especially in smaller       quantized Pythia models. Lines represent different Pythia
+models. For instance, Pythia-70M experiences a performance re-           models distinguished by parameter sizes: Pythia-70M (blue),
+duction of 6.64% (from 42.00 to 39.21), while larger models such as      Pythia-160M (orange), Pythia-410M (green), Pythia-1B (red),
+Pythia-1.4B show only minor declines (1.03%). This indicates that        and Pythia-1.4B (purple).
+smaller models are more sensitive to aggressive quantization. On
+average, 4-bit quantization causes about 3.15% performance drop.
+                                                                             Training LLMs4Code                                    Task Performance                       Membership Inference
+    From original to 8-bit dynamic quantization. Dynamic quan-
+tization drastically reduces CodeBLEU scores, with relative perfor-                                                                          member dataset
+                                                                                                                                       LLMs4Code
+mance drops ranging from 5.08% to 14.31%, and thus exhibits worse                                                  train                 quantize
+
+
+
+
+                                                                                                                                                                                                    ROC_AUC / PR_AUC
+                                                                                                                                                                               MI method
+task performance than the original full-precision models. The dif-
+                                                                               training dataset                                                                           LOSS       MIN_K
+ference between original and dynamic quantization is statistically
+                                                                                                                                       CodeBLEU
+significant. For example, Pythia-70M sees the largest drop from                                                                                                           ZLIB         REF.
+
+42.00 to 36.00 (-14.31%), while even the largest model, Pythia-1.4B,
+drops noticeably from 44.46 to 42.21 (-5.08%). The degradation is                                                                                                 non-member dataset
+
+
+consistent across all model sizes—Pythia-160M declines by 10.40%,                   source code
+                                                                                   hosting service                                   testing dataset
+Pythia-410M by 11.51%, and Pythia-1B by 6.67%.
+    Overall, our preliminary results show that static quantization                                Figure 2: An overview of the study procedure.
+achieves superior performance in the code completion task
+compared to dynamic quantization. On average, 8-bit static
+quantization outperforms dynamic quantization by 10.35%. Fur-
+thermore, even 4-bit static quantization outperforms 8-bit dynamic       how precision level affect MI performance, practitioners risk de-
+quantization by 7.20%. We also find that 8-bit static quantization       ploying models that are more efficient yet privacy-preserving. RQ1
+maintains task performance across model sizes, while 4-bit leads         aims to fill this critical gap by empirically analyzing how different
+to noticeable degradation, especially in smaller models. Given the       quantization levels influence susceptibility to MIs across multiple
+consistently negative impact of dynamic quantization on task per-        MI methods and model scales.
+formance, we exclude it from our main experiments.                          RQ2: Is there a correlation between task performance and pri-
+                                                                         vacy risk of quantized LLMs4Code?
+    Finding: 8-bit and even 4-bit static quantization outperform 8-bit
+                                                                         Motivation: This question is motivated by the critical trade-offs
+    dynamic quantization in code completion task performance by a
+                                                                         often faced in deploying compressed models—whether changes in
+    large margin. Quantizing models to 8-bit precision has minimal
+    impact on task performance (CodeBLEU), with changes typically        task performance inherently relates to the privacy risks (measured
+    under 1.4%, whereas 4-bit quantization consistently reduces Code-    by MI effectiveness). Understanding this relationship is essential
+    BLEU scores, especially in smaller models like Pythia-70M, which     for developing quantization strategies that strike a decent balance
+    shows a drop of up to 6.64%.                                         between performance and privacy, guiding practitioners in making
+                                                                         informed deployment decisions.
+                                                                            RQ3: Are our findings generalizable to other models?
+3    Research Questions                                                  Motivation To ensure the robustness and applicability of our find-
+Motivated by our preliminary experiment, we aim to answer the            ings, it is important to examine whether the trends of RQ1 and RQ2
+following three leading research questions.                              hold across different model architectures and sizes of . Without
+   RQ1: How do different precision levels of quantization impact         such validation, the results risk may be model-specific, limiting
+privacy risk of LLMs4Code?                                               their broader relevance to the machine learning and software engi-
+Motivation: Quantization is increasingly applied to reduce mem-          neering communities. By evaluating other widely used language
+ory and computation costs for deploying LLMs. However, its impact        models, such as CodeGen and GPT-Neo, across varying parameter
+on privacy-related risks remain underexplored. Since quantization        scales, we aim to assess the generalizability of our observations
+alters internal model representations, it could reduce or amplify        and provide stronger empirical foundations for informed model
+signals that MI methods exploit. Without a clear understanding of        deployment in privacy-sensitive applications.
+Conference acronym ’XX, June 03–05, 2018, Woodstock, NY                                        Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+
+
+4     Study Design                                                         To assess the impact of model compression on privacy risk, we
+As shown in Figure 2, we provide an overview of our study design        employ popular quantization techniques. Specifically, we apply both
+to answer our core research question described in Section 1. Our        static and dynamic quantization methods. For static quantization,
+methodology involves assessing original and quantized models,           we use the BitsAndBytes library to compress models into 4-bit and
+analyzing their effectiveness via task performance metrics, and         8-bit representations [10]. For dynamic quantization, we utilize
+their privacy risks via MI methods.                                     PyTorch’s 8-bit dynamic quantization approach[27]; note that 4-
+                                                                        bit dynamic quantization is not supported in the current PyTorch
+                                                                        implementation (version 3.9).
+4.1     Dataset Composition
+To assess the privacy risk via MI methods, it requires the informa-     4.3    Task Performance Assessment
+tion of training data for LLMs4Code. The training data is considered    To assess the effectiveness of the selected LLMs4Code, we focus
+as member data to MIs. Based on this, we also need a non-member         on the code completion task, specifically at the token level, where
+dataset, i.e., a set of data that shares no overlap with the training   the models are evaluated based on their ability to predict the next
+data. The non-member data could come from either the test set or        token given the preceding context. We focus on code completion
+alternative external sources.                                           because it is widely used in development environments and has
+   Following the previous study [11], we utilized a popular dataset     been identified as a task with high privacy risks, particularly regard-
+derived from the Pile dataset [3, 14]. While the Pile test set is de-   ing memorization of sensitive content [6, 20]. We adopt CodeBLEU
+contaminated at the document level to prevent data leakage, Duan        [28], a widely recognized metric specifically designed for evalu-
+et al. [11] recommended an additional deduplication step, follow-       ating code generation quality. CodeBLEU extends the traditional
+ing the methodology of Groeneveld et al. [16], to further ensure        BLEU metric [26] by incorporating code-specific features, such as
+a clean separation between member and non-member samples.               abstract syntax tree (AST) match, data flow alignment, and code
+This deduplication process yields a robust evaluation set of 1,000      structure similarity, providing a more robust evaluation of the gen-
+member and 1,000 non-member samples specifically curated for            erated code’s syntactic and semantic correctness. The CodeBLEU
+benchmarking. To ensure experimental consistency and reliability,       formulation is presented in Equation 1.
+we used this benchmark dataset as the input for evaluating both                        CodeBLEU = 𝛼 · Ngram + 𝛽 · Weighted
+task performance and privacy risk across the selected LLMs4Code.                                                                                 (1)
+                                                                                                      +𝛾 · Syntax + 𝛿 · Dataflow
+   Note that, due to resource limitations, this study did not involve
+training or fine-tuning LLMs4Code. Instead, we focused on select-       where 𝑁𝑔𝑟𝑎𝑚 is the standard BLEU score,𝑊 𝑒𝑖𝑔ℎ𝑡𝑒𝑑 is the weighted
+ing pre-trained models that were already trained on the above           n-gram match based on keywords, 𝑆𝑦𝑛𝑡𝑎𝑥 measures AST similarity,
+known benchmark trained dataset with clear documentation. This          and 𝐷𝑎𝑡𝑎𝑓 𝑙𝑜𝑤 evaluates data dependency similarity. Here, 𝛼 = 𝛽 =
+approach allows for a meaningful and resource-efficient evaluation      𝛾 = 𝛿 = 0.25 are the default weights. The CodeBLEU scores range
+of task performance and privacy risk across models of varying sizes     from 0 to 1, higher values indicating better performance.
+and quantization levels.
+                                                                        4.4    Membership Inference Analysis
+                                                                        To evaluate the privacy risks of LLMs4Code and their compressed
+4.2     Target Models
+                                                                        counterparts, we conduct a comprehensive privacy risk assessment
+To systematically evaluate both task performance and privacy risk       using different MIs. MI leverages the behavioral discrepancies be-
+on original and quantized LLMs4Code, we focus on left-to-right au-      tween a model’s responses to member (training) and non-member
+toregressive models available on Hugging Face, as these are widely      (unseen) data to infer the presence of specific samples in the training
+used for code completion tasks and have privacy issues [35, 39].        set. This analysis is crucial for understanding the trade-off between
+Our selection prioritizes the models that are specifically trained on   the efficiency gains from compression and the potential increase
+the Pile code dataset to ensure the correctness of member and non-      in privacy leakage. We analyzed four distinct MI methods across
+member data setting. As a result, we identify three representative      various model variants (Section 4.4.1), and employed established
+families of LLMs4Code —CodeGen, GPT-Neo, and Pythia—each                metrics to quantify their effectiveness (Section 4.4.2).
+comprising models with varying parameter sizes to ensure diversity
+in architecture and scale. These model families were selected due to    4.4.1 Methods. MI aim to predict whether a specific data sample 𝑥
+their prevalence in recent research [11, 39] and the availability of    was included in the training dataset 𝐷 used to build an LLM4Code
+multiple parameter configurations. We refer to the selected models      𝑀. This is achieved by computing a membership score 𝑓 (𝑥; 𝑀),
+as target models throughout our evaluation.                             which is then compared against a predefined threshold to infer
+   However, the well known models, such as DeepMind’s Alpha-            the sample’s membership status. In our study, the model 𝑀 is an
+Code, Google’s Gemini Code models (e.g., PaLM 2 for Code), Meta’s       autoregressive language model that generates a probability distri-
+CodeLlama, and OpenAI’s ChatGPT and Codex, do not disclose              bution over the next token based on a given sequence of previous
+detailed information about their training datasets. This lack of        tokens, denoted as 𝑃 (𝑥𝑡 | 𝑥 1, . . . , 𝑥𝑡 −1 ; 𝑀). We explore four distinct
+transparency poses a significant barrier to systematically assessing    MI methods, each utilizing a different scoring function 𝑓 to evaluate
+privacy risks. To ensure fairness and reproducibility in our evalua-    the likelihood of membership.
+tion, we exclude these models from our analysis and instead focus       • LOSS: An adversary leverages the model’s loss values to deter-
+on publicly available models with well-documented training data.        mine membership [41] using Equation 2. The assumption is that
+How Quantization Impacts Privacy Risk on LLMs for Code?                                        Conference acronym ’XX, June 03–05, 2018, Woodstock, NY
+
+
+models tend to exhibit lower loss (or higher confidence) on samples        well-suited for evaluating privacy risks. Moreover, RQ1 and RQ2
+they have seen during training compared to unseen ones. Given a            mainly focus on the impact of one variable, i.e., different precision
+threshold 𝐾, a sample is classified as a member if its loss falls below    levels, within an individual model family. Introducing multiple
+𝐾 and as a non-member otherwise. The 𝑘 is determined empirically           model families at this stage would result in a multivariable system,
+using a validation set. Following prior work, we used the area under       making the results harder to interpret and reducing the clarity of the
+the ROC, which is threshold-independent [11].                              underlying reasoning. In RQ3, we verify whether our findings are
+                                                                           generalizable by considering multiple other families of LLMs4Code,
+                          𝑓loss (𝑥, 𝑀) = L (𝑀, 𝑥)                    (2)
+                                                                           such as GPT-Neo and CodeGen. We demonstrate our results mainly
+where L represents the loss function (e.g., cross-entropy loss).           by charts for easy-to-understand purpose, and attach all the detailed
+• MIN_K: It builds on the intuition that models generalize dif-            numbers in our replication package.
+ferently for training and non-training samples ([30]). Instead of
+relying solely on a single loss threshold, this method considers the
+𝐾 smallest losses across multiple queries for a given sample. If the       RQ1: Impact of Quantization on Privacy Risk
+lowest 𝐾 losses are consistently smaller for certain samples, they         To address RQ1, we consider four well-known MI methods—LOSS,
+are more likely to be members of the training dataset. This method         MIN_K, ZLIB, and REF. And we use commonly-used performance
+helps mitigate variability in loss-based inference.                        metrics of MI, i.e., ROC_AUC and PR_AUC (described in Section 4.4.1),
+                    𝑓min-k (𝑥, 𝑀) = min 𝑃 (𝑦𝑖 | 𝑥, 𝑀)                (3)   across five Pythia model variants. We investigate three precision
+                                      𝑖 ≤𝑘                                 levels: the Original model with full precision (i.e., 32-bit), 8-bit, and
+where 𝑃 (𝑦𝑖 | 𝑥, 𝑀) represents the model’s predicted probability for       4-bit static quantization. Here, we mainly present our results in
+class 𝑦𝑖 , and 𝑘 is a tunable parameter.                                   terms of ROC_AUC since we observed the same pattern on PR_AUC.
+• ZLIB: It utilizes data compression as an indicator of memoriza-          All the detailed results can be found at our replication package. We
+tion [6]. The idea is that a model trained on a dataset tends to           visualize the results in Figures 3.
+output more redundant and predictable sequences when queried                  From original to 8-bit quantization. Overall, for 8-bit quanti-
+with member samples. By compressing the model’s outputs using              zation, we observe consistent degradation (up to 0.18%) in MI per-
+ZLIB, we can measure the compression ratio—samples that com-               formance across both metrics. For instance, in the MIN_K method
+press significantly more than others are likely to be members. The         on Pythia-70M, ROC_AUC drops from 64.91 to 64.80 (0.17%) . The
+membership score is calculated using Equation 4.                           most notable decreases appear in REF. method, with Pythia-160M
+                                                                           showing a 0.20% reduction in ROC_AUC (63.95 → 63.82) and Pythia-
+                                  log(𝑃 𝑣 )
+                                                                     (4)   1B exhibiting a 0.15% decrease (68.34 → 68.24). Similar patterns
+                                  zlib(𝑥)
+                                                                           emerge for PR_AUC across models, with Pythia-160M decreasing
+Here, 𝑃 𝑣 denotes the perplexity of the model for the input sequence,      by 0.12% (58.17 → 58.10) and Pythia-1B by 0.13% (63.68 → 63.60).
+and the denominator represents its ZLIB-compressed length.                    From original to 4-bit quantization. Similarly, 4-bit quantiza-
+• Reference (REF.): This method evaluates the difference between           tion degrades MI effectiveness (up to 10.01%) across all evaluation
+the loss (𝑓loss (𝑥, 𝑀)) of the target model and a reference model 𝑀ref ,   metrics. The Pythia-410M model shows the most substantial degra-
+another LLM trained on a disjoint set of training data drawn from          dation, with ROC_AUC for REF. method dropping by 10.01% (67.11
+a similar distribution. It helps to calibrate target scores, enhancing     → 60.39). Similarly, Pythia-160M exhibits a 6.66% reduction in REF.
+precision and minimizing false negatives [11].                             method ROC_AUC (63.95 → 59.69). These substantial reductions
+                  𝑓 (𝑥; 𝑀) = Δ𝐿(𝑥) = 𝐿(𝑥) − 𝐿ref (𝑥)                 (5)   are consistent across all different model sizes, with even the largest
+                                                                           Pythia-1.4B model showing a 2.38% drop in REF. method.
+4.4.2 Evaluation metrics. We quantify the effectiveness of MI in              To better understand the susceptibility of different models to MI
+distinguishing between member and non-member samples using                 under varying quantization levels, we present heatmaps in Figure 4
+the following standard evaluation metrics: (1) ROC_AUC (Receiver           comparing ROC_AUC scores.These scores reflect how successfully
+Operating Characteristic Area Under Curve) measures the ability            an adversary can infer data membership, with higher values indi-
+of the MI methods to separate member and non-member samples                cating greater privacy risk. The ZLIB-based method consistently
+across different decision thresholds. A higher ROC-AUC score re-           achieves the highest AUC scores across most configurations, sug-
+veals greater privacy risk. (2) PR_AUC (Precision-Recall Area Un-          gesting they are the most effective among the four methods evalu-
+der Curve) captures the trade-off between precision and recall. A          ated. Additionally, we observe that the impact of quantization varies
+high PR-AUC signifies that the MI effectively identifies training          with model size: smaller and medium-sized models (e.g., pythia-
+data while minimizing false positives.                                     70M to pythia-410M) exhibit more variation in privacy risk when
+                                                                           quantized, whereas larger models (e.g., pythia-1B and pythia-1.4B)
+5    Results                                                               show relatively stable vulnerability across compression levels.
+In this section, we evaluate the results of the experiments to answer         Moreover, to assess statistical significance for privacy risk, we
+the research questions listed in Section 3. Specifically, we perform       apply the DeLong test [32], which is widely used to compare the
+our experiments of RQ1 and RQ2 based on a model family named               differences in terms of ROC_AUC metric. Across all MI methods,
+Pythia. We choose Pythia because of its open-source availability,          quantization significantly reduces the privacy risk (𝑝 < 0.05). More-
+widely used for code completion, diverse range of model sizes, well-       over, we observe that the p-values vary with quantization precision,
+documentation about the member/training datasets - making it               8-bit quantization yields a smaller negative p-value, whereas 4-bit
+      Conference acronym ’XX, June 03–05, 2018, Woodstock, NY                                                                                                                                                                                              Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+
+                           70.00                                                                                                 70.00                                                                                       71.00
+
+
+
+
+                                                                                                     ROC_AUC Score (MIN_K) (%)
+ROC_AUC Score (LOSS) (%)
+
+
+
+                                                                                                                                                                                                                                                                                                      68.00
+
+
+
+
+                                                                                                                                                                                                  ROC_AUC Score (ZLIB) (%)
+
+
+
+
+                                                                                                                                                                                                                                                                           ROC_AUC Score (REF.) (%)
+                           69.00                                                                                                 69.00                                                                                       70.00
+                           68.00                                                                                                 68.00                                                                                                                                                                66.00
+                                                                                                                                                                                                                             69.00
+                           67.00                                                                                                 67.00                                                                                                                                                                64.00
+                           66.00                                                                                                 66.00                                                                                       68.00
+                                                                                                                                                                                                                                                                                                      62.00
+                           65.00                                                                                                 65.00                                                                                       67.00
+                           64.00                                                                                                 64.00                                                                                                                                                                60.00
+                                                                                                                                                                                                                             66.00
+                                                                                                                                 63.00
+                      Original (32-bit)                                8-bit                 4-bit                          Original (32-bit)            8-bit                            4-bit                         Original (32-bit)         8-bit            4-bit                         Original (32-bit)         8-bit        4-bit
+                                                                  Precision Level                                                                   Precision Level                                                                          Precision Level                                                          Precision Level
+
+                                                                 (a) LOSS                                                                       (b) MIN_K                                                                                   (c) ZLIB                                                                 (d) REF.
+     Figure 3: Comparison of privacy risks measured by MI methods in terms of ROC_AUC over different precision levels of
+     quantization. Lines represent different Pythia models distinguished by parameter sizes: pythia-70M (blue), pythia-160M
+     (orange), pythia-410M (green), pythia-1B (red), and pythia-1.4B (purple).
+
+                                                         4-bit       69.06           69.30                                       66.34          70.36
+                                                                                                                                                                                                                              Figure 5, to aid interpretation, we plotted regression lines along
+                                            P--1.4B
+
+
+
+
+                                                         8-bit       69.76           69.91                                       67.14          70.96
+                                                      Original       69.79           69.92                                       67.06          70.97             70
+                                                                                                                                                                                                                              with shaded confidence intervals as bands. Narrower bands indicate
+                                                         4-bit                                                                                                                                                                higher certainty and consistency in the relationship. Figure 5.a),
+                                                    P--160M
+
+
+
+
+                                                                     64.50           64.19                                       59.69          66.68
+                                                         8-bit       65.66           65.52                                       63.82          67.41             68
+                                                                                                                                                                                                                              Figure 5.b) and Figure 5.c) illustrate the correlation at each preci-
+                                  Model & Compression
+
+
+
+
+                                                      Original       65.70           65.59                                       63.95          67.44
+                                                         4-bit       68.38           68.55                                       66.99          69.73             66
+                                                                                                                                                                      ROC_AUC Score (%)
+                                                                                                                                                                                                                              sion level: original, 8-bit, and 4-bit, respectively, where Figure 5.d)
+                                           P--1B
+
+
+
+
+                                                         8-bit       68.96           69.04                                       68.24          70.26                                                                         represents the overall correlation that includes all precision levels
+                                                      Original       68.99           69.07                                       68.34          70.29             64
+                                                                                                                                                                                                                              to assess the overall trend. We include the results of the other MI
+                                                         4-bit
+                               P--410M
+
+
+
+
+                                                                     65.67           65.96                                       60.39          67.73
+                                                         8-bit       67.40           67.50                                       67.13          68.86             62                                                          methods (LOSS, MIN_K, REF) in our replication package since we
+                                                      Original       67.41           67.52                                       67.11          68.87                                                                         observe the same pattern.
+                                                         4-bit       63.36           63.21                                       58.66          65.66             60
+                                                                                                                                                                                                                                 Correlation at each precision level. Our results show that
+                                            P--70M
+
+
+
+
+                                                         8-bit       64.53           64.80                                       61.86          66.49
+                                                      Original       64.55           64.91                                       61.87          66.51
+                                                                                                                                                                                                                              original models exhibit the strongest positive correlation between
+                                                                    LOSS            MIN_K        REF.                                           ZLIB                                                                          task performance and MI performance. For example, in Figure 5.a)
+                                                                                        MI methods                                                                                                                            of ZLIB method, the Pearson correlation value of the original mod-
+      Figure 4: Comparison of MI effects (on ROC_AUC) for dif-                                                                                                                                                                els is 𝑟 = 0.996 and has a narrower confidence band, suggesting
+      ferent levels of quantization precision. The color intensity                                                                                                                                                            stronger correlation. For 8-bit quantization, although the drop in
+      represents the magnitude of the scores, where yellow shades                                                                                                                                                             task performance is minimal (Section 2.3), we observe a statistically
+      indicate higher privacy risk (i.e., higher AUC scores), and                                                                                                                                                             significant degradation in MI effectiveness (Section 5). Hence, the
+      bluer shades indicate lower privacy risk. Each cell displays                                                                                                                                                            relationship becomes moderately weaker (𝑟 = 0.981) in 8-bit quan-
+      the corresponding AUC value for a specific model, quantiza-                                                                                                                                                             tized models (Figure 5. b)) and further reduced (𝑟 = 0.976) in 4-bit
+      tion level, and MI methods (LOSS, MIN_K, REF., and ZLIB).                                                                                                                                                               quantized models (Figure 5. c)), suggesting that quantization with
+                                                                                                                                                                                                                              a lower precision level dampens the correlation.
+                                                                                                                                                                                                                                 Overall correlation. As shown in Figure 5.d), we can see that
+      quantization results in a comparatively larger negative p-value,
+                                                                                                                                                                                                                              the aggregated data (all precision) still shows a positive correlation
+      indicating stronger statistical significance. Detailed numbers are
+                                                                                                                                                                                                                              between task performance and MI effectiveness, though with more
+      provided in our replication package.
+                                                                                                                                                                                                                              dispersion. For instance, the Pearson correlation value for the ZLIB
+                              RQ1: Both 8-bit and 4-bit static quantization significantly impacts                                                                                                                             method is 𝑟 = 0.935, indicating a stronger positive correlation.
+                              MI effectiveness, particularly in small and medium-sized models.                                                                                                                                Additionally, a wider band of the left side of the graph indicates
+                              It indicates quantization can reduce privacy risks compared to the                                                                                                                              that 4-bit quantization of smaller models (e.g., Pythia-70M, Pythia-
+                              original models. Compare with 8-bit static quantization, 4-bit static                                                                                                                           160M) hampers the overall correlation.
+                              quantization consistently reduces MI effectiveness even further.                                                                                                                                   This overall trend supports the observation that utility and pri-
+                                                                                                                                                                                                                              vacy risk tend to increase or decrease simultaneously, but the effect
+      RQ2: Relationship between Task Performance                                                                                                                                                                              may vary depending on the level of quantization applied. From
+      and Privacy Risk                                                                                                                                                                                                        the confidence interval of the regression line, it is evident that
+                                                                                                                                                                                                                              the quantized versions (8-bit, 4-bit) of smaller models (e.g., Pythia-
+     To answer RQ2, we examine the correlation between task perfor-
+                                                                                                                                                                                                                              70M, Pythia-160M) have wider bands, indicating weaker correlation,
+     mance (measured by CodeBLEU score) and MI performance (mea-
+                                                                                                                                                                                                                              whereas original models still hold the stronger correlation.
+     sured by ROC_AUC and PR_AUC) across all quantized variants
+     of the Pythia models. We use a widely-used statistical metric, i.e.,
+     Pearson correlation coefficient (r) [7], to quantify the correlation
+                                                                                                                                                                                                                                     RQ2: Our results demonstrate a positive correlation between task
+     relationship between task and MI performance. It measures the                                                                                                                                                                   performance and privacy risk across all MI methods. This suggests
+     strength and direction of a linear relationship between task per-                                                                                                                                                               a trade-off between task performance (functional) and privacy
+     formance and MI effectiveness, and its value ranges from -1 to 1.                                                                                                                                                               risk (non-functional) in LLMs4Code. We also observe a stronger
+     A value closer to 1 or -1 indicates a stronger positive or negative                                                                                                                                                             correlation in original models and progressively weaker ones in
+     correlation, respectively, while a value near 0 suggests little to no                                                                                                                                                           quantized variants, especially at 4-bit quantization - suggesting
+     linear correlation. Our results for the ZLIB method are shown in                                                                                                                                                                that quantization reduces the strength of this relationship.
+How Quantization Impacts Privacy Risk on LLMs for Code?                                                                                                                                                                                               Conference acronym ’XX, June 03–05, 2018, Woodstock, NY
+
+
+                                                                                                                                                  Models (P=Pythia)                                                                                             Compression Types
+                                                                                                        P-70M                  P-160M                      P-410M                  P-1B                      P-1.4B                                       Original        8-bit                            4-bit
+                                                                                               a) Original                                                            b) 8-bit                                                     c) 4-bit                                           d) All Models and Compressions
+                                                                      70.00                                                                   70.00                                                                                                                           70.00
+
+                                                                      69.00                                                                                                                                 68.00
+                                            ROC_AUC Score(ZLIB) (%)
+
+                                                                                                                                                                                                                                                                              68.00
+                                                                                                                                              68.00
+                                                                      68.00                                                                                                                                 66.00
+                                                                                                                                                                                                                                                                              66.00
+                                                                      67.00                                                                   66.00
+
+
+
+
+                                                                                                                                    ROC_AUC
+
+
+
+
+                                                                                                                                                                                                  ROC_AUC
+
+
+
+
+                                                                                                                                                                                                                                                                    ROC_AUC
+                                                                                                                                                                                                            64.00
+                                                                                                                                                                                                                                                                              64.00
+                                                                      66.00
+                                                                                                                                              64.00                                                         62.00
+                                                                                                                                                                                                                                                                              62.00
+                                                                      65.00
+                                                                                                                r = 0.997                     62.00                              r = 0.984                  60.00                               r = 0.968                                                        r = 0.945
+                                                                      64.00                                                                                                                                                                                                   60.00
+
+                                                                              42.00   42.50     43.00   43.50     44.00     44.50                     41.50 42.00 42.50 43.00 43.50 44.00 44.50                39.00   40.00    41.00   42.00     43.00     44.00                39.00   40.00   41.00   42.00   43.00   44.00
+                                                                                       CodeBLEU Score (%)                                                    CodeBLEU Score (%)                                           CodeBLEU Score (%)                                                CodeBLEU Score (%)
+                                        Figure 5: Correlation between task performance and MI effectiveness (ZLIB method) of Pythia models.
+
+                                70.00                                                         Models (P=Pythia)                                                                                                Pythia models; however, the Pearson correlation values are lower
+                                                       P-70M                          P-1B                  GPT-1.3B            CG-350M-Multi
+                                68.00
+                                                       P-160M
+                                                       P-410M
+                                                                                      P-1.4B
+                                                                                      GPT-125M
+                                                                                                            CG-350M-NL
+                                                                                                            CG-2B-NL
+                                                                                                                                CG-2B-Multi                                                                    (𝑟 ≤ 0.90). This is mainly due to the inclusion of more smaller
+                                                                               Model Size                                                                                                                      models (e.g., GPT-NEO-125M and CodeGen-350M). These models
+     ROC_AUC Score (ZLIB) (%)
+
+
+
+
+                                66.00                  Original                       8-bit         4-bit
+                                                                                                                                                                                                               have wider confidence bands, indicating weaker correlations.
+                                64.00                                                                                                                                                                             These findings confirm that the effects of quantization on both
+                                                                                                                                                                                                               task performance and privacy risk are model-agnostic. The pat-
+                                62.00                                                                                                                                                                          terns are stable and reproducible across model families, parameter
+                                60.00
+                                                                                                                                         r = 0.825                                                             scales, and quantization levels, supporting our conclusions’ external
+                                                                                                                                                                                                               validity and generalizability.
+                                58.00
+
+                                56.00                                                                                                                                                                                  RQ3: 8-bit quantization degrades task performance slightly but
+                                    39.00                                     40.00             41.00             42.00                       43.00           44.00                                                    significantly reduce privacy risk drops across all model sizes and
+                                                                                                    CodeBLEU Score (%)
+                                                                                                                                                                                                                       architectures, making it a safe choice for deployment. 4-bit quanti-
+Figure 6: Correlation between task performance and MI ef-                                                                                                                                                              zation degrades both task performance (up to 7% CodeBLEU drop
+fectiveness (ZLIB method) of all considered models.                                                                                                                                                                    in small models) and MI effectiveness (10–19% decline), with larger
+                                                                                                                                                                                                                       models being more resilient. The effectiveness-privacy trade-off
+RQ3: Generalizability of Our Findings                                                                                                                                                                                  (higher CodeBLEU implies stronger MI risk) holds generally, con-
+                                                                                                                                                                                                                       firming that model performance and privacy risks are intrinsically
+To answer RQ3, along with the models in Pythia family, we fur-
+                                                                                                                                                                                                                       linked, regardless of the architecture.
+ther consider two more popular model families, i.e., GPT-Neo and
+CodeGen, with multiple variants. We perform the same steps of
+answering RQ1 and RQ2 on these LLMs4Code to evaluate the gen-                                                                                                                                                  6       Discussion
+eralizability of our findings.                                                                                                                                                                                 We analyze our findings and the corresponding implications. Next,
+   Task performance. Our results demonstrate consistent overall                                                                                                                                                we outline potential threats to the validity of our results.
+trends with our earlier findings, indicating that 8-bit quantization
+has a negligible impact on CodeBLEU scores, typically within ±1%,
+thereby preserving task performance across models and scales. Also,                                                                                                                                            6.1             Findings and Implications
+consistently, 4-bit quantization consistently degrades CodeBLEU,                                                                                                                                               #1 The correlation between task performance and privacy
+with smaller models like GPT-Neo-125M and CodeGen-350M ex-                                                                                                                                                     risk in LLMs4Code quantization, and the tradeoffs: We vi-
+periencing statistically significant performance drops exceeding                                                                                                                                               sualize the relationships between task performance and privacy
+2–3% (𝑝 < 0.05). These trends mirror those observed in Pythia                                                                                                                                                  risk in Figure 7. Specifically, for task performance (Figure 7.(a)),
+model family, that performance degradation due to lower-precision                                                                                                                                              8-bit static quantization maintains task performance with minimal
+quantization is most pronounced in smaller-scale models.                                                                                                                                                       degradation (0.07%) with respect to full precision. While 4-bit static
+   MI effectiveness. We also observe a consistent pattern: 8-bit                                                                                                                                               and 8-bit dynamic quantization harm task performance, with drops
+quantization has a significant impact on privacy risk as compared to                                                                                                                                           of 3.15% and 9.60%, respectively. Hence, from the task performance
+original models, while 4-bit quantization degrades MI performance                                                                                                                                              perspective, 8-bit static quantization is a more practical choice for
+drastically. We see the same pattern in other types of methods (the                                                                                                                                            real-world deployments. For privacy risk (Figure 7.(b)), dynamic
+detailed numbers are attached in our replication package). The                                                                                                                                                 quantization dramatically (8.8%) reduces privacy risk, while 4-bit
+relationship between task performance and privacy risk remains                                                                                                                                                 and 8-bit static quantization reduce by 1.1% and 0.04%, respectively.
+consistent—models with higher precision tend to be more function-                                                                                                                                              Overall, our results show a positive correlation between task perfor-
+ally effective (better code completion). but more susceptible to MI,                                                                                                                                           mance and privacy risk across different quantization methods and
+confirming an effectiveness-privacy leak trade-off.                                                                                                                                                            settings. Our results inform model developers the impact of privacy
+   Correlation between task performance and privacy risk. As                                                                                                                                                   risk beyond task performance during quantization and guide their
+shown in Figure 6, we observe a similar correlation trend with the                                                                                                                                             decision-making with the tradeoffs.
+Conference acronym ’XX, June 03–05, 2018, Woodstock, NY                                                                              Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+
+                                                                                                                              Model Size                                                       CodeBLEU Score
+   However, we also observe that the correlation between task                                         Original       8-bit                4-bit     Dynamic (8-bit)   Original          8-bit             4-bit     Dynamic (8-bit)
+
+performance and privacy risk is not always linear. As shown in Fig-                                                                                                                                                       44.00
+ure 6, aggressive quantization (such as 4-bit static quantization) of                                 5000
+
+smaller LLMs4Code (P-70M, P-160M, and GPT-125M), particularly                                                                                                                                                             42.00
+                                                                                                      4000
+outside the shaded region, weakens the correlation. In these cases,
+
+
+
+
+                                                                                                                                                                                                                               CodeBLEU Score (%)
+                                                                                    Model Size (MB)
+quantization disproportionately harms task performance compared                                       3000
+                                                                                                                                                                                                                          40.00
+to its modest privacy gains, weakening the performance-privacy
+correlation. For instance, in the case of the Pythia 70M model, task                                  2000
+                                                                                                                                                                                                                          38.00
+performance is approximately 2.5 times more sensitive to quantiza-                                    1000
+tion than MI effectiveness. CodeBLEU drops by an average of 6.6%
+                                                                                                                                                                                                                          36.00
+while ROC_AUC drops by only 1.6%.                                                                        0
+                                                                                                                 pythia-70M                pythia-160M      pythia-410M          pythia-1B            pythia-1.4B
+
+#2: Quantized larger models could outperform smaller full-                       (a) Comparison of model sizes and task performance
+precision models in terms of both task performance and                           (CodeBLEU) across quantization levels.
+privacy risk: We investigated whether a larger model quantized                                                               Model Size                                                      ROC_AUC (ZLIB)
+                                                                                                      Original      8-bit             4-bit        Dynamic (8-bit)    Original         8-bit             4-bit      Dynamic (8-bit)
+with a low precision level can serve as an effective alternative to a
+smaller model with higher precision. Our results demonstrate that                                                                                                                                                        70.00
+                                                                                                 5000
+this effect is particularly pronounced when comparing quantized
+variants of mid-sized models, where, after quantization, bigger                                  4000                                                                                                                    68.00
+
+
+
+
+                                                                                                                                                                                                                                ROC_AUC (ZLIB) (%)
+models matches or even smaller in size than the smaller models of
+
+
+
+
+                                                                               Model Size (MB)
+                                                                                                 3000
+full precision, but give better task performance and lower privacy                                                                                                                                                       66.00
+risks, shown in Figure 7. For example, we can see that the model size                            2000
+of Pythia-410M (4-bit) is 42% smaller (649.34 vs 376.75) and 0.06%                                                                                                                                                       64.00
+lower privacy risk than the Pythia-160M (full precision) model                                   1000
+(67.44 vs 67.40), but retains 99.8% of the original 160M’s CodeBLEU                                                                                                                                                      62.00
+                                                                                                        0
+score (42.49 vs 42.41). This phenomenon suggests the presence of a                                               pythia-70M                pythia-160M     pythia-410M           pythia-1B           pythia-1.4B
+
+better balance of the task performance-privacy risk trade-offs in
+                                                                               (b) Comparison of model sizes and MI effectiveness (ZLIB
+LLMs4Code quantization when given multiple original models. We                 (ROC_AUC)) across quantization levels.
+advocate for future studies to explore an automated method for
+efficiently identifying the optimal balance.                             Figure 7: Task performance and MI effectiveness vs model
+                                                                         size across quantization levels for Pythia models.
+#3 Quantization without considering model size may limit
+overall gain in a resource-constrained environment: While
+                                                                         6.2                 Threats to Validity
+8-bit quantization slightly impacts task performance and has a sig-
+nificant impact on privacy risk, 4-bit quantization has a significant    Threats to internal validity pertain to the accuracy and reliability
+impact on both of them. This suggests that higher-precision quan-        of our experimental implementation. To mitigate these threats, we
+tization (such as 8-bit) may be a favorable choice for deployment        employed the official releases of the models from HuggingFace. For
+when preserving functional performance is the top priority. How-         quantization techniques, we utilized implementations by PyTorch
+ever, we also find there are cases where selecting 4-bit quantization    libraries, ensuring methodological correctness. Additionally, we
+models of larger LLMs4Code gives better task performance, reduces        reused the original implementations of four MI methods provided
+model size, and lowers privacy risks than the 8-bit quantization         by the authors of [11] , and followed their configurations. Threats
+models, even full precision smaller models. This suggests that for de-   to external validity concern the generalizability of our findings
+ployments in a resource-constrained environment where resource           across different models and settings. One potential threat lies in
+consumption, performance, and privacy are required, lower bit            model architecture; our findings may not extend beyond the spe-
+quantization of larger models should also be considered.                 cific architectures studied. However, our focus on causal language
+                                                                         models—namely Pythia, CodeGen, and GPT-Neo—provides a strong
+#4 ZLIB-Based MI method remain most effective for LLMs4Code              foundation, as GPT-based models underpin many state-of-the-art
+privacy risk assessment: Across all model sizes and compres-             systems, and CodeGen has demonstrated strong performance in
+sion levels, ZLIB-based MI method consistently achieved the high-        code generation. These choices enhance the external validity and
+est ROC_AUC and PR_AUC scores. This indicates that compres-              relevance of our findings. Threats to construct validity relate to
+sion artifacts retain rich MI that can be exploited, even in heavily     the appropriateness of the metrics and evaluation procedures used.
+quantized models. The robustness of ZLIB-based MI methods un-            We assessed model effectiveness and MI performance, we employed
+derscores their practical effectiveness and highlights the need for      widely used metrics in the literature [11, 39]. Therefore, we consider
+compression-aware privacy defenses. Therefore, based on our re-          the threat to construct validity to be minimal.
+sults, we advocate that future works should consider ZLIB-based
+MI method to assess privacy risk for LLMs4Code.                          7     Conclusion
+                                                                         In this paper, we explored the impact of LLMs4Code quantization
+                                                                         combines both functional (task performance) and non-functional
+How Quantization Impacts Privacy Risk on LLMs for Code?                                                              Conference acronym ’XX, June 03–05, 2018, Woodstock, NY
+
+
+(privacy risk) aspects. Our study across three model families reveals                       [17] Junyuan Hong, Jinhao Duan, Chenhui Zhang, Zhangheng Li, Chulin Xie, Kelsey
+that 8-bit static quantization slightly impacts task performance,                                Lieberman, James Diffenderfer, Brian Bartoldson, Ajay Jaiswal, Kaidi Xu, et al.
+                                                                                                 2024. Decoding compressed trust: Scrutinizing the trustworthiness of efficient
+while showing a significant drop in privacy risk compared to origi-                              llms under compression. arXiv preprint arXiv:2403.15447 (2024).
+nal models. However, 4-bit static and 8-bit dynamic quantization                            [18] Xinyi Hou, Yanjie Zhao, Yue Liu, Zhou Yang, Kailong Wang, Li Li, Xiapu Luo,
+                                                                                                 David Lo, John Grundy, and Haoyu Wang. 2024. Large language models for
+introduce a clearer privacy benefit by lowering MI effectiveness, but                            software engineering: A systematic literature review. ACM Transactions on
+at the cost of decreased task performance. These results highlight a                             Software Engineering and Methodology 33, 8 (2024), 1–79.
+nuanced effectiveness-privacy trade-off. We also uncover that ag-                           [19] Weiyu Huang, Yuezhou Hu, Guohao Jian, Jun Zhu, and Jianfei Chen. 2025. Prun-
+                                                                                                 ing large language models with semi-structural adaptive sparse training. In
+gressively quantized larger models could outperform full-precision                               Proceedings of the AAAI Conference on Artificial Intelligence, Vol. 39. 24167–24175.
+smaller models on both aspects. This suggests the potential of strate-                      [20] Yizhan Huang, Yichen Li, Weibin Wu, Jianping Zhang, and Michael R Lyu. 2024.
+gic compression as a dual-purpose tool for LLMs4Code quantiza-                                   Your code secret belongs to me: Neural code completion tools can memorize
+                                                                                                 hard-coded credentials. Proceedings of the ACM on Software Engineering 1, FSE
+tion. Future work may investigate adaptive or hybrid quantization                                (2024), 2515–2537.
+strategies that identify the optimal balance of the tradeoffs.                              [21] Hamel Husain, Ho-Hsiang Wu, Tiferet Gazit, Miltiadis Allamanis, and Marc
+                                                                                                 Brockschmidt. 2020. CodeSearchNet Challenge: Evaluating the State of Semantic
+                                                                                                 Code Search. arXiv:1909.09436 [cs.LG] https://arxiv.org/abs/1909.09436
+                                                                                            [22] Raymond Li, Loubna Ben allal, Yangtian Zi, Niklas Muennighoff, Denis Kocetkov,
+                                                                                                 Chenghao Mou, Marc Marone, Christopher Akiki, Jia LI, Jenny Chim, Qian
+References                                                                                       Liu, Evgenii Zheltonozhskii, Terry Yue Zhuo, Thomas Wang, Olivier Dehaene,
+ [1] Ali Al-Kaswan, Maliheh Izadi, and Arie Van Deursen. 2024. Traces of memori-                 Joel Lamy-Poirier, Joao Monteiro, Nicolas Gontier, Ming-Ho Yee, Logesh Kumar
+     sation in large language models for code. In Proceedings of the IEEE/ACM 46th               Umapathi, Jian Zhu, Ben Lipkin, Muhtasham Oblokulov, Zhiruo Wang, Rudra
+     International Conference on Software Engineering. 1–12.                                     Murthy, Jason T Stillerman, Siva Sankalp Patel, Dmitry Abulkhanov, Marco Zocca,
+ [2] Miltiadis Allamanis and Charles Sutton. 2013. Mining source code repositories               Manan Dey, Zhihan Zhang, Urvashi Bhattacharyya, Wenhao Yu, Sasha Luccioni,
+     at massive scale using language modeling. In 2013 10th Working Conference on                Paulo Villegas, Fedor Zhdanov, Tony Lee, Nadav Timor, Jennifer Ding, Claire S
+     Mining Software Repositories (MSR). 207–216. doi:10.1109/MSR.2013.6624029                   Schlesinger, Hailey Schoelkopf, Jan Ebert, Tri Dao, Mayank Mishra, Alex Gu,
+ [3] Stella Biderman, Kieran Bicheno, and Leo Gao. 2022. Datasheet for the pile. arXiv           Carolyn Jane Anderson, Brendan Dolan-Gavitt, Danish Contractor, Siva Reddy,
+     preprint arXiv:2201.07311 (2022).                                                           Daniel Fried, Dzmitry Bahdanau, Yacine Jernite, Carlos Muñoz Ferrandis, Sean
+ [4] Yaohui Cai, Zhewei Yao, Zhen Dong, Amir Gholami, Michael W. Mahoney, and                    Hughes, Thomas Wolf, Arjun Guha, Leandro Von Werra, and Harm de Vries.
+     Kurt Keutzer. 2020. ZeroQ: A Novel Zero Shot Quantization Framework. In                     2023. StarCoder: may the source be with you! Transactions on Machine Learning
+     Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition           Research (2023). https://openreview.net/forum?id=KoFOg41haE Reproducibility
+     (CVPR).                                                                                     Certification.
+ [5] Nicholas Carlini, Daphne Ippolito, Matthew Jagielski, Katherine Lee, Florian           [23] Zheng Li and Yang Zhang. 2021. Membership Leakage in Label-Only Exposures.
+     Tramer, and Chiyuan Zhang. 2023. Quantifying Memorization Across Neural                     In Proceedings of the 2021 ACM SIGSAC Conference on Computer and Communica-
+     Language Models. In The Eleventh International Conference on Learning Represen-             tions Security (Virtual Event, Republic of Korea) (CCS ’21). Association for Com-
+     tations. https://openreview.net/forum?id=TatRHT_1cK                                         puting Machinery, New York, NY, USA, 880–895. doi:10.1145/3460120.3484575
+ [6] Nicholas Carlini, Florian Tramèr, Eric Wallace, Matthew Jagielski, Ariel Herbert-      [24] Shuai Lu, Daya Guo, Shuo Ren, Junjie Huang, Alexey Svyatkovskiy, Ambrosio
+     Voss, Katherine Lee, Adam Roberts, Tom Brown, Dawn Song, Úlfar Erlingsson,                  Blanco, Colin Clement, Dawn Drain, Daxin Jiang, Duyu Tang, Ge Li, Lidong Zhou,
+     Alina Oprea, and Colin Raffel. 2021. Extracting Training Data from Large Lan-               Linjun Shou, Long Zhou, Michele Tufano, MING GONG, Ming Zhou, Nan Duan,
+     guage Models. In 30th USENIX Security Symposium (USENIX Security 21). USENIX                Neel Sundaresan, Shao Kun Deng, Shengyu Fu, and Shujie LIU. 2021. CodeXGLUE:
+     Association, 2633–2650. https://www.usenix.org/conference/usenixsecurity21/                 A Machine Learning Benchmark Dataset for Code Understanding and Generation.
+     presentation/carlini-extracting                                                             In Thirty-fifth Conference on Neural Information Processing Systems Datasets and
+ [7] Israel Cohen, Yiteng Huang, Jingdong Chen, Jacob Benesty, Jacob Benesty, Jing-              Benchmarks Track (Round 1). https://openreview.net/forum?id=6lE4dQXaUcb
+     dong Chen, Yiteng Huang, and Israel Cohen. 2009. Pearson correlation coefficient.      [25] Erik Nijkamp, Bo Pang, Hiroaki Hayashi, Lifu Tu, Huan Wang, Yingbo Zhou,
+     Noise reduction in speech processing (2009), 1–4.                                           Silvio Savarese, and Caiming Xiong. 2023. CodeGen: An Open Large Language
+ [8] Tim Dettmers, Mike Lewis, Younes Belkada, and Luke Zettlemoyer. 2022.                       Model for Code with Multi-Turn Program Synthesis. In The Eleventh Interna-
+     LLM.int8(): 8-bit matrix multiplication for transformers at scale. In Proceedings of        tional Conference on Learning Representations. https://openreview.net/forum?id=
+     the 36th International Conference on Neural Information Processing Systems (New             iaYcJKpY2B_
+     Orleans, LA, USA) (NIPS ’22). Curran Associates Inc., Red Hook, NY, USA, Article       [26] Kishore Papineni, Salim Roukos, Todd Ward, and Wei-Jing Zhu. 2002. Bleu: a
+     2198, 15 pages.                                                                             method for automatic evaluation of machine translation. In Proceedings of the
+ [9] Tim Dettmers, Mike Lewis, Sam Shleifer, and Luke Zettlemoyer. 2022. 8-bit                   40th annual meeting of the Association for Computational Linguistics. 311–318.
+     Optimizers via Block-wise Quantization. 9th International Conference on Learning       [27] PyTorch Team. [n. d.]. Dynamic Quantization in PyTorch. https://pytorch.org/
+     Representations, ICLR (2022).                                                               tutorials/recipes/recipes/dynamic_quantization.html. Accessed: 2025-07-19.
+[10] Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. 2023.              [28] Shuo Ren, Daya Guo, Shuai Lu, Long Zhou, Shujie Liu, Duyu Tang, Neel Sundare-
+     Qlora: Efficient finetuning of quantized llms. Advances in neural information               san, Ming Zhou, Ambrosio Blanco, and Shuai Ma. 2020. Codebleu: a method for
+     processing systems 36 (2023), 10088–10115.                                                  automatic evaluation of code synthesis. arXiv preprint arXiv:2009.10297 (2020).
+[11] Michael Duan, Anshuman Suri, Niloofar Mireshghallah, Sewon Min, Weijia                 [29] Second State. 2024. StarCoder2-15B-GGUF. https://huggingface.co/second-state/
+     Shi, Luke Zettlemoyer, Yulia Tsvetkov, Yejin Choi, David Evans, and Hannaneh                StarCoder2-15B-GGUF. Accessed: 2025-07-19.
+     Hajishirzi. 2024. Do membership inference attacks work on large language               [30] Weijia Shi, Anirudh Ajith, Mengzhou Xia, Yangsibo Huang, Daogao Liu, Terra
+     models? arXiv preprint arXiv:2402.07841 (2024).                                             Blevins, Danqi Chen, and Luke Zettlemoyer. 2024. Detecting Pretraining Data
+[12] Steven K. Esser, Jeffrey L. McKinstry, Deepika Bablani, Rathinakumar Ap-                    from Large Language Models. In The Twelfth International Conference on Learning
+     puswamy, and Dharmendra S. Modha. 2020. LEARNED STEP SIZE QUAN-                             Representations. https://openreview.net/forum?id=zWqr3MQuNs
+     TIZATION. In International Conference on Learning Representations. https:              [31] Reza Shokri, Marco Stronati, Congzheng Song, and Vitaly Shmatikov. 2017. Mem-
+     //openreview.net/forum?id=rkgO66VKDS                                                        bership Inference Attacks Against Machine Learning Models. In 2017 IEEE Sym-
+[13] Wenjie Fu, Huandong Wang, Chen Gao, Guanghua Liu, Yong Li, and Tao Jiang.                   posium on Security and Privacy (SP). 3–18. doi:10.1109/SP.2017.41
+     2024. Membership Inference Attacks against Fine-tuned Large Language Models            [32] Xu Sun and Weichao Xu. 2014. Fast Implementation of DeLong’s Algorithm
+     via Self-prompt Calibration. In The Thirty-eighth Annual Conference on Neural               for Comparing the Areas Under Correlated Receiver Operating Characteristic
+     Information Processing Systems. https://openreview.net/forum?id=PAWQvrForJ                  Curves. IEEE Signal Processing Letters 21, 11 (2014), 1389–1393. doi:10.1109/LSP.
+[14] Leo Gao, Stella Biderman, Sid Black, Laurence Golding, Travis Hoppe, Charles                2014.2337313
+     Foster, Jason Phang, Horace He, Anish Thite, Noa Nabeshima, et al. 2020. The           [33] Zhensu Sun, Xiaoning Du, Fu Song, Shangwen Wang, and Li Li. 2024. When Neu-
+     pile: An 800gb dataset of diverse text for language modeling. arXiv preprint                ral Code Completion Models Size up the Situation: Attaining Cheaper and Faster
+     arXiv:2101.00027 (2020).                                                                    Completion through Dynamic Model Inference. In Proceedings of the IEEE/ACM
+[15] Alessandro Giagnorio, Antonio Mastropaolo, Saima Afrin, Massimiliano Di Penta,              46th International Conference on Software Engineering (Lisbon, Portugal) (ICSE ’24).
+     and Gabriele Bavota. 2025. Quantizing Large Language Models for Code Genera-                Association for Computing Machinery, New York, NY, USA, Article 75, 12 pages.
+     tion: A Differentiated Replication. arXiv preprint arXiv:2503.07103 (2025).                 doi:10.1145/3597503.3639120
+[16] Dirk Groeneveld, Chris Ha, and Ian Magnusson. [n. d.]. Bff: The big friendly filter    [34] TheBloke. [n. d.]. CodeLlama-13B-Instruct-AWQ. https://huggingface.co/
+     (2023). URL https://github. com/allenai/bff ([n. d.]).                                      TheBloke/CodeLlama-13B-Instruct-AWQ. Accessed: 2025-07-19.
+Conference acronym ’XX, June 03–05, 2018, Woodstock, NY                                                          Md Nazmul Haque1 , Hua Yang1 , Zhou Yang2 , Bowen Xu1
+
+
+[35] Yao Wan, Guanghua Wan, Shijie Zhang, Hongyu Zhang, Pan Zhou, Hai Jin,              [39] Zhou Yang, Zhipeng Zhao, Chenyu Wang, Jieke Shi, Dongsun Kim, DongGyun
+     and Lichao Sun. 2024. Does Your Neural Code Completion Model Use My                     Han, and David Lo. 2024. Gotcha! This Model Uses My Code! Evaluating Mem-
+     Code? A Membership Inference Approach. arXiv:2404.14296 [cs.SE] https:                  bership Leakage Risks in Code Models. IEEE Transactions on Software Engineering
+     //arxiv.org/abs/2404.14296                                                              50, 12 (2024), 3290–3306. doi:10.1109/TSE.2024.3482719
+[36] Xiaokai Wei, Sujan Kumar Gonugondla, Shiqi Wang, Wasi Ahmad, Baishakhi Ray,        [40] Jiayuan Ye, Aadyaa Maddi, Sasi Kumar Murakonda, Vincent Bindschaedler, and
+     Haifeng Qian, Xiaopeng Li, Varun Kumar, Zijian Wang, Yuchen Tian, Qing Sun,             Reza Shokri. 2022. Enhanced Membership Inference Attacks against Machine
+     Ben Athiwaratkun, Mingyue Shang, Murali Krishna Ramanathan, Parminder                   Learning Models. In Proceedings of the 2022 ACM SIGSAC Conference on Computer
+     Bhatia, and Bing Xiang. 2023. Towards Greener Yet Powerful Code Generation via          and Communications Security (Los Angeles, CA, USA) (CCS ’22). Association for
+     Quantization: An Empirical Study. In Proceedings of the 31st ACM Joint European         Computing Machinery, New York, NY, USA, 3093–3106. doi:10.1145/3548606.
+     Software Engineering Conference and Symposium on the Foundations of Software            3560675
+     Engineering (San Francisco, CA, USA) (ESEC/FSE 2023). Association for Comput-      [41] Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and Somesh Jha. 2018. Privacy
+     ing Machinery, New York, NY, USA, 224–236. doi:10.1145/3611643.3616302                  Risk in Machine Learning: Analyzing the Connection to Overfitting. In 2018 IEEE
+[37] Frank Wilcoxon. 1945. Individual comparisons by ranking methods. Biometrics             31st Computer Security Foundations Symposium (CSF). 268–282. doi:10.1109/CSF.
+     bulletin 1, 6 (1945), 80–83.                                                            2018.00027
+[38] Canwen Xu and Julian McAuley. 2023. A survey on model compression and ac-          [42] Sheng Zhang, Hui Li, and Rongrong Ji. 2024. Code Membership Inference for De-
+     celeration for pretrained language models. In Proceedings of the AAAI Conference        tecting Unauthorized Data Use in Code Pre-trained Language Models. In Findings
+     on Artificial Intelligence, Vol. 37. 10566–10575.                                       of the Association for Computational Linguistics: EMNLP 2024, Yaser Al-Onaizan,
+                                                                                             Mohit Bansal, and Yun-Nung Chen (Eds.). Association for Computational Linguis-
+                                                                                             tics, Miami, Florida, USA, 10593–10603. doi:10.18653/v1/2024.findings-emnlp.621
+

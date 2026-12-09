@@ -1,0 +1,2112 @@
+Does Low-Bit Quantization Protect or
+Leak Privacy? Systematic Review,
+Analytical Logit-Margin Framework, and
+IEEE QPAIN 2027 Experimental Blueprint
+Weight quantization does not function as a reliable implicit privacy regularizer at practical
+deployment precisions (INT8 and INT4); instead, empirical and theoretical evidence through
+December 2026 indicates that standard low-bit compression creates a double privacy
+illusion1. Across image classifiers, tabular networks, and language models, 8-bit and 4-bit
+quantization preserve output confidence rankings and member-versus-non-member logit
+gaps closely enough that strong Membership Inference Attacks (MIAs) retain
+near-full-precision effectiveness, while multi-version access (comparing full-precision and
+compressed checkpoints) exacerbates leakage and 4-bit post-training quantization of
+utility-constrained unlearned language models restores an average of 83% of intended
+forgotten knowledge (up from 21% in full precision)2. Meaningful aggregate reductions in
+low-false-positive-rate (low-FPR) leakage emerge primarily at ultra-low bit-widths—INT3, INT2,
+and 1.58-bit ternary—where coarse weight discretization degrades predictive utility, introduces
+substantial seed-to-seed variance, and selectively disrupts rare-token or high-curvature
+pathways rather than establishing any worst-case privacy guarantee1.
+A systematic audit of the literature through December 2026 exposes five unresolved blind
+spots missed even by late-2025 and late-2026 flagship studies (Bits for Privacy1, Priv-QDNN10,
+CompLeak6, and PoPETs 2026 realistic LiRA audits12): (1) the attacker adaptation gap, as prior
+quantization-MIA evaluations either fail to ablate mismatched FP16/FP32 shadow models
+against quantization-aware INT     shadow models or omit shadow-calibrated Positive
+Predictive Value (PPV) under realistic skewed priors (               )1; (2) subgroup disparity
+and the "Quantization Privacy Onion", as no published study audits how INT8, INT4, and INT3
+shift low-FPR leakage across minority, long-tail, and difficulty-stratified subpopulations or tests
+whether erasing fragile outliers exposes a distinct reproducible subset1; (3) cross-modality
+iso-utility benchmarking, contrasting quantization directly against formal Differential Privacy
+(DP-SGD) and validation-accuracy-matched regularized FP16 controls across vision, tabular,
+and text tasks1; (4) the unmapped INT3 phase transition separating leaky INT4 from
+utility-collapsed INT2/1.58-bit across both Post-Training Quantization (PTQ) and
+Quantization-Aware Training (QAT)1; and (5) analytical logit-margin perturbation theory
+
+tying weight rounding step size to Likelihood Ratio Attack (LiRA) separability ( )1.
+This report delivers an exhaustive systematic literature review spanning 2017 through
+December 2026, a formal logit-margin perturbation model verified via synthetic Gaussian
+likelihood-ratio simulations, and an executable experimental blueprint calibrated for 2× NVIDIA
+T4 GPUs (16 GB VRAM each, Turing sm_75) targeting IEEE QPAIN 2027 (Track 02: Data
+Privacy in AI and Big Data, or Track 03: Explainable AI and Trustworthy Intelligent Systems; 4–6
+page double-blind IEEE conference paper; IEEE Xplore/Scopus)14. Because the QPAIN 2027
+paper submission deadline is 20 December 2026 (12 days from 8 December 2026)14, the core
+three-modality experimental suite—including 64-shadow vision/tabular LiRA, 16–32-shadow
+NLP LiRA/RMIA, QAT, and Opacus DP-SGD baselines—is engineered to complete in 118.1
+single-T4 GPU-hours (59.1 wall-clock hours, or 2.46 days on 2× T4s), consuming 39.4% of a
+300 GPU-hour/week capacity while leaving 181.9 GPU-hours of headroom for
+accuracy-matched FP16 controls, multi-seed stability replicas, and manuscript preparation18.
+
+1. Exhaustive Systematic Literature Review Across
+Five Research Pillars (2017–December 2026)
+1.1 Evolution of Membership Inference Attacks and 2025–2026
+Evaluation Standards
+
+Membership inference auditing has progressed through three distinct methodological eras,
+and conflating metrics across these eras explains much of the conflicting reporting on
+quantized model privacy. In the first era (2017–2021), Shokri et al. (IEEE S&P 2017) introduced
+black-box shadow-model attacks that train binary meta-classifiers on posterior probability
+vectors across Purchase-100, Texas-100, and CIFAR benchmarks19. Yeom et al. (IEEE CSF 2018)
+formalized the link between generalization error and membership leakage via the global
+loss-threshold attack (LOSS), establishing that overfitting is sufficient for membership
+inference19. Salem et al. (NDSS 2019, ML-Leaks) reduced shadow-model overhead using ranked
+top-3 posteriors and predictive entropy19, while Song and Mittal (USENIX Security 2021)
+introduced label-aware modified entropy (M-Ent) to sharpen metric-based thresholding11. In
+the white-box setting, Nasr et al. (IEEE S&P 2019) leveraged layer-wise activations and gradient
+norms under passive and active centralized and federated adversaries20, whereas Sablayrolles
+et al. (ICML 2019) derived the Bayes-optimal membership strategy under parameter-posterior
+assumptions and proved mathematically that optimal inference depends solely on a calibrated
+loss function—showing that well-calibrated black-box attacks can match white-box power25.
+The second era (2022–2024) replaced aggregate accuracy and ROC-AUC with worst-case
+low-FPR auditing. Carlini et al. (IEEE S&P 2022) demonstrated that an attack with modest
+balanced accuracy can still expose vulnerable individuals with near certainty—conversely, on a
+well-generalized CIFAR-10 ResNet (92% test accuracy), the global LOSS attack obtains 60%
+balanced accuracy yet achieves 0% TPR at 0.1% FPR27. Evaluating attacks from first principles
+via the Neyman-Pearson lemma, Carlini et al. introduced the Likelihood Ratio Attack (LiRA),
+applying a parametric Gaussian test to logit-scaled confidences
+                                 across IN and OUT shadow models; on CIFAR-10 with 256
+shadows, Online LiRA lifted TPR@0.1%FPR to 8.4% (7.1% offline) versus 1.7% for Sablayrolles et
+al.'s per-example baseline, establishing TPR at 1% and 0.1% FPR on log-log ROC curves as
+the evaluation standard27. Subsequent work strengthened hypothesis testing, reduced shadow
+cost, and added perturbation signals: Ye et al. (ACM CCS 2022) formalized reference-based
+hypothesis tests (Attack-R), though its non-parametric quantile formulation cannot target FPR
+below           for    shadows28; Li et al. (EMNLP 2023) developed MoPe, estimating the
+Hessian trace via random weight perturbations and showing that average-loss points can
+remain vulnerable to extraction and membership inference31; Steinke, Nasr, and Jagielski
+(NeurIPS 2023) introduced one-run canary auditing to derive empirical DP lower bounds from
+a single training run (extended via influence-guided canary optimization such as IBIS and
+OptiFluence in 2025–2026)33; and Zarifzadeh, Liu, and Shokri (ICML 2024) proposed RMIA, a
+pairwise likelihood-ratio test comparing the target record against random population samples
+         that substantially outperforms LiRA under tight shadow budgets—reaching 0.872 AUC
+versus LiRA's 0.690 on CIFAR-100 with a single offline reference model and an
+order-of-magnitude higher TPR near zero FPR, though independent empirical evaluations note
+higher RMIA instability than LiRA at ultra-low FPR in low-shot transfer settings36.
+The third era (2024–December 2026) established strict evaluation realism and validity
+standards that any QPAIN 2027 submission must uphold. In language models, Duan et al.
+(COLM 2024, MIMIR) found that pre-training MIAs on Pythia models trained on the Pile perform
+
+near random (AUC < 0.6) owing to massive datasets, near-one-epoch training, and high
+-gram overlap (exceeding 30% average 7-gram overlap between Wikipedia/ArXiv members
+and non-members), whereas multi-epoch exposure drives AUC above 0.922. Simultaneously,
+Maini et al. (NeurIPS 2024, LLM Dataset Inference) and Das, Zhang, and Tramèr (IEEE S&P
+Workshops 2025, Blind Baselines Beat MIAs) demonstrated that temporally split non-member
+sets (such as WikiMIA used to benchmark Min-K%22) leak publication-date artifacts exploitable
+by blind classifiers, even as Zhang et al. (ICLR 2025) improved reference-free scoring via
+Min-K%++ (standardizing token log-probabilities by full-vocabulary mean and variance,
+gaining 6.2 to 10.5 AUROC points over Min-K% on WikiMIA)41.
+For supervised and fine-tuned classifiers, two 2026 studies reshaped auditing standards. First,
+Jebreel et al. (PoPETs 2026) (Revisiting the LiRA Membership Inference Attack Under Realistic
+Assumptions) established four methodological mandates: (1) evaluate models trained with
+realistic anti-overfitting (AoF) and transfer learning (TL) rather than artificially overfit targets; (2)
+calibrate decision thresholds strictly from shadow models rather than leaking target
+non-member quantiles; (3) report Positive Predictive Value (PPV) under shadow-calibrated
+thresholds and realistic skewed membership priors (                ), where LiRA's operational
+precision often drops sharply; and (4) measure per-sample seed reproducibility, showing
+that thresholded ultra-low-FPR vulnerable sets exhibit low stability across runs even when
+likelihood-ratio rankings remain comparatively consistent (echoed by Hayes et al., 2025, who
+measured a 34.5% binary decision flip rate across 127 independent target replicas)12. Second,
+Dodd et al. (NeurIPS 2026, arXiv:2510.19773v2) (The Tail Tells All) demonstrated that
+model-level LiRA vulnerability can be estimated without reference models from train/test loss
+distribution shapes—using LOSS True Negative Rate (TNR) in strong-collapse vision regimes
+and LOSS AUC in weak-collapse symmetric regimes (predicting LiRA TPR with RMSE 0.018
+across five GPT-2 scales from 10M to 1B parameters)—yielding an efficient shadow-free
+cross-check for quantized privacy audits46.
+1.2 Model Compression and Quantization vs. Privacy Leakage:
+Reconciling Contradictions
+
+Across pruning, knowledge distillation, and quantization, early optimism that model
+compression offers implicit privacy protection has repeatedly failed under stronger threat
+models and low-FPR auditing. In pruning, Wang et al. (arXiv 2020 / IJCAI 2021) proposed a
+min-max MIA-Pruning objective that lowered aggregate attack accuracy by up to 13.6%50.
+However, Yuan and Zhang (USENIX Security 2022)—note that this landmark study appeared
+at USENIX Security rather than CCS—demonstrated empirically that standard unstructured and
+structured pruning amplifies member-versus-non-member prediction confidence and
+sensitivity divergence, thereby increasing MIA vulnerability; they introduced the self-attention
+attack SAMIA and a KL-divergence Pair-Based Posterior Balancing (PPB) defense evaluated
+against both non-adaptive and sparsity-aware adaptive adversaries30. Subsequent NDSS 2025
+research (WE-MEM) further showed that iterative pruning exacerbates memorization due to
+repeated training-data reuse55. Similarly, in knowledge distillation, earlier claims that
+public-data distillation shields teacher training sets (Shejwalkar & Houmansadr, AAAI 2021;
+Mazzone et al., 2022) were countered by Jagielski et al. (2024), who adapted LiRA to distillation
+across CIFAR-10, WikiText-103, Texas-100, and Purchase-100 and showed that vulnerable
+teacher records remain exposed56.
+In weight quantization, seemingly contradictory findings through December 2026 reconcile
+cleanly once stratified by bit-width regime, quantization method (PTQ vs. QAT; calibrated
+vs. calibration-free), attacker shadow adaptation, and multi-version access. The earliest
+empirical studies by Kowalski, Famili, and Lao (IEEE ICIP 2022) and Famili and Lao (Sensors
+2023) tested DoReFa-Net quantization and reported 7–9 percentage point drops in aggregate
+MIA attack accuracy, concluding that quantization acts as a viable defense59. However, a
+subsequent independent technical critique by Pickett (Nov 2026, non-peer-reviewed essay)
+highlighted two major confounders in Famili and Lao (2023): Section 4.2 of that study trained
+full-precision shadow models to attack quantized targets (a shadow-transfer mismatch)
+and compared quantized models against uncompressed full-precision parents without
+controlling for accuracy loss3. Confirming the importance of attacker adaptation, Jin, Lou, and
+Gao (Computing 2023, CM-MIA) and Chen, Sun, and Zhao (Computing Journal 2023)
+demonstrated that constructing compression-matched shadow models raises MIA success
+rates by an average of 10.5% over naive baselines1. Separately, Pham et al. (Journal of
+Information Security and Applications 2025, QL-PGD) combined explicit layer-wise stochastic
+gradient noise with weight/gradient quantization as an empirical generalization defense, rather
+than testing standard deterministic compression alone63.
+Under realistic multi-version deployment—where providers serve both full-precision cloud
+models and compressed edge models—CompLeak (Li et al., USENIX Security 2026
+Distinguished Artifact Award, arXiv:2507.16872) evaluated pruning, 8-bit quantization (PTQ and
+QAT in TFLite and PyTorch Mobile), and weight clustering across seven architectures
+(ResNet-18, ResNet-50, VGG-16, MobileNetV2, FCN, BERT, and GPT-2)6. Under single-model
+access (CompLeak-NR), 8-bit quantization yielded privacy leakage comparable to the
+uncompressed model7. When an adversary queries both the uncompressed checkpoint and
+one or more compressed variants (CompLeak-SR / CompLeak-MR), cross-version posterior
+differences sharply amplify leakage across all metrics including TPR@0.1%FPR (for instance, on
+VGG-16/Mini-ImageNet pruning, TPR@0.1%FPR jumps from 1.6% under single-model RF
+attacks to 39.0%–42.1% under CompLeak-SR; while CompLeak's quantization-specific
+Appendix D2 numerical table was not available in public text excerpts, the paper confirms
+CompLeak-MR consistently dominates single-model baselines across all three compression
+operations)7.
+Two landmark single-model quantization benchmarks define the December 2026 baseline.
+First, Zhang et al. (IEEE TrustCom 2025 / arXiv:2512.15335, Dec 2025) (Bits for Privacy)
+audited three calibrated PTQ algorithms (AdaRound, BRECQ, OBC) at 32-bit, 4-bit, 2-bit,
+1.58-bit, and 1-bit on CIFAR-10, CIFAR-100, and TinyImageNet (ResNet-18, ResNet-50,
+DenseNet-121) using Online and Offline LiRA (TPR@0.1%FPR)1. At 4-bit, utility and privacy
+leakage closely match full precision: on CIFAR-10, AdaRound 4-bit yields 7.90% TPR@0.1%FPR
+versus 7.76% for FP321. At 2-bit, CIFAR-100 AdaRound reduces Online TPR@0.1%FPR from
+37.65% to 21.96% while BRECQ loses only 0.4–0.9 percentage points (pp) of test accuracy
+across the three benchmarks1. Order-of-magnitude privacy reductions appear only at 1.58-bit:
+CIFAR-100 AdaRound drops TPR@0.1%FPR to 0.31% Online (99.2% relative reduction) and
+0.13% Offline fixed-variance (99.4% reduction) at a 7.87 pp accuracy penalty (62.35% vs.
+70.22%), whereas TinyImageNet AdaRound collapses from 58% to ~33% accuracy and 1.58-bit
+BRECQ exhibits high cross-seed variance1. Notably, Zhang et al. introduced decoupled
+last-layer quantization (retaining the final classification layer at 8-bit while quantizing the
+backbone to 1.58-bit), which nearly restores full TinyImageNet accuracy while maintaining low
+TPR@0.1%FPR1. Second, Fu, Li, and Wang (IEEE BigData 2026 / arXiv:2610.37488, Oct 2026,
+Priv-QDNN) evaluated six quantization methods—three PTQ (PyTorch-Quant, AdaRound,
+QDrop) and three QAT (PACT, BSQ, HAWQ, spanning fixed and mixed precision with equal
+weight/activation bit-widths                                 )—across eight MIAs (five
+population-level black-box attacks, RMIA, and two white-box attacks) on CIFAR-100, CINIC-10,
+Texas-100, and Location (ResNet-18, MobileNetV2, 5-layer MLP)2. Fu et al. confirmed that
+practical 4–8-bit compression provides minimal MIA defense (e.g., CIFAR-100 ResNet-18
+SAMIA drops only from 87.1±0.4% to 81.7±0.8% at 4-bit PQ, with 4-bit MobileNetV2 on
+CINIC-10 as a rare architecture-specific exception), while 2-bit reductions incur up to 95%
+classification accuracy collapse—and PACT QAT remains strongly vulnerable even at 2-bit
+because QAT adapts parameters around discrete grids to recover memorization2. Importantly,
+Fu et al. reported model utility as training-set classification accuracy rather than held-out test
+accuracy and relegated TPR@1%FPR to an appendix without evaluating LiRA, 0.1% FPR, or INT32.
+In language models, 2025–2026 research reveals a striking split between aggregate MIA
+scores, verbatim data extraction, and calibration-channel geometry. On code LLMs, Haque et
+al. (arXiv:2508.00128, Jul 2025 preprint) reported up to 10.01% relative reduction in aggregate
+MIA ROC-AUC/PR-AUC under 4-bit static PTQ across LOSS, Min-K%, Zlib, and Reference
+attacks, without evaluating calibrated 4-bit schemes or low-FPR metrics68. Moving directly to
+verbatim extraction, Sasi (arXiv:2607.25451, Jul 2026 preprint, Bits and Memories) audited
+ground-truth memorized Pile sequences on Pythia models (up to 1B parameters) under
+bitsandbytes NF4 and group-wise RTN: although quantization acts as a selective
+forgetter—reducing verbatim extraction up to 7× faster than perplexity increases—4-bit
+Pythia-1B still retains ~95% of general capability while regurgitating ~72% of memorized
+training sequences, and the surviving memorized fraction increases with model scale4.
+Explaining why specific 4-bit quantizers diverge dramatically on fine-tuned secrets, Kapelinski
+and Kreutz (SBSeg 2026 / arXiv:2609.25014, Aug 2026) (Not All 4-bit Quantizers Are Equal)
+fine-tuned five small language models (0.5B–7B, with Llama-3.2-1B as primary 3-seed
+benchmark) on Enron emails containing 100 planted PII canaries: BF16 regurgitated 30.3% of
+canaries (≥ 10-character match), calibration-free GGUF Q4_K_M regurgitated 5.3% (6.0% at
+4.5 bits/weight), whereas calibration-based AWQ-            and GPTQ-           reduced
+verbatim extraction to 0.0% (0.0% for AWQ-             at matched 4.5 bits/weight, 4.0% at AWQ-
+       / 5.0 bits/weight)9. Controlled ablations linked this gap to channel-level error
+redistribution: calibration-based quantizers scale up high-activation salient channels used by
+common text, forcing rounding error onto idle rare-token channels that encode memorized
+PII suffixes9.
+Conversely, quantization can catastrophically reverse explicit machine unlearning. Zhang
+et al. (ICLR 2025, arXiv:2410.16454) demonstrated across NEWS and BOOKS corpora that
+utility-constrained unlearned LLMs retaining an average of 21% of intended forgotten
+knowledge in full precision rebound to 83% retention after 4-bit quantization (while 8-bit
+preserves unlearning), because subtle unlearning parameter updates fall below half a 4-bit
+quantization step (       ) and snap back to their pre-unlearning integer bins (
+                                  )5. Two 2026 preprints established that this failure is structural
+rather than a hyperparameter artifact: Khan and Sohel (arXiv:2605.02196, May 2026,
+DurableUn) uncovered a sharp phase-transition trilemma between forgetting, 4-bit durability,
+and retain accuracy (proposing STE-based sharpness-aware forgetting)73, while Yuan and Yuan
+(arXiv:2611.38614, Nov 2026) traced wide-gap 4-bit unlearning fragility to BFloat16
+round-to-nearest writeback freezing, which freezes 83%–95% of weights during
+unlearning74.
+Finally, four adjacent research streams clarify exact taxonomic boundaries. First, Aubinais et al.
+(AISTATS 2026, arXiv:2502.06567) developed an asymptotic moderate-deviation indicator of
+global Membership Inference Security (MIS) for PTQ codebooks estimated from training
+trajectories, ranking quantizers globally rather than auditing low-FPR tail leakage76. Second,
+Deng et al. (IEEE Trans. Inf. Theory 2025) analyzed information-theoretic private inference
+(PIR-style query/weight confidentiality during interactive client-server protocols), which
+addresses a completely different threat model from training-data MIA78. Third, Yang et al.
+(ACM/IEEE ISLPED 2024) and Panesar et al. (MDPI MAKE, Oct 2026) established that
+on-device deployment and Trusted Execution Environments (TEEs) isolate local inputs and
+weights but cannot prevent black-box membership inference from exposed outputs3. Fourth,
+Liu and Zhu (IEEE TPS 2026, arXiv:2610.00382) bounded quantization's total-variation effect
+on model inversion82, while Residual-Noise Fingerprinting (RN-F) inverted quantization noise
+into a memorization detector, arguing that memorized inputs drive FP16 activations into sparse
+cells where INT4 rounding error becomes asymmetrically biased rather than zero-mean84.
+Meanwhile, Pickett's (Nov 2026) non-peer-reviewed technical essay formalized the
+uncontrolled baseline confound: without comparing a quantized model against a
+validation-accuracy-matched regularized FP16 control, raw MIA reductions cannot be
+attributed to quantization rather than generic utility loss3.
+1.3 Subgroup Disparity, Compression Identified Exemplars, and the
+Privacy Onion Effect
+
+Global privacy metrics—whether aggregate ROC-AUC or population-wide
+TPR@0.1%FPR—mask profound heterogeneity across data subpopulations. Vitaly Feldman
+(STOC 2020) proved theoretically, and Feldman and Zhang (NeurIPS 2020) validated
+empirically, that achieving near-optimal generalization on long-tailed data distributions requires
+memorizing the labels of rare subpopulations and atypical outliers13. Crucially, Carlini et al.
+(NeurIPS 2022) discovered The Privacy Onion Effect: memorization is relative, so removing
+the outermost layer of most-vulnerable training outliers and retraining exposes a brand-new
+inner layer of previously safe inliers—an effect they ruled out as measurement noise (0.9998
+score correlation across independent runs), capacity saturation, or data duplicates, showing
+instead that surviving inliers become relative outliers once extreme examples are removed13.
+Parallel literature established that MIA vulnerability falls unevenly across demographic and
+statistical subgroups. Chang and Shokri (IEEE EuroS&P 2021) demonstrated that
+fairness-constrained learning boosts minority accuracy largely by memorizing
+underrepresented records more aggressively, thereby elevating their MIA exposure86.
+Kulynych et al. (PoPETs 2022) formalized subgroup vulnerability
+                                                   for both attribute-blind and subgroup-aware
+adversaries, documenting statistically significant disparate vulnerability across real-world
+datasets88. Zhong et al. (ACM AsiaCCS 2022) corroborated disparate MIA risks and proposed
+countermeasures89, while an ICLR 2025 SCSL workshop study showed that
+spurious-correlation minority groups experience severe privacy disparities that standard
+group-reweighting fairness interventions (DRO and DFR) fail to eliminate91.
+Model compression exhibits a strikingly analogous disparate-impact mechanism on predictive
+accuracy. Hooker et al. (2019) (What Do Compressed Deep Neural Networks Forget?)
+demonstrated that negligible drops in Top-1/Top-5 accuracy hide concentrated errors on
+Pruning Identified Exemplars (PIEs)—hard, atypical, or fine-grained long-tail instances92.
+Extending this framework to fixed-point and hybrid dynamic-range 8-bit PTQ alongside
+magnitude pruning on CelebA (ResNet-18), Hooker et al. (2020) (Characterising Bias in
+Compressed Models) defined Compression Identified Exemplars (CIEs) and showed that
+compression amplifies False Negative Rates (FNRs) disproportionately on underrepresented
+intersectional subgroups (e.g., Young Male): while overall test accuracy changed by less than
+3% under pruning, accuracy degraded by 45.86%–52.51% on Modal CIEs, and fixed-point INT8
+achieved only 48.13% accuracy on CIEs compared to 94.65% on the overall test set94. Tran,
+Fioretto, Kim, and Naidu (NeurIPS 2022) proved the mathematical root cause via
+second-order Taylor expansion and Weyl's inequality on group Hessians: compression-induced
+excessive loss                                         scales directly with a group's gradient
+norm         and maximum Hessian eigenvalue                , both of which grow inversely
+                                                96
+with average distance from the decision boundary . Gonçalves and Strubell (EMNLP 2023)
+documented related social-bias shifts under language-model compression97.
+Connecting Hooker's CIEs/PIEs directly to quantization-induced MIA vulnerability exposes a
+fundamental bifurcation that no study through December 2026 has tested empirically:
+  1.​ Selective Tail Erasure (Fragile-PIE Hypothesis): If memorized long-tail or minority
+      samples occupy sharp local basins or rely on idle rare-feature channels (mirroring
+      Kapelinski and Kreutz's 2026 findings for calibrated 4-bit LLM PII9), quantization
+      perturbation disproportionately collapses their IN-model margins, breaking their
+      memorization and narrowing subgroup privacy disparity—albeit at the expense of severe
+      minority accuracy degradation.
+  2.​ Resilient-Outlier Contrast and Quantization Privacy Onion (Resilient-Tail
+      Hypothesis): Conversely, if a memorized tail sample rests on quantization-resilient
+      weights while OUT models place it near uncertain decision boundaries (high OUT
+      gradient norm and Hessian curvature per Tran et al., 202296), quantization degrades the
+      OUT distribution more severely than the IN distribution—preserving or sharpening its
+      likelihood-ratio contrast and sustaining high tail-versus-core                         .
+      Simultaneously, suppressing the most fragile outermost PIEs can shift the top-1%
+      low-FPR vulnerable set onto a distinct, reproducible inner layer of previously
+      less-exposed records—a Quantization Privacy Onion.
+1.4 Differential Privacy (DP-SGD), Dithered Quantization, and Formal
+vs. Empirical Privacy
+
+Determining whether quantization offers meaningful privacy requires direct benchmarking
+against formal       -Differential Privacy (DP), where a randomized mechanism
+guarantees                                                        for all adjacent datasets
+        differing in a single record and every measurable event 98. In deep learning, DP-SGD
+(Abadi et al., ACM CCS 2016) achieves this worst-case guarantee through per-sample gradient
+   -clipping to norm     , isotropic Gaussian noise                  , and tight privacy
+accounting (Rényi DP or the Privacy Random Variable PRVAccountant)100. Modern Opacus best
+practices codified by De et al. (2022)—replacing BatchNorm with GroupNorm
+(ModuleValidator.fix), applying Weight Standardization, simulating large logical batches via
+BatchMemoryManager, using Ghost Clipping (grad_sample_mode="ghost"), augmentation
+multiplicity, and parameter EMA—dramatically narrowed the DP-SGD utility gap, reaching
+81.4% from scratch on CIFAR-10 at              -DP and 32.4% from scratch on ImageNet at
+                 -DP100, while Bu et al. (2022) reached 83.0% on CIFAR-100 at                    -DP
+                                                    105
+by privately fine-tuning a pre-trained BEiT backbone   . Recent ICLR 2026 analysis further
+
+showed that under fixed compute or tight    , harder learning problems favor larger clipping
+norms   and smaller batch sizes over default     schedules107. Crucially, Bagdasaryan,
+Poursaeed, and Shmatikov (NeurIPS 2019) demonstrated that DP-SGD's clipping and noise
+disproportionately reduce accuracy on underrepresented and complex subgroups (such as
+darker-skinned faces in UTKFace, African-American English text, and small iNaturalist classes)
+because minority examples generate larger gradients that experience heavier clipping and
+lower signal-to-noise ratios98.
+A strict mathematical boundary separates deterministic model quantization from formally
+differentially private discrete mechanisms. In federated learning, researchers have
+constructed provably          -DP discrete schemes—including the Discrete Gaussian (Canonne
+et al., NeurIPS 2020; Kairouz et al., ICML 2021), Skellam (Agarwal et al., NeurIPS 2021),
+subtractive-dithered universal vector quantization (Amiri et al., AAAI-PPAI 2021), layered
+dithered quantizers (Hegazy et al., AISTATS 2024), mixed-geometric stochastic quantization
+(QMGeo, arXiv:2312.05761), and differentially private FL quantization (Huang et al., IEEE/IFIP DSN
+2026)109. Crucially, the QMGeo analysis proved mathematically why standard scalar
+quantization—even with unbiased nearest-neighbor stochastic rounding—cannot yield
+
+finite -DP whenever there are more than 3 quantization levels: because any value rounds
+solely to its two adjacent bins, observing a bin outside the neighboring support of an adjacent
+gradient yields an unbounded likelihood ratio (   )111. Deterministic PTQ (RTN, AdaRound,
+BRECQ, GPTQ, AWQ) and deterministic QAT (PACT, LSQ) therefore confer zero worst-case
+      -DP guarantee, providing at best input-dependent empirical perturbation3. Moreover,
+as emphasized in Pickett's (Nov 2026) deployment review, applying PTQ after DP-SGD
+preserves the formal         bound via DP post-processing only if quantization calibration
+uses zero private training data; calibrating PTQ scales on private training samples without
+additional DP accounting invalidates the formal guarantee3.
+1.5 Weight Quantization Perturbation Theory, Logit Margins, and
+High-Rate Breakdown
+
+Theoretical analysis of quantization's impact on membership likelihood ratios connects classical
+signal-processing distortion models with neural-network Taylor expansions. Under       -bit
+uniform affine scalar quantization, each layer weight tensor      is mapped to
+                        with asymmetric step size                                (or symmetric
+step                )113. Under Bennett's (1948) high-rate additive white quantization noise
+(AWQN) model, rounding errors behave as zero-mean i.i.d. uniform noise
+                               with variance           , giving the 6 dB/bit SQNR scaling
+   115
+law . Second-order PTQ algorithms—AdaRound (Nagel et al., ICML 2020), BRECQ (Li et al.,
+ICLR 2021), OBC/GPTQ (Frantar et al., 2022–2023), and AWQ (Lin et al., MLSys
+2024)—approximate task-loss increase via
+                                                                               and
+optimize rounding masks or per-channel scales to minimize the dominant curvature terms113.
+Propagating layer-wise rounding and clipping errors through network Lipschitz constants and
+layer Jacobians yields deterministic bounds on output logit perturbation                     and
+total-variation probability drift                          (Liu & Zhu, IEEE TPS 2026)83.
+Crucially, however, Bennett's high-rate i.i.d. zero-mean assumption breaks down sharply at
+INT3, INT2, and 1.58-bit—and even at INT4 on memorized tail inputs84. First, deterministic
+rounding of bell-curved weights introduces signal-dependent, cross-correlated errors and
+non-zero conditional bias                         once      approaches the weight standard
+deviation115. Second, range clipping introduces overload distortion     on extreme outlier
+       83
+weights . Third, as formalized in Residual-Noise Fingerprinting (RN-F), memorized or atypical
+examples drive hidden activations into sparse, rarely visited regions of feature space where
+quantizer bins are asymmetrically populated, inducing a biased directional shift rather than
+symmetric zero-mean noise84. Bridging these first-order variance and second-order
+
+curvature/bias shifts directly to LiRA's scaled-logit score          and separability
+—derived in Section 3—fills the explicit theoretical gap acknowledged by purely empirical PTQ
+privacy studies1.
+
+2. Synthesis Matrices and Unresolved Gap Audit
+2.1 Table A: Comprehensive Compression and Quantization Privacy
+Literature Matrix (2020–December 2026)
+
+
+ Paper &     Compr          Quanti    Threat      MIA         Subgro       DP-SG     Core
+ Year        ession         zation    Model       Suite &     up           D         Finding
+             Type &         Metho     (Match      Metric      Analysi      Baselin
+             Bit-Wid        d (PTQ    ed vs.      (AUC        s?           e?
+             th             vs.       Mismat      vs.
+                            QAT)      ched        TPR@0.
+                                      Shado       1%FPR
+                                      ws)         vs.
+                                                  PPV)
+
+
+ Wang        Weight         N/A       Black-b     Shokri-     No           Yes       Min-ma
+ et al.      Pruning        (Prunin   ox          style                    (compa    x
+ (arXiv      (MIA-Pr        g)        min-ma      NN MIA;                  red vs.   privacy-
+ 2020 /      uning)                   x/          Attack                   DP)       aware
+ IJCAI                                shadow      Accura                             pruning
+ 2021)50                              classifie   cy                                 lowers
+                                      r                                              aggreg
+                                                                      ate
+                                                                      attack
+                                                                      accurac
+                                                                      y up to
+                                                                      13.6%
+                                                                      vs.
+                                                                      baselin
+                                                                      e; omits
+                                                                      low-FP
+                                                                      R
+                                                                      metrics.
+
+
+Yuan &      Unstruc    N/A       Both       SAMIA,     No   Yes       Standar
+Zhang       tured &    (Prunin   non-ad     Conf,           (pyvacy   d
+(USENI      Structur   g)        aptive &   Xent,           DP-SG     pruning
+X Sec.      ed                   sparsity   M-Ent,          D)        increas
+2022)52     Pruning              -aware     NN;                       es
+                                 adaptiv    Attack                    membe
+                                 e          Accura                    r/non-m
+                                 shadow     cy                        ember
+                                 s                                    confide
+                                                                      nce &
+                                                                      sensitivi
+                                                                      ty
+                                                                      diverge
+                                                                      nce,
+                                                                      raising
+                                                                      MIA
+                                                                      risk;
+                                                                      propos
+                                                                      es PPB
+                                                                      defense
+                                                                      .
+
+
+Kowals      Weight     QAT       Confide    Global     No   No        Reporte
+ki et al.   + Act      (DoReF    nce        confide                   d ~7%
+(ICIP       Quantiz    a-Net)    threshol   nce                       MIA
+2022)59     ation                d (no      threshol                  drop
+            (low-bit             shadow     d;                        under
+            )                    ablation   Attack                    quantiz
+                                 )          Accura                    ation;
+                                          cy /                  limited
+                                          Precisio              to
+                                          n                     single
+                                                                quantiz
+                                                                er and
+                                                                aggreg
+                                                                ate
+                                                                threshol
+                                                                d
+                                                                metric.
+
+
+Famili &   Weight     QAT /     Mismat    Shadow      No   No   Reporte
+Lao        + Act      Custom    ched      MLP                   d 7–9
+(Sensor    Quantiz    Quantiz   (FP32     classifie             pp MIA
+s          ation      ation     shadow    r;                    drop,
+2023)3     (low-bit   (DoReF    s vs.     Attack                confou
+           )          a-base    quantiz   Accura                nded by
+                      d)        ed        cy /                  full-pre
+                                target,   Precisio              cision
+                                Sec.      n                     shadow
+                                4.23)                           mismat
+                                                                ch and
+                                                                unmatc
+                                                                hed
+                                                                accurac
+                                                                y loss3.
+
+Jin et     Pruning    PTQ /     Matche    Hypoth      No   No   Matchin
+al.        &          Compr     d         esis test             g
+(Comp      Quantiz    ession    (compr    on                    compre
+uting      ation      suite     ession-   compre                ssion
+2023,                           built     ssion-s               scheme
+CM-MI                           shadow    hadow                 s in
+A)1                             models)   feature               shadow
+                                          s; ASR /              models
+                                          Precisio              boosts
+                                          n                     MIA
+                                                                success
+                                                                by
+                                                                +10.5%
+                                                                avg
+                                                                over
+                                                                        naive
+                                                                        baselin
+                                                                        es.
+
+
+Jagiels     Knowle       N/A          Distillati   Adapte     No   No   Distillati
+ki et al.   dge          (Distillat   on-ada       d LiRA;              on fails
+(2024)5     Distillati   ion)         pted         TPR@lo               to
+6           on                        LiRA         w-FPR                shield
+                                      shadow       & AUC                vulnera
+                                      s                                 ble
+                                                                        teacher
+                                                                        sample
+                                                                        s
+                                                                        against
+                                                                        strong
+                                                                        LiRA
+                                                                        across
+                                                                        CIFAR-1
+                                                                        0,
+                                                                        WikiTex
+                                                                        t-103,
+                                                                        Texas,
+                                                                        Purchas
+                                                                        e.
+
+
+Yang et     Edge         Fine-tu      Black-b      Shadow     No   No   Propos
+al.         Quantiz      ned          ox /         /thresh              es TEE +
+(ISLPE      ation +      final-lay    Edge         old MIA;             final-lay
+D           TEEs         er           deploy       Attack               er
+2024)1                   quantiz      ment         Accura               quantiz
+                         ation +                   cy                   ation;
+                         TEE                                            TEEs
+                                                                        protect
+                                                                        executi
+                                                                        on/weig
+                                                                        hts but
+                                                                        cannot
+                                                                        sanitize
+                                                                        black-b
+                                                                        ox
+                                                                        posteri
+                                                                   ors3.
+
+Pham     Weight     Layer-w   Black-b    General    No   Yes       Combin
+et al.   +          ise       ox &       ization-        (compa    es
+(JISA    Gradien    perturb   white-b    defense         red vs.   explicit
+2025,    t          ed GD     ox MIAs    MIA             DP-SG     layer-wi
+QL-PG    Quantiz    +                    suite;          D)        se
+D)63     ation +    quantiz              Attack                    stochas
+         Noise      ation                Accura                    tic
+                                         cy                        gradien
+                                                                   t noise
+                                                                   with
+                                                                   quantiz
+                                                                   ation;
+                                                                   not a
+                                                                   test of
+                                                                   standar
+                                                                   d
+                                                                   determi
+                                                                   nistic
+                                                                   PTQ/QA
+                                                                   T.
+
+
+Zhang    LLM        PTQ       Extracti   VerbMe     No   No        Utility-c
+et al.   Unlearni   (RTN,     on &       m,                        onstrain
+(ICLR    ng +       GPTQ,     PrivLea    KnowM                     ed
+2025)5   8-bit /    AWQ,      k on       em,                       unlearn
+         4-bit      NF4)      unlearn    PrivLea                   ed
+                              ed         k                         LLMs
+                              LLMs       (ROUG                     retain
+                                         E / MIA)                  avg 21%
+                                                                   forgotte
+                                                                   n
+                                                                   knowle
+                                                                   dge in
+                                                                   FP16,
+                                                                   reboun
+                                                                   ding to
+                                                                   83%
+                                                                   under
+                                                                   4-bit
+                                                                   PTQ;
+                                                                  8-bit
+                                                                  preserv
+                                                                  es
+                                                                  unlearni
+                                                                  ng.
+
+
+Haque     Code         PTQ       Referen    LOSS,       No   No   4-bit
+et al.    LLM          (Static   ce-free    Min-K%                static
+(arXiv:   Quantiz      &         & 1-Ref    , Zlib,               PTQ
+2508.0    ation        Dynami    (no        Ref;                  cuts
+0128,     (8-bit,      c)        shadow     ROC-A                 aggreg
+2025      4-bit)                 matchin    UC &                  ate MIA
+preprin                          g)         PR-AUC                AUC up
+t)68                                                              to
+                                                                  10.01%
+                                                                  relative;
+                                                                  lacks
+                                                                  calibrat
+                                                                  ed 4-bit
+                                                                  (AWQ/
+                                                                  GPTQ),
+                                                                  low-FP
+                                                                  R, or
+                                                                  utility-
+                                                                  matche
+                                                                  d
+                                                                  controls
+                                                                  .
+
+
+Zhang     Vision       PTQ       Online     LiRA        No   No   4-bit
+et al.    PTQ          only      &          (Online               matche
+(TrustC   (32, 4, 2,   (AdaRo    Offline    &                     s FP32
+om        1.58,        und,      LiRA       Offline);             leakage
+2025 /    1-bit +      BRECQ,    (shado     TPR@0.                (7.90%
+arXiv:2   decoupl      OBC)      w          1%FPR                 vs.
+512.153   ed 8-bit               precisio   (no                   7.76%
+35)1      head)                  n          PPV)                  CIFAR-1
+                                 unspeci                          0);
+                                 fied; no                         1.58-bit
+                                 ablatio                          cuts
+                                 n)                               CIFAR-1
+                                                                 00
+                                                                 TPR@0.
+                                                                 1%FPR
+                                                                 99.2%
+                                                                 (37.65%
+                                                                 →0.31
+                                                                 %) with
+                                                                 utility
+                                                                 loss &
+                                                                 varianc
+                                                                 e;
+                                                                 decoupl
+                                                                 ed 8-bit
+                                                                 head
+                                                                 recover
+                                                                 s utility.
+
+
+Aubinai    PTQ        PTQ       Informa    Membe       No   No   Asympt
+s et al.   Codeb      (Theore   tion-the   rship                 otic
+(AISTA     ook /      tical     oretic     Inferen               modera
+TS         Scalar &   ERM       worst-c    ce                    te-devi
+2026 /     Vector     quantiz   ase        Security              ation
+arXiv:2    Quantiz    ers)      Bayes      (MIS)                 theory
+502.06     ation                MIA        indicato              ranking
+567)76                                     r; global             quantiz
+                                           accurac               ers via
+                                           y                     training
+                                                                 trajecto
+                                                                 ries;
+                                                                 syntheti
+                                                                 c&
+                                                                 drug-di
+                                                                 scovery
+                                                                 tasks,
+                                                                 no
+                                                                 low-FP
+                                                                 R/subgr
+                                                                 oup
+                                                                 audit.
+
+
+CompL      Pruning,   PTQ &     Matche     CompL       No   No   Single
+eak —       8-bit      QAT         d          eak-NR/              8-bit
+Li et al.   Quantiz    (TFLite /   multi-v    SR/MR,               model
+(USENI      ation,     PyTorch     ersion     M-Ent,               matche
+X Sec.      Weight     Mobile      adversa    SAMIA;               s FP
+2026 /      Clusteri   8-bit)      ry (FP +   TPR@0.               leakage
+arXiv:2     ng                     compre     1%FPR,               ;
+507.168                            ssed       AUC,                 queryin
+72)6                               version    Bal. Acc             g FP +
+                                   s)                              compre
+                                                                   ssed
+                                                                   variants
+                                                                   exacer
+                                                                   bates
+                                                                   risk
+                                                                   across
+                                                                   all
+                                                                   compre
+                                                                   ssion
+                                                                   families
+                                                                   (e.g.,
+                                                                   pruning
+                                                                   TPR@0.
+                                                                   1%FPR
+                                                                   1.6%→
+                                                                   42.1%);
+                                                                   spans
+                                                                   CV +
+                                                                   BERT/G
+                                                                   PT-2.
+
+
+Khan &      Unlearni   PTQ         Deploy     Forget     No   No   Uncove
+Sohel       ng +       (INT8,      ment-g     Acc                  rs
+(arXiv:     INT8 /     INT4) +     ap         (FA),                structur
+2605.0      INT4       STE         recover    Retain               al
+2196,       Recove     QAT         y attack   Acc                  phase-t
+May         ry         defense                (RA),                ransitio
+2026                                          Q-INT4               n
+preprin                                       recover              trilemm
+t)73                                          y                    a in
+                                                                   INT4
+                                                                   unlearni
+                                                                   ng
+                                                                     recover
+                                                                     y;
+                                                                     propos
+                                                                     es
+                                                                     DURAB
+                                                                     LEUN-S
+                                                                     AF (STE
+                                                                     sharpne
+                                                                     ss-awar
+                                                                     e
+                                                                     forgetti
+                                                                     ng).
+
+
+Sasi       LLM       PTQ        Verbati    Exact-     No        No   Selectiv
+(arXiv:    Quantiz   (bitsand   m          match                     e
+2607.25    ation     bytes      greedy     verbati                   forgetti
+451, Jul   (FP16     NF4,       extracti   m                         ng
+2026       down      group      on         extracti                  (memor
+preprin    to        RTN)       (Pythia    on vs.                    ization
+t)4        4-bit)               up to      perplexi                  drops
+                                1B)        ty                        up to 7×
+                                           (Selecti                  faster
+                                           vity                      than
+                                           ratio)                    perplexi
+                                                                     ty), yet
+                                                                     4-bit 1B
+                                                                     still
+                                                                     extracts
+                                                                     ~72% of
+                                                                     memori
+                                                                     zed
+                                                                     strings
+                                                                     at ~95%
+                                                                     capabili
+                                                                     ty.
+
+
+Kapelin    SLM       PTQ        Canary     Verbati    Rare-to   No   BF16
+ski &      4-bit     (Calibra   PII        m PII      ken            extracts
+Kreutz     Quantiz   ted        extracti   extracti   channel        30.3%
+(SBSeg     ation     AWQ/G      on +       on (%),    s (not         PII;
+2026 /     (BF16,    PTQ vs.    ref-free   Min-K%     demogr         GGUF
+arXiv:2   Q8_0,      Calib-fr   MIA        ,         aphic)            Q4_K_
+609.25    Q4_K_      ee         (Enron)    Min-K%                      M 5.3%;
+014)9     M,         GGUF/R                ++                          calibrat
+          AWQ,       TN)                                               ed
+          GPTQ)                                                        AWQ/G
+                                                                       PTQ-
+
+
+                                                                       0.0%—
+                                                                       calibrati
+                                                                       on
+                                                                       pushes
+                                                                       roundin
+                                                                       g noise
+                                                                       onto
+                                                                       idle
+                                                                       rare-tok
+                                                                       en
+                                                                       channel
+                                                                       s.
+
+
+Fu et     Vision &   Both       Black-b    Attack    No       Yes      Practica
+al. /     Tabular    PTQ &      ox (6      Accura             (Opacu   l
+Priv-Q    (          QAT        incl.      cy                 s        4–8-bit
+DNN                  (PQ,       RMIA) +    (main),            DP-SG    leaves
+(IEEE     -bit;      AdaRou     White-b    TPR@1              D+       MIA risk
+BigDat    fixed &    nd,        ox (2);    %FPR               Dropou   intact
+a 2026    mixed)     QDrop;     no         (App.              t+       (CIFAR-
+/                    PACT,      matche     B); no             AdvReg   100
+arXiv:2              BSQ,       d/mism     LiRA,              )        SAMIA
+610.374              HAWQ)      atched     no                          87.1%→
+88)2                            shadow     0.1%FP                      81.7%);
+                                ablation   R, no                       2-bit
+                                           PPV                         cuts
+                                                                       risk at
+                                                                       up to
+                                                                       95%
+                                                                       accurac
+                                                                       y
+                                                                       collaps
+                                                                       e (PACT
+                                                                       stays
+                                                                   leaky);
+                                                                   stackin
+                                                                   g
+                                                                   defense
+                                                                   s
+                                                                   worsen
+                                                                   s utility.
+
+
+Panesa     TinyML     Quantiz      Loss-th    Loss       No   No   On-dev
+r et al.   / Sensor   ation +      reshold    MIA                  ice
+(MDPI      Anomal     Distillati   +          AUC /                compre
+MAKE,      y          on           subset     Attack               ssed
+Oct        Compr                   shadow     Accura               sensor
+2026)80    ession                  check      cy                   detecto
+                                                                   rs still
+                                                                   leak
+                                                                   training
+                                                                   membe
+                                                                   rship;
+                                                                   local
+                                                                   executi
+                                                                   on is
+                                                                   not
+                                                                   training
+                                                                   -data
+                                                                   privacy.
+
+
+Yuan &     LLM        BF16 RN      Unlearni   Forget     No   No   Pure-BF
+Yuan       Unlearni   training     ng         recover              16 RN
+(arXiv:    ng +       → 4-bit      reboun     y&                   writeba
+2611.38    Wide-G     PTQ          d audit    weight               ck
+614,       ap 4-bit                           freeze               freezes
+Nov        PTQ                                fraction             83%–95
+2026                                                               % of
+preprin                                                            weights
+t)74                                                               below
+                                                                   half-UL
+                                                                   P,
+                                                                   making
+                                                                   unlearni
+                                                                   ng
+                                                                        structur
+                                                                        ally
+                                                                        fragile
+                                                                        to 4-bit
+                                                                        PTQ
+                                                                        reboun
+                                                                        d.
+
+
+ Propos   FP16,     Both     Explicit   Yeom,     Yes         Yes       Tests
+ ed       INT8,     PTQ      Ablatio    Online/   (CIFAR-     (Opacu    the
+ QPAIN    INT4,     (RTN,    n:         Offline   100-LT,     s         double
+ 2027     INT3 (+   AdaRo    Matche     LiRA,     Difficult   DP-SG     privacy
+ Study    INT2/1.   und,                RMIA,     y           D         illusion
+                             d INT
+ (Ours)   58b &     BRECQ,              WB        Quartile              via
+                             vs.
+          FP16-h    GPTQ,               Grad-N    s,                    analytic
+                             Mismat                           +
+          ead       AWQ,                orm;      Adult/U
+                             ched                             Acc-Ma    al
+          ablatio   NF4) &              TPR@1     TKFace,
+                             FP16                             tched     logit-m
+          n)        QAT                 %&        Onion
+                             Shado                            FP16      argin
+                                        0.1%FP    Jaccard
+                             ws +                             Control   theory,
+                                        R,        )
+                             White-B                          s)        attacke
+                                        Log-R
+                             ox STE                                     r-adapt
+                                        OC,
+                                                                        ation
+                                        Shado
+                                                                        quantifi
+                                        w-Cal.
+                                                                        cation,
+                                        PPV (
+                                                                        subgro
+                                                                        up/onio
+                                        ),                              n
+                                        Flip-Ra                         auditing
+                                        te                              , and
+                                                                        cross-
+                                                                        modalit
+                                                                        y
+                                                                        iso-utilit
+                                                                        y DP
+                                                                        Pareto
+                                                                        frontier
+                                                                        s.
+
+2.2 Table B: Unique Contributions for IEEE QPAIN 2027 Resolving
+Late-2026 Blind Spots
+Blind Spot in         Why                   Exact Contribution         Verifiable
+Literature Through    Late-2025/2026        of Our IEEE QPAIN          Falsifiable
+December 2026         Flagship Papers       2027 Paper                 Hypothesis
+                      Missed It
+
+
+1. Attacker           Bits for Privacy      Dual-threat-model          Quantization-aware
+Adaptation Gap &      (arXiv:2512.15335)    LiRA & RMIA                INT4/INT3 shadow
+Shadow-Calibrate      did not ablate        comparing                  models recover
+d PPV Drift           shadow precision      Mismatched FP16            statistically
+                      or compute PPV1;      shadows against            significant
+                      Priv-QDNN             Quantization-Awa           TPR@0.1%FPR and
+                      (arXiv:2610.37488)                               prevent severe
+                                            re INT shadows,
+                      omitted LiRA and                                 shadow-threshold
+                                            evaluated with
+                      mismatched-vs-ma                                 PPV collapse
+                                            PoPETs 2026
+                      tched shadow                                     experienced by
+                                            shadow-calibrate
+                      sweeps2; Famili &                                naive FP16 shadow
+                                            d thresholds and
+                      Lao (2023) used                                  attackers18.
+                                            PPV at
+                      mismatched FP32
+                      shadows only3.
+                                            12
+                                             .
+
+2. Subgroup /         No                    Stratified auditing        Even when global
+Long-Tail Disparity   quantization-MIA      on CIFAR-100-LT            INT4/INT3 AUC
+& "Quantization       study through Dec     (Many/Med/Few),            declines,
+Privacy Onion"        2026 audits           loss-difficulty            tail/few-shot
+                      demographic/long-     quartiles, and             TPR@0.1%FPR
+                      tail TPR@0.1%FPR      Adult/UTKFace              disparity remains
+                      disparity or top-1%   demographic                pronounced (
+                      vulnerable-set        groups, measuring                     ), and
+                      churn across                                     low Top-1% Jaccard
+                      bit-widths1; Hooker   , Top-1% Jaccard           overlap relative to
+                      (2020) audited        overlap                    cross-seed
+                      accuracy CIEs                                    baselines signals a
+                                                                   ,
+                      only94.                                          reproducible
+                                            and cross-seed
+                                            flip-rate control12.       Quantization
+                                                                       Privacy Onion shift.
+
+
+3. Cross-Modality     Bits for Privacy      Unified Privacy            At matched
+Iso-Utility Pareto    omitted DP-SGD        (TPR@0.1%/1%FPR)           validation accuracy,
+vs. DP-SGD &          and NLP/tabular1;     vs. Utility (Test Acc /    INT4/INT3 PTQ
+Matched FP16      Priv-QDNN omitted      Perplexity) Pareto     yields strictly
+Controls          NLP, INT3, and         frontier across        weaker low-FPR
+                  accuracy-matched       Vision + Tabular +     privacy than
+                  FP16 controls3;        NLP, benchmarking      DP-SGD (and
+                  Pickett's (Nov 2026)   INT8/INT4/INT3         marginal or zero
+                  technical essay        (PTQ & QAT)            advantage over
+                  argued utility loss    against Opacus         accuracy-matched
+                  confounds raw          DP-SGD (               regularized FP16),
+                  quantization gains3.                          confirming
+                                                                quantization is an
+                                         ) and
+                                                                efficiency lever
+                                         validation-accurac
+                                                                rather than a DP
+                                         y-matched
+                                                                substitute.
+                                         regularized FP16
+                                         controls.
+
+
+4. The Unmapped   Bits for Privacy       Systematic sweep       INT3 marks the
+INT3 Phase        jumped directly        of INT3 alongside      critical transition
+Transition &      from 4-bit to          INT8/INT4/INT2/1.58    boundary where
+QAT-vs-PTQ        2-bit/1.58-bit (PTQ    -bit across            Bennett's high-rate
+Divergence        only)1; Priv-QDNN      calibrated PTQ         model breaks
+                  evaluated              (AdaRound/BRECQ/       down—producing a
+                                         GPTQ/AWQ), RTN,        widening
+                               -bit
+                                         QAT, and               divergence
+                  (omitting INT3)11.
+                                         decoupled FP16         between PTQ
+                                         classifier heads.      (margin variance
+                                                                jump) and QAT (STE
+                                                                adaptation
+                                                                preserving
+                                                                memorization).
+
+
+5. Analytical     Both Bits for          Closed-form            Empirical
+Logit-Margin      Privacy1 and           derivation linking     per-sample
+Perturbation      Priv-QDNN2             step size   ,          logit-margin shifts $
+Theory for LiRA   explicitly noted       per-example
+                  their conclusions      gradient norm
+                  are empirical
+                                                   , and
+                  without analytical
+                                         Hessian curvature
+                  perturbation
+                  theory.                          to LiRA
+                                         separability       ,
+                                         tested empirically
+                                                      via scatter
+                                                      regression (      ) on
+                                                      real models.
+
+
+3. Mathematical Formalization for a 4–6 Page IEEE
+Conference Paper
+The concise theoretical derivation below fits within 0.75–1.0 pages of Section III in a 4–6 page
+IEEE conference paper while providing falsifiable equations tied directly to empirical
+measurements.
+3.1 Exact Logit-Margin Equivalence and First-/Second-Order
+Perturbation Bounds
+
+Consider an      -layer neural classifier                           mapping input         to pre-softmax
+logits                       and softmax posteriors                                                  . For
+labeled sample           , LiRA transforms true-class probability                  via the logit function
+                        29
+                          . Substituting                              yields an exact logit-domain
+
+identity (verified numerically to                     precision18):
+
+
+
+
+Define the true-class logit margin
+(the hinge-loss statistic also used in Carlini et al., 202235). Because
+
+                                                                               ,          is bounded
+tightly around the margin:
+
+
+
+
+with                        exponentially fast whenever a single runner-up class dominates or
+prediction confidence is high18.
+
+Now let     -bit uniform weight quantization map each layer tensor                         to
+                         , with asymmetric step size                                       (or symmetric
+signed step                      , so every granular rounding coordinate satisfies
+                       )113. By telescoping across layers with local activation-to-logit Lipschitz
+
+constants         (following hybrid-layer propagation83), total logit drift obeys
+                                                           , where        denotes
+weight-clipping overload. Locally around       , a second-order Taylor expansion of the margin
+shift                                                 yields:
+
+
+
+
+where                                                       (for runner-up class
+                            ) and                               is the layer-wise margin
+                                                          119
+Hessian under block-diagonal PTQ curvature approximations . Applying Hölder's inequality
+and Cauchy-Schwarz produces a deterministic first-order perturbation envelope:
+
+
+
+
+3.2 LiRA Separability (           ) Under Quantization: Three Analytical
+Regimes
+
+In Online LiRA, the adversary models scores                      across shadow models trained
+                                                                                           29
+with       as                            and without           as                            .
+Under Gaussian likelihood-ratio testing, low-FPR statistical power scales monotonically with
+the standardized separability (       ) (alongside any variance asymmetry                 ):
+
+
+
+
+Across independently trained shadow draws                            , deterministic PTQ rounding
+residuals        fluctuate quasi-independently across lattice bins in high-rate regimes while
+developing a non-zero local bias                  and covariance distortion at ≤ 3 bits or in
+                               84
+sparse memorized feature cells . Taking moments of the second-order expansion under
+
+locally uncorrelated bin rounding (                             ) yields the quantized mean shift
+and quantization-induced variance for each hypothesis                        :
+Neglecting the cross-covariance                      (which is measurable across shadows
+and becomes material in QAT where STE aligns weights to the grid), the quantized LiRA
+separability becomes:
+
+
+
+
+This unified expression predicts three analytical regimes governing quantization privacy:
+  1.​ Regime I — Noise-Variance Dominance (Implicit Regularization / Fragile-PIE
+      Erasure): Dropping precision to INT3, INT2, or 1.58-bit increases
+      exponentially, multiplying            by roughly 4× per bit removed115. Once
+
+                                   dominates intrinsic SGD variance—particularly on fragile
+      memorized PIEs sitting in sharp negative-curvature IN basins (                      , pulling
+                  ) or rare-token channels receiving redirected calibration error9—the
+
+      numerator contracts while the denominator expands, driving            .
+  2.​ Regime II — The Privacy Illusion (Signal Preservation & Asymmetric Boundary
+      Degradation): At INT8 and INT4,              remains much smaller than SGD variance
+                   , leaving                     . Furthermore, for quantization-resilient tail
+      outliers, an IN model places      inside a high-confidence flat plateau (small
+                     ), whereas an OUT model places     near an uncertain decision boundary
+      where Tran et al. (NeurIPS 2022) proved gradient norms and maximum Hessian
+      eigenvalues peak96. Consequently,                               : quantization
+      degrades the OUT margin faster than the IN margin, preserving or widening
+                      even as aggregate accuracy declines.
+  3.​ Regime III — Attacker-Adaptation & Threshold-Calibration Mismatch: A naive
+      adversary who trains FP16 shadow models applies unquantized parameters
+      and an FP16-calibrated threshold            to a quantized target whose scores follow
+                                     . Because true OUT variance expands to                       ,
+      the mismatched likelihood ratio understates oracle TPR@0.1%FPR and suffers severe
+      shadow-calibrated FPR inflation, collapsing operational PPV under skewed priors (
+                 ) unless the attacker matches target quantization inside their shadow
+      models12.
+
+
+
+
+3.3 Analytical Verification via Synthetic Gaussian Perturbation
+Simulation
+
+To stress-test the mathematical predictions of Section 3.2 prior to GPU execution, we ran a
+synthetic Monte Carlo evaluation of the exact Gaussian Neyman-Pearson likelihood-ratio test
+across two setups: a single-record regime check (400,000 draws per condition) and a
+heterogeneous 20,000-sample population (10,000 members, 10,000 non-members; 80%
+Core and 20% Long-Tail split evenly between quantization-fragile PIEs and
+quantization-resilient outliers) under step sizes                                     modeling
+                           18
+FP16, INT8, INT4, and INT3 . These synthetic calculations do not substitute for neural-network
+measurements, but they yield sharp, falsifiable quantitative hypotheses.
+In the single-record check, a representative memorized tail outlier (
+                                                   ) exhibits                   and 32.4%
+Online TPR@0.1%FPR in FP16; under asymmetric INT4 boundary degradation (
+                                                                      ), separability edges up
+to                (31.2% matched Online TPR@0.1%FPR), while an FP16-calibrated offline
+threshold applied to an INT3 core sample suffers nearly a 6× false-positive blow-up (0.10% →
+0.59%)18. Across the full 20,000-sample synthetic population, matched INT4 shadows retain
+5.87% global TPR@0.1%FPR versus 4.87% for mismatched FP16 shadows, and at INT3 the
+attacker adaptation gap expands to 2.96× (3.58% matched vs. 1.21% mismatched)18. When
+
+thresholds are calibrated strictly from shadow non-members at realistic prior            (per
+PoPETs 2026 standards12), mismatched FP16 thresholds experience realized FPR inflation from
+0.12% to 0.27% at INT4 and 0.72% at INT3—collapsing PPV from 85.2% to 74.1% at INT4 and
+from 79.0% down to 46.5% (a 32.5 pp drop) at INT318. Simultaneously, even as aggregate AUC
+softens modestly from 0.747 (FP16) to 0.740 (INT4) and 0.716 (INT3), matched Long-Tail
+TPR@0.1%FPR remains 9.8× higher than Core TPR@0.1%FPR at INT4 (19.01% vs. 1.93%,
+                    pp) and 8.7× higher at INT3 (10.74% vs. 1.24%,                     pp),
+while Top-1% vulnerable-member Jaccard overlap relative to FP16 falls to 0.093 at INT4 and
+0.105 at INT318.
+3.4 Subgroup Leakage Disparity and Quantization Privacy Onion
+Metrics
+
+To standardize auditing across vision, tabular, and text benchmarks in our QPAIN 2027
+manuscript, we define four operational metrics for any precision configuration
+                                                               and FPR target
+                       :
+  1.​ Subgroup Privacy Disparity (            and Relative Risk Ratio          ): Partition evaluation
+      records into disjoint strata       (class-frequency bins on CIFAR-100-LT, OUT-loss
+      difficulty quartiles Q1–Q4, or demographic groups on Adult/UTKFace). Under both a
+      global shadow-calibrated threshold            (attribute-blind adversary) and
+      group-specific shadow-calibrated thresholds              (subgroup-aware adversary88),
+      compute:
+
+
+
+
+  2.​ Shadow-Calibrated Positive Predictive Value Under Skewed Prior                (PoPETs 2026
+      Standard): Following Jebreel et al. (2026)12, given threshold                   fitted strictly
+
+      on shadow non-members and yielding realized target rates                              ,
+      calculate:
+
+
+
+
+Exact Bayes scaling illustrates why 0.1% FPR is operationally essential18: at FPR = 1.0% and TPR =
+
+5.0%, PPV falls from 83.3% (balanced              ) to 35.7% at             and 4.8% at
+             ; only at FPR = 0.1% with substantial recall (e.g., TPR = 15.0%) does operational
+precision remain high (94.3% at            , 60.2% at              )18.
+
+  3.​ Top-       Vulnerable Sample Jaccard Overlap & Quantization Privacy Onion
+      Exposure: Letting           denote the top-        (                ) highest-LLR training
+      members at precision , measure cross-precision persistence and newly exposed
+      membership churn via:
+
+
+
+
+  4.​ Reproducibility Control (Separating True Onion Shift from Ranking Noise): Because
+      ultra-low-FPR binary calls fluctuate across random seeds12, we compute the unbiased
+      cross-seed decision flip rate                                  across
+      independent target replicas at fixed precision    alongside the within-precision
+                                                   45
+      cross-seed Jaccard baseline                    . A genuine Quantization Privacy Onion
+      effect is confirmed only when cross-precision overlap is significantly below
+      within-precision cross-seed stability (                                     ) and newly
+      exposed records                                  recur across ≥ 3/5 quantized seeds.
+4. End-to-End 2× NVIDIA T4 Experimental Blueprint
+4.1 Cross-Modality Datasets, Architectures, and Statistical Power
+Calibration
+
+Auditing at 0.1% FPR fails statistically when non-member evaluation sets are too small: for
+instance, with 4,482 non-members, the 0.1% FPR cutoff rests on just 4–5 examples, turning
+low-FPR ROC tails into single-record step noise24. Exact 95% Clopper-Pearson binomial
+
+intervals show that                    (        FPs) yields a 7.3× wide FPR uncertainty band of
+[0.032%, 0.233%], whereas scaling to                                    (              FPs)
+                                       18
+tightens the 95% CI to [0.065%, 0.148%] . Following Carlini et al.'s (2022) symmetric 50/50
+
+IN/OUT random pool design29, every benchmark below guarantees
+(20,000–30,000 on core tasks) with strictly i.i.d. splits and zero temporal shift40.
+
+
+ Modality         Dataset &       Target         Subgroup /        Shadow         Statistical
+                  Exact Pool      Architectu     Long-Tail         Budget         Power at
+                  Split           re             Stratificati      (NNN)          0.1% FPR
+                                                 on                               (95%
+                                                                                  Clopper-P
+                                                                                  earson CI)
+
+
+ Vision           CIFAR-100       ResNet-18      OUT-loss          64
+ (Balanced)       (60,000         (CIFAR         difficulty        shadows        FPs;
+                  RGB 32×32,      stem, 11.2M    quartiles         (32 IN / 32    [0.067%,
+                  100             params) +      (Q1–Q4) &         OUT per        0.143%]18
+                  classes);       GroupNor       CIE/non-CI        record)
+                  50/50 split     m variant      E split94
+                  → 30K IN /      for DP-SGD
+                  30K OUT
+                  per model20
+Vision         CIFAR-100      ResNet-18     Many-shot      64        High power
+(Long-Tail)    -LT (IF=50)    (matched      (top 34        shadows   globally;
+               via            training      classes),                pooled
+               exponential    recipe)       Medium-sh                few-shot
+               decay128                     ot (33                   audit +
+               sampled                      classes),                bootstrap
+               symmetrica                   Few-shot                 CIs
+               lly from 60K                 (bottom 33
+               pool (50%                    classes)130
+               IN / 50%
+               OUT per
+               class)
+
+Tabular        Purchase-1     4-Layer       Naturally      64
+(Privacy)      00 (197,324    ResNet-Ta     skewed         shadows   FPs;
+               records,       bular / MLP   purchase-cl              [0.067%,
+               600 binary     (600→1024     uster sizes              0.143%]18
+               features,      →512→256      (top/mid/bo
+               100            →100,         ttom
+               classes131);   LayerNorm/    terciles) &
+               60K            GELU)         difficulty
+               sub-pool →                   quartiles
+               30K IN /
+               30K OUT
+
+Tabular /      UCI Adult      3-Layer       Explicit       64
+Demograp       (48,842        Tabular       protected      shadows   FPs (Adult);
+hic            records, 14    MLP (Adult)   demograph
+               features133;   /             ic
+                                                                     FPs
+               24.4K IN /     ResNet-18     intersection
+                                                                     (UTKFace)
+               24.4K OUT)     (UTKFace)     s (Race ×
+               + UTKFace                    Gender on
+               (23,708                      Adult; Race
+               faces                        × Gender ×
+               64×64133;                    Age on
+               11.8K IN /                   UTKFace98)
+               11.8K OUT)
+
+NLP            AG News        DistilBERT-   Majority vs.   32
+(Classificat   (127,600       base (66M     10:1           shadows   FPs; exact
+ion)           samples, 4     params, 6     rare-topic     (LiRA +   binomial CI
+               classes135);   layers, seq   subgroups                [0.061%,
+                 i.i.d. 40K      len 128)        +               RMIA)           0.154%]
+                 pool (20K                       length/perpl
+                 IN / 20K                        exity
+                 OUT) + AG                       quartiles
+                 News-LT
+                 (10:1
+                 rare-topic
+                 downsampli
+                 ng on 2
+                 classes)
+
+ NLP             WikiText-2      GPT-2           Natural         16
+ (Generativ      /               Small           chunks vs.      shadows         FPs;
+ e)              WikiText-1      (124M)          rare-token      (RMIA +         [0.048%,
+                 03 subset       (multi-epoc     synthetic PII   LiRA +          0.184%]18
+                 (20K i.i.d.     h               canaries        Min-K%++)
+                 128-token       fine-tuning,    (joint MIA +
+                 chunks: 10K     5 epochs)       verbatim
+                 IN / 10K                        extraction9)
+                 OUT) + 100
+                 planted
+                 synthetic
+                 PII
+                 canaries
+                 (50 IN / 50
+                 OUT, 5
+                 epochs)9
+
+4.2 Quantization Schemes, Turing sm_75 Kernel Guardrails, and
+Calibration Hygiene
+
+Executing low-bit experiments cleanly on NVIDIA T4 (Turing sm_75, 16 GB VRAM) requires
+avoiding two concrete hardware-software incompatibilities. First, native BF16 Tensor Cores
+start at Ampere (sm_80); on Turing (sm_75), BF16 falls back to slow emulation, so all
+mixed-precision shadow training must run in torch.float16 AMP with GradScaler (retaining
+FP32 for Opacus per-sample gradient reductions and PTQ Hessian/AdaRound optimization)137.
+Second, torchao's default Int4WeightOnlyConfig dispatches to the tinygemm CUDA kernel
+(_weight_int4pack_mm), which lacks sm_75 binaries and fails on T4139. Our stack therefore pairs
+GPTQModel (Marlin W4A16 backend)—which explicitly supports Turing (sm_75) and newer
+GPUs141—and bitsandbytes (bnb_4bit_compute_dtype=torch.float16) for NF4/INT8 on
+DistilBERT and GPT-2138, alongside MQBench/BRECQ and exact PyTorch QDQ
+(Quantize-Dequantize) modules for Vision/Tabular RTN, AdaRound, BRECQ, INT3, INT2,
+1.58-bit ternary, and QAT (torchao.quantization.qat.QATConfig fake-quantization modules,
+which execute natively in FP16/FP32 on T4)120.
+Across all three modalities, the precision sweep evaluates FP16/FP32 baseline, INT8 (W8A16
+and W8A8 symmetric per-channel), INT4 (RTN, AdaRound, and BRECQ on Vision/Tabular; RTN,
+GPTQ-          , AWQ-         , and NF4 on NLP; plus QAT via LSQ/STE fake-quantization
+fine-tuned for 30 epochs on ResNet-18 and MLPs), INT3 (W3A16 RTN, BRECQ, GPTQ, and
+QAT—mapping the critical phase-transition cliff), and an INT2 / 1.58-bit ternary boundary
+stress test extending Zhang et al. (2025)1. Every low-bit configuration is paired with a
+Decoupled Classifier-Head Ablation holding the final linear head at FP16 while quantizing the
+backbone to INT4, INT3, or 1.58-bit to isolate representation compression from logit-head
+discretization1. To eliminate calibration-set leakage—a methodological hazard highlighted in
+both Zhang et al. (2025) and Pickett (Nov 2026)3—our primary PTQ pipeline draws
+                unlabeled calibration records from a strictly disjoint held-out pool excluded
+from both IN and OUT audit splits, complemented by a targeted ablation comparing disjoint
+versus IN-drawn calibration on CIFAR-100 and GPT-2 to measure calibration-induced leakage
+directly.
+4.3 Formal DP-SGD and Validation-Accuracy-Matched FP16 Control
+Baselines
+
+To eliminate the uncontrolled-baseline confound3 and place quantization rigorously on a
+Privacy–Utility Pareto frontier, each modality pairs compression with two control families. First,
+formal         -DP-SGD is trained via Opacus at                    (             ) using
+PRVAccountant, ModuleValidator.fix (replacing ResNet-18 BatchNorm with GroupNorm), and
+BatchMemoryManager to simulate logical batch sizes of 1,024–2,048 within T4's 16 GB
+VRAM100; DistilBERT enables Ghost Clipping (grad_sample_mode="ghost") to curb activation
+memory100. An FP16 ResNet-18-GroupNorm non-private control is evaluated alongside
+ResNet-18-BatchNorm so normalization differences never confound comparisons between INT
+  and DP-SGD, supplemented by a Hybrid DP-SGD (              ) + Disjoint-Calibrated INT4
+PTQ check confirming practical DP post-processing preservation3. Second, following the
+validation-matched control protocol outlined by Pickett (Nov 2026)3, for each INT4 and INT3
+model achieving validation accuracy      , we train validation-accuracy-matched FP16
+
+controls using tuned weight decay       or dropout    (selected strictly on a validation split,
+never on the test set) to match           pp. Comparing INT against both its
+uncompressed parent and its accuracy-matched regularized FP16 control cleanly separates net
+quantization effects from generic accuracy-loss regularization.
+4.4 Gold-Standard 2026 MIA Suite and Realistic Threshold Calibration
+
+Every checkpoint across all precisions, QAT runs, DP-SGD budgets, and matched FP16 controls
+is evaluated under a unified four-family MIA suite satisfying 2026 realism criteria:
+   1.​ Yeom Global Loss-Threshold Attack & Dodd et al. (NeurIPS 2026) Shadow-Free
+      Proxies: Computes negative cross-entropy                  as a fast baseline alongside
+      LOSS TNR and LOSS AUC to evaluate whether NeurIPS 2026 reference-free estimators
+      remain accurate predictors of LiRA TPR under INT4/INT3 quantization47.
+  2.​ Online & Offline LiRA (Matched vs. Mismatched Threat Models): Evaluates
+     logit-scaled      (cross-checked against hinge margin              ) under Online LiRA
+     (per-example IN/OUT Gaussian LRT) and Offline LiRA (OUT-only tail test, per-example
+     and fixed-variance) across both a Mismatched Adversary (fitting                   and
+     threshold             on unquantized FP16 shadows against the INT       target) and a
+     Quantization-Aware Adversary (applying the identical PTQ/QAT pipeline to all
+      shadow models before estimating                     and          )12. All operational
+      thresholds are calibrated strictly via leave-one-shadow-out non-member quantiles to
+      eliminate target-threshold leakage12.
+  3.​ RMIA (Zarifzadeh et al., ICML 2024) & Min-K%++ (GPT-2): Computes pairwise
+     population likelihood ratios                                                    under
+                                                   37
+     both matched and mismatched shadow pools , providing high low-FPR power at smaller
+     shadow budgets on DistilBERT (32 shadows) and GPT-2 Small (16 shadows). On GPT-2,
+     RMIA and LiRA are paired with Min-K%++ and exact-match greedy canary extraction
+     (32-token prefix → 32-token continuation42) to reconcile membership inference with
+     verbatim extraction.
+  4.​ White-Box Gradient-Norm & Weight-Perturbation Attack: Extracts per-example
+     gradient norms                      (last-layer and full-network via Straight-Through
+     Estimator over dequantized weights, matching Priv-QDNN149) plus MoPe random
+     weight-perturbation loss gaps32, both auditing white-box exposure and supplying
+
+      empirical                 norms to verify Section 3.2's perturbation equations.
+Every benchmark logs all mandatory 2026 metrics: TPR@1%FPR, TPR@0.1%FPR (with 95%
+Clopper-Pearson/bootstrap CIs), log-log ROC curves, shadow-calibrated realized FPR, TPR,
+and PPV at                           , subgroup         and        , Top-1% Jaccard overlap
+                  , and cross-seed flip rate             across 5 target replicas12.
+4.5 Compute Budget Accounting and Execution Schedule for 2× T4
+GPUs
+
+Because shadow models train independently, launching disjoint shadow indices concurrently
+across the two NVIDIA T4 GPUs (CUDA_VISIBLE_DEVICES=0 and 1) yields linear 2× wall-clock
+scaling with zero inter-GPU communication overhead. Grounding per-model timings on Turing
+T4 FP16 AMP benchmarks (corroborated against Jebreel et al.'s shadow-training logs and T4
+DistilBERT/132M-LM profiling: ResNet-18 CIFAR-100 for 100 epochs with RAM-cached/FFCV
+loaders ≈ 15 min/shadow; CIFAR-100-LT at ~40% sample count ≈ 8 min/shadow;
+Purchase-100/Adult MLPs ≈ 1.2–2.0 min/shadow; DistilBERT 4 epochs on 20K seq-128 texts ≈ 22
+min/shadow; GPT-2 Small 5 epochs on 10K seq-128 chunks ≈ 45 min/shadow18), the core
+944-run three-modality matrix totals 118.1 single-T4 GPU-hours (59.1 wall-clock hours, or
+2.46 days on 2× T4s)—using only 39.4% of a 300 GPU-hour/week allocation18.
+
+ Execution       Models /       Min / Run      Single-T4      2× T4           Priority
+ Phase &         Runs           (1× T4)        GPU-Hours      Wall-Clock      Tier
+ Workload                                                     Hours
+
+
+ 1. Vision —     64             15.0           16.0           8.0             Tier 1 (Core)
+ CIFAR-100
+ ResNet-18
+ (64
+ shadows,
+ FP16 AMP,
+ 100 ep)
+
+
+ 2. Vision —     64             8.0            8.5            4.3             Tier 1 (Core)
+ CIFAR-100
+ -LT (IF=50)
+ ResNet-18
+ (64
+ shadows,
+ FP16 AMP)
+
+
+ 3. Vision —     128            1.5            3.2            1.6             Tier 1 (Core)
+ PTQ
+ Sweeps
+ (RTN/AdaRo
+ und/BRECQ
+ ×
+ INT8/4/3/1.5
+ 8 + FP16
+ head + calib
+ ablation)
+
+
+ 4. Vision —     96             5.5            8.8            4.4             Tier 1 (Core)
+ QAT
+ ResNet-18
+(INT8/4/3 ×
+32
+shadows,
+30 ep STE
+FT)
+
+
+5. Vision —   128   12.0   25.6   12.8   Tier 1 (Core)
+Opacus
+DP-SGD
+ResNet-18-
+GN (
+
+
+× 32
+shadows)
+
+
+6. Tabular    192   1.2    3.8    1.9    Tier 1 (Core)
+—
+Purchase-1
+00
+MLP/ResNe
+t-Tab (64
+FP + 64 QAT
++ 64
+DP-SGD)
+
+
+7.            192   2.0    6.4    3.2    Tier 1 (Core)
+Tabular/De
+mo —
+Adult &
+UTKFace
+Subgroup
+Audit (64
+FP + 64 QAT
++ 64
+DP-SGD)
+
+
+8. NLP —      32    22.0   11.7   5.9    Tier 1 (Core)
+DistilBERT
+AG News &
+AG
+News-LT
+(32
+shadows,
+FP16 AMP, 4
+ep)
+
+
+9. NLP —       32    30.0    16.0   8.0   Tier 2 (High
+DistilBERT                                Value)
+PTQ &
+Opacus
+DP-SGD
+(RTN/GPTQ/
+AWQ/NF4 +
+
+
+× 16)
+
+
+10. NLP —      16    45.0    12.0   6.0   Tier 2 (High
+GPT-2                                     Value)
+Small
+(124M)
+Canary FT
++ PTQ (16
+shadows, 5
+ep +
+RTN/GPTQ/
+AWQ/NF4)
+
+
+11. Unified    All   360.0   6.0    3.0   Tier 1 (Core)
+MIA
+Scoring &
+Audits
+(Cached
+logits →
+Online/Offli
+ne LiRA,
+RMIA,
+Yeom, WB
+Grad-Norm
+, PPV,
+Onion)
+ CORE             944 runs        —                118.1           59.1 (2.46       39.4% of
+ SUITE                                                             days)            300h/wk
+ TOTAL
+
+
+
+The remaining 181.9 T4 GPU-hours of weekly headroom comfortably absorb all auxiliary
+controls without threatening the deadline: validation-accuracy-matched regularized FP16
+controls (~16–20 T4-hrs across CIFAR-100, Purchase-100, and DistilBERT), the FP16
+ResNet-18-GroupNorm control (~8 T4-hrs for 32 shadows), the Hybrid DP-SGD (                     )+
+INT4 PTQ verification (~2 T4-hrs), and 5-seed target stability replicas for flip-rate auditing
+(~5 T4-hrs), bringing the grand all-inclusive total to ~150 T4-hrs (~3.1 wall-clock days on 2× T4s,
+or 50% of weekly budget).
+Two engineering practices keep disk and runtime overhead minimal. First, cache FP32
+pre-softmax logits (N_samples, C), true-class margins, and gradient norms as
+compressed .npz arrays immediately after each shadow run rather than retaining dozens of
+heavy Transformer weights (64 ResNet-18 checkpoints occupy ~2.9 GB, whereas 32 DistilBERT
++ 16 GPT-2 checkpoints occupy ~16 GB); with logits cached, full Phase 11 MIA re-evaluations
+(matched/mismatched LiRA, RMIA, PPV, Jaccard, flip rate) run in 30–60 minutes44. Second, align
+execution strictly to the 20 December 2026 QPAIN 2027 deadline14: execute Tier 1 (Vision +
+Tabular + DistilBERT FP/PTQ, ~90 T4-hrs = 1.9 wall-clock days) on Days 1–2 (Dec 8–10); run Tier 2
+plus accuracy-matched/GroupNorm controls (~60 T4-hrs = 1.25 wall-clock days) on Days 3–4
+(Dec 11–12); execute all MIA, Onion, and theoretical scatter scripts on Day 5 (Dec 13); and
+reserve Days 6–11 (Dec 14–19) for IEEE 6-page writing, double-blind scrubbing, similarity
+screening, and PROCONF upload.
+5. IEEE QPAIN 2027 Manuscript Blueprint and
+Pre-Emptive Reviewer Defense
+5.1 Four-to-Six-Page Double-Blind Paper Architecture and
+Compliance Checklist
+
+To align tightly with IEEE QPAIN 2027 Track 02 (Data Privacy in AI and Big Data) or Track 03
+(Explainable AI and Trustworthy Intelligent Systems), the manuscript must stay strictly within
+6.0 two-column IEEE pages (including references)14:
+
+
+ Page Allocation                Manuscript Sections           Core Content & Compact
+                                                              Assets
+
+
+ Page 1 (~1.0 p)                Title, Abstract, Section I    Edge-AI quantization
+                                (Introduction)                privacy tension, Double
+                                                              Privacy Illusion thesis, and
+                                                              four crisp contributions
+                                                              mapping to Table B.
+
+
+ Page 2 (~1.5 p)                Section II (Related Work,     Positioning against
+                                0.75 p) & Section III         late-2025/2026
+                                (Logit-Margin Theory, 0.75    benchmarks (Bits for
+                                p)                            Privacy, Priv-QDNN,
+                                                              CompLeak, Kapelinski &
+                                                              Kreutz, Jebreel et al.)1;
+                                                              exact          –margin
+                                                              identity, Taylor perturbation
+                                                              bound,
+                                                              three-regime derivation,
+                                                              and subgroup/Onion
+                                                              metrics.
+
+ Page 3 (~1.5 p)                Section IV (Experimental      Compact
+                                Setup, 0.75 p) & Section      dataset/precision/DP-SGD/
+                                V-A (Main Low-FPR &           control setup table; Figure
+                                Adaptation Results, 0.75 p)   1 (Log-Scale ROC:
+                                                              Matched vs. Mismatched
+                                                              Shadows); Table I (Test
+                                                              Acc, Online/Offline LiRA
+                                                              TPR@0.1%FPR, RMIA
+                                                              TPR@0.1%FPR, WB
+                                                              Grad-Norm AUC,
+                                                              Shadow-Calibrated PPV at
+                                                                        ).
+
+
+ Page 4 (~1.5 p)                Section V-B (Iso-Utility      Figure 2 (Privacy–Utility
+                                Pareto vs. DP-SGD, 0.75 p)    Pareto: PTQ/QAT vs.
+                                & Section V-C (Subgroup       Opacus DP-SGD vs.
+                                   Disparity & Privacy Onion,       Accuracy-Matched FP16
+                                   0.75 p)                          Controls); Figure 3
+                                                                    (Subgroup Disparity
+                                                                    Heatmap + Top-1%
+                                                                    Jaccard vs. Cross-Seed
+                                                                    Flip-Rate Onion Plot) on
+                                                                    CIFAR-100-LT,
+                                                                    Adult/UTKFace, and AG
+                                                                    News-LT.
+
+
+ Page 5 (~1.25 p)                  Section V-D (Theoretical         Figure 4 (Empirical vs.
+                                   Validation & Ablations, 0.75     Analytical Logit-Margin
+                                   p) & Section VI                  Shift Scatter with    );
+                                   (Deployment Guidelines &         compact ablations on
+                                   Limitations, 0.5 p)              Decoupled FP16 Head,
+                                                                    Disjoint vs. IN-Drawn
+                                                                    Calibration Leakage, and
+                                                                    GPT-2 Canary Extraction vs.
+                                                                    Min-K%++; actionable
+                                                                    deployment rules.
+
+
+ Page 6 (~1.0 p)                   Section VII (Conclusion,         Synthesized takeaways and
+                                   0.25 p) & References (0.75       28–35 tightly curated
+                                   p)                               IEEE-format citations
+                                                                    spanning 2016–December
+                                                                    2026.
+
+Mandatory QPAIN 2027 Submission Compliance Checklist14:
+ 1.​ Double-Blind Anonymization: Remove all author names, affiliations, funding
+     acknowledgments, PDF metadata, and identifiable code links (use an anonymized
+     repository mirror for artifact sharing).
+ 2.​ Similarity Screening: Verify via Turnitin/iThenticate prior to upload that overall similarity
+     is ≤ 20% (including references and all paper contents) and single-source similarity is ≤
+     4%, writing all standard MIA/DP mathematical preliminaries in original prose16.
+ 3.​ Portal & Key Dates: Upload the final 4–6 page IEEE-template PDF via myproconf
+     (QPAIN 2027) on or before 20 December 2026 (acceptance notification: 5 February
+     2027; camera-ready and registration deadline: 20 February 2027; conference dates: 31
+     March – 3 April 2027 at CUET, Chattogram)14.
+5.2 Planned Publication Figures
+Manuscript Figure   Exact Visual Design &         Scientific Question Tested
+                    Axes
+
+
+Figure 1 (2-col)    Log-Log ROC Curves (          Tests whether INT8/INT4
+                                                  track FP16 at 0.1% FPR,
+                                          vs.
+                                                  where the INT3 cliff
+                                        ) on      emerges, and how severely
+                    CIFAR-100, Purchase-100,      naive FP16 shadows
+                    and DistilBERT/AG News;       underestimate INT4/INT3
+                    solid lines = Matched INT     leakage.
+                    shadows, dashed lines =
+                    Mismatched FP16
+                    shadows across FP16, INT8,
+                    INT4, INT3.
+
+
+Figure 2 (2-col)    Iso-Utility Privacy–Utility   Evaluates whether DP-SGD
+                    Pareto Plane (X-axis:         dominates INT4/INT3 in
+                    Held-Out Test Accuracy /      low-FPR privacy per unit
+                    Inv. Perplexity; Y-axis:      test accuracy and isolates
+                    Matched LiRA                  net quantization effects
+                    TPR@0.1%FPR, log scale)       from generic utility loss.
+                    plotting FP16,
+                    INT8/4/3/1.58b PTQ & QAT,
+                    Decoupled FP16-Head,
+                    Opacus DP-SGD (
+                                       ), and
+                    Validation-Accuracy-Mat
+                    ched FP16 Controls.
+
+
+Figure 3 (2-col)    Two-Panel Subgroup &          Quantifies whether
+                    Privacy Onion Composite:      quantization narrows or
+                    (a) Heatmap of                preserves tail/minority
+                                                  privacy disparity (      )
+                    across precisions ×           and statistically separates a
+                    subgroups (CIFAR-100-LT       Quantization Privacy Onion
+                    Many/Med/Few, Adult           shift from seed-level
+                    Race×Gender, Difficulty       ranking noise.
+                    Q1–Q4); (b) Paired bar
+                    chart of Top-1% Jaccard
+                                        vs.
+                              within-precision cross-seed
+                              baseline                .
+
+
+ Figure 4 (1-col)             Empirical vs. Analytical         \delta m(x)
+                              Logit-Margin
+                              Perturbation Scatter:
+                              X-axis = analytical
+                              first-order sensitivity
+                                                      ,
+                              Y-axis = empirical $
+
+
+5.3 Pre-Emptive Defenses Against IEEE Security and Privacy Reviewer
+Critiques
+
+
+
+ Likely Reviewer Critique                     Pre-Emptive Experimental & Analytical
+                                              Defense Built Into Blueprint
+
+
+ "How does this advance beyond Zhang          Cite both directly in Section II and Table I:
+ et al. (arXiv:2512.15335) and Fu et al.      Zhang et al. examined vision PTQ only (no
+ (Priv-QDNN, Oct 2026)?"                      QAT, no INT3, no subgroups, no DP-SGD, no
+                                              PPV, no analytical theory, no
+                                              shadow-precision ablation)1; Fu et al.
+                                              reported aggregate attack accuracy and
+                                              training-set utility (no LiRA, no 0.1% FPR, no
+                                              NLP, no INT3, no subgroups, no
+                                              accuracy-matched FP16 controls, no
+                                              theory)3. Our blueprint resolves all five blind
+                                              spots jointly.
+
+ "Lower MIA under INT3 or 1.58-bit is         Addressed head-on via
+ merely an accuracy-drop artifact, not a      Validation-Accuracy-Matched FP16
+ quantization property."                      Controls (weight decay/dropout tuned
+                                              strictly on validation splits to within ±0.5 pp
+                                                   3
+                                              of    ) and our Iso-Utility DP-SGD Pareto
+                                              benchmark—explicitly decomposing total
+                                              MIA change into utility-loss confound
+                                              versus net quantization effect.
+"DP-SGD models use GroupNorm while           Include an FP16 ResNet-18-GroupNorm
+quantized models use BatchNorm—an            control (and optionally quantize it to
+unfair baseline."                            INT4/INT3) so normalization architecture
+                                             never confounds the privacy-utility gap
+                                             between quantization and DP-SGD.
+
+
+"Did PTQ calibration leak private data or    Primary PTQ pipelines use a strictly
+violate DP post-processing?"                 disjoint unlabeled calibration set (
+                                                             ), paired with an explicit
+                                             Disjoint vs. IN-Drawn Calibration
+                                             Ablation measuring calibration-sample
+                                             leakage and documenting the
+                                             zero-private-data requirement for DP
+                                             post-processing3.
+
+"Top-1% vulnerable sets at 0.1% FPR are      Benchmark cross-precision
+noisy across seeds (Jebreel et al., PoPETs                      directly against
+2026); low Jaccard overlap could be          within-precision cross-seed overlap
+random noise."
+                                                             across          independent
+                                             target replicas, report the unbiased
+                                                                        45
+                                             decision flip rate           , and
+                                             accompany thresholded sets with
+                                             continuous Spearman rank correlation
+                                             12
+                                               .
+
+"PyTorch fake quantization diverges          Validate NLP directly on real
+from physical integer hardware kernels."     Turing-compatible Marlin W4A16
+                                             (GPTQModel) and bitsandbytes INT8/NF4
+                                             kernels138; on Vision/Tabular, cross-check
+                                             bit parity between simulated INT8 QDQ and
+                                             integer runtime execution while
+                                             acknowledging in Section VI that
+                                             INT32-accumulator rounding differences
+                                             can affect boundary-adjacent samples121.
+
+"Are 64 shadows on vision and 16–32 on       Cite Carlini et al. (2022) demonstrating
+NLP sufficient for low-FPR LiRA?"            diminishing returns beyond 64 shadows28
+                                             and pair per-example/fixed-variance LiRA28
+                                             with RMIA (ICML 2024)—demonstrated to
+                                             retain high low-FPR power with as few as
+                                            1–16 reference models36—plus Dodd et al.
+                                            (NeurIPS 2026) shadow-free proxies47.
+
+ "Bennett's high-rate i.i.d. uniform        Explicitly incorporate the second-order
+ rounding model breaks down at INT3 and     Hessian curvature term                and
+ under QAT."
+                                            conditional rounding bias                in
+                                            Section 3.2, explicitly demarcating the
+                                            high-rate breakdown boundary at ≤ 3 bits
+                                            and quantifying linear-versus-nonlinear
+                                            residuals empirically in Figure 4.
+
+Works cited
+
+ 1.​ Evaluating Post-Training Quantization via Membership Inference,
+    https://arxiv.org/html/2512.15335
+ 2.​ Revisiting Privacy Risks in Quantized Deep Neural Networks - arXiv,
+    https://arxiv.org/pdf/2610.37488
+ 3.​ Quantization is not a privacy guarantee — hawthorne No. 13,
+    https://hwtn.io/essays/t0023-quantization-privacy-guarantee
+ 4.​ Measuring Verbatim Extraction Across LLM Quantization - arXiv,
+    https://arxiv.org/pdf/2607.25451
+ 5.​ [2410.16454] Catastrophic Failure of LLM Unlearning via Quantization,
+      https://arxiv.org/abs/2410.16454
+ 6.​ Deep Learning Model Compression Exacerbates Privacy Leakage,
+      https://www.usenix.org/conference/usenixsecurity26/presentation/li-na
+ 7.​ Deep Learning Model Compression Exacerbates Privacy Leakage,
+      https://arxiv.org/html/2507.16872v1
+ 8.​ Revisiting Privacy Risks in Quantized Deep Neural Networks,
+      https://www.alphaxiv.org/abs/2610.37488
+ 9.​ https://arxiv.org/html/2609.25014
+ 10.​Revisiting Privacy Risks in Quantized Deep Neural Networks - arXiv,
+      https://arxiv.org/abs/2610.37488
+ 11.​ Revisiting Privacy Risks in Quantized Deep Neural Networks - arXiv,
+      https://arxiv.org/html/2610.37488v1
+ 12.​Revisiting the LiRA Membership Inference Attack Under Realistic,
+      https://www.researchgate.net/publication/408869566_Revisiting_the_LiRA_Memb
+      ership_Inference_Attack_Under_Realistic_Assumptions
+ 13.​The Privacy Onion Effect: Memorization is Relative - Nicholas Carlini,
+      https://nicholas.carlini.com/papers/2022_neurips_privacy_onion.pdf
+ 14.​Call for Papers | QPAIN 2027, https://qpain.org/call-for-papers
+ 15.​Announcements - QPAIN 2027, https://qpain.org/announcements
+ 16.​Submission Guidelines | QPAIN 2027, https://qpain.org/submission-guidelines
+ 17.​QPAIN 2027 | IEEE International Conference on Quantum Photonics,
+      https://qpain.org/
+18.​unknown_url
+19.​Membership Inference Attacks and Defenses in Classification Models,
+   https://arxiv.org/html/2002.12062v3
+20.​Defense against Membership Inference Attack Applying Domain,
+   https://www.scirp.net/journal/paperinformation?paperid=109497
+21.​Meta-Learning-Based Few-Shot Membership Inference Attacks,
+   https://www.mdpi.com/2079-9292/15/20/4760/pdf
+22.​Do Membership Inference Attacks Work on Large Language Models?,
+   https://www.alphaxiv.org/abs/2402.07841
+23.​WHEN DO MEMBERSHIP INFERENCE ATTACKS SUCCEED? AN,
+    https://upcommons.upc.edu/bitstreams/a661efbb-a3c8-43bc-b53d-1c9dfd096ad
+    c/download
+24.​Does int8 vs 4-bit post-training quantisation change membership,
+    https://github.com/ankushachwani/kws-quantization-privacy
+25.​White-box vs Black-box: Bayes Optimal Strategies for Membership,
+    https://scispace.com/papers/white-box-vs-black-box-bayes-optimal-strategies-f
+    or-3rk1di14s9
+26.​Membership Privacy for Machine Learning Models Through ... - arXiv,
+    https://arxiv.org/html/1906.06589v3
+27.​Membership Inference Attacks From First Principles | alphaXiv,
+    https://www.alphaxiv.org/abs/2112.03570
+28.​Membership Inference Attacks From First Principles,
+    https://www.computer.org/csdl/proceedings-article/sp/2022/131600b519/1FlQBPf
+    7ixy
+29.​Membership Inference Attacks From First Principles - arXiv,
+    https://arxiv.org/html/2112.03570v2
+30.​Exploring Privacy Threats in Fair Binary Classifiers via Membership,
+    https://ijcai.org/proceedings/2024/57
+31.​Do Membership Inference Attacks Work on Large Language Models?,
+    https://www.semanticscholar.org/paper/Do-Membership-Inference-Attacks-Work
+    -on-Large-Duan-Suri/f16c669c126c800dac38d445ddd178ffb9af5b7a
+32.​MoPe: Model Perturbation based Privacy Attacks on Language Models,
+    https://openreview.net/forum?id=8xyd9i1XLb¬eId=6pjyncv8A4
+33.​EFFICIENT CANARY DESIGN FOR PRIVACY AUDITING IN ONE RUN,
+    https://openreview.net/pdf?id=MRdrxZsxyG
+34.​Privacy Auditing with One (1) Training Run,
+    https://proceedings.neurips.cc/paper_files/paper/2023/hash/9a6f6e0d6781d1cb86
+    89192408946d73-Abstract-Conference.html
+35.​OptiFluence: Principled Design of Privacy Canaries - OpenReview,
+    https://openreview.net/attachment?id=428khNRrGI&name=pdf
+36.​Low-Cost High-Power Membership Inference Attacks,
+    https://responsiblecomputing.org/wp-content/uploads/2024/05/zarifzadehls.pdf
+37.​Low-Cost High-Power Membership Inference Attacks - GitHub,
+    https://raw.githubusercontent.com/mlresearch/v235/main/assets/zarifzadeh24a/za
+    rifzadeh24a.pdf
+38.​Impact of Dataset Properties on Membership Inference Vulnerability,
+    https://helda.helsinki.fi/bitstreams/e98a281b-0df5-4bb6-909c-8f8b03d134e5/do
+    wnload
+39.​Do Membership Inference Attacks Work on Large Language Models?,
+    https://iamgroot42.github.io/mimir.github.io/
+40.​Do Membership Inference Attacks Work on Large Language Models?,
+    https://arxiv.org/html/2402.07841v2
+41.​Blind Baselines Beat Membership Inference Attacks for Foundation,
+    https://www.computer.org/csdl/proceedings-article/spw/2025/664300a118/27k6o
+    sqE9ck
+42.​Min-K%++: Improved Baseline for Detecting Pre-Training Data from,
+    https://www.researchgate.net/publication/379541659_Min-K_Improved_Baseline_
+    for_Detecting_Pre-Training_Data_from_Large_Language_Models
+43.​Reassessing EMNLP 2024's Best Paper: Does Divergence-Based,
+    https://iclr-blogposts.github.io/2025/blog/calibrated-mia/
+44.​Revisiting the LiRA Membership Inference Attack Under Realistic,
+    https://github.com/najeebjebreel/lira_analysis
+45.​Exploring the limits of strong membership inference attacks on large,
+    https://afedercooper.info/paper/hayes2025strongmia.pdf
+46.​NeurIPS 2026 Papers, https://neurips.cc/virtual/2026/papers.html
+47.​Estimating Model-Level Membership Inference Vulnerability Without,
+    https://arxiv.org/abs/2510.19773
+48.​The Tail Tells All: Estimating Model-Level Membership Inference,
+    https://arxiv.org/pdf/2510.19773
+49.​Estimating Model-Level Membership Inference Vulnerability Without,
+    https://arxiv.org/html/2510.19773v2
+50.​Against Membership Inference Attack: Pruning is All You Need - IJCAI,
+    https://ijcai.org/proceedings/2021/0432.pdf
+51.​Against Membership Inference Attack: Pruning is All You Need - arXiv,
+    https://arxiv.org/abs/2008.13578
+52.​Membership Inference Attacks and Defenses in Neural Network,
+    https://www.usenix.org/conference/usenixsecurity22/presentation/yuan-xiaoyong
+53.​Membership Inference Attacks and Defenses in Neural Network,
+    https://arxiv.org/html/2202.03335v2
+54.​Membership Inference Attacks and Defenses in Neural Network,
+    https://github.com/Machine-Learning-Security-Lab/mia_prune
+55.​Defending Against Membership Inference Attacks on Iteratively,
+    https://www.ndss-symposium.org/wp-content/uploads/2025-90-paper.pdf
+56.​Students Parrot Their Teachers: Membership Inference on Model,
+    https://openreview.net/pdf?id=a2Yg9Za6Rb
+57.​Membership and Memorization in LLM Knowledge Distillation - arXiv,
+    https://arxiv.org/html/2508.07054v1
+58.​Membership Privacy for Machine Learning Models Through,
+    https://ojs.aaai.org/index.php/AAAI/article/view/17150
+59.​Deep Neural Network Quantization Framework for Effective Defense,
+    https://pmc.ncbi.nlm.nih.gov/articles/PMC10538103/
+60.​Charles Kowalski - Google Scholar,
+    https://scholar.google.com/citations?user=vZTRmGQAAAAJ&hl=en
+61.​Framework of CM-MIA. We use a variety of compression methods to,
+    https://www.researchgate.net/figure/Framework-of-CM-MIA-We-use-a-variety-
+    of-compression-methods-to-build-shadow-models-for_fig2_371698164
+62.​Weidong Lou's scientific contributions - ResearchGate,
+    https://www.researchgate.net/scientific-contributions/Weidong-Lou-2173313527
+63.​QL-PGD: Defense Against Membership Inference | PDF - Scribd,
+    https://www.scribd.com/document/895540436/1-s2-0-S2214212625001322-main
+64.​Deep Learning Model Compression Exacerbates Privacy Leakage,
+    https://arxiv.org/abs/2507.16872
+65.​Deep Learning Model Compression Exacerbates Privacy Leakage,
+    https://www.usenix.org/system/files/conference/usenixsecurity26/sec26_prepub_li
+    -na.pdf
+66.​Evaluating Post-Training Quantization via Membership Inference,
+    https://orbilu.uni.lu/handle/10993/67863
+67.​Evaluating Post-Training Quantization via Membership Inference,
+    https://arxiv.org/html/2512.15335v1
+68.​How Quantization Impacts Privacy Risk on LLMs for Code? - arXiv,
+    https://arxiv.org/abs/2508.00128
+69.​How Quantization Impacts Privacy Risk on LLMs for Code? - arXiv,
+    https://arxiv.org/html/2508.00128v1
+70.​GitHub - AkshaySasi/bits-and-memories: Does quantization erase,
+    https://github.com/AkshaySasi/bits-and-memories
+71.​Not All 4-bit Quantizers Are Equal: Deployment-Time Mitigation of PII,
+    https://arxiv.org/abs/2609.25014
+72.​Catastrophic Failure of LLM Unlearning via Quantization - alphaXiv,
+    https://www.alphaxiv.org/abs/2410.16454
+73.​Quantization-Induced Recovery Attacks in Machine Unlearning,
+    https://researchportal.murdoch.edu.au/view/pdfCoverPage?instCode=61MUN_IN
+    ST&filePid=13195183460007891&download=true
+74.​BFloat16 Writeback Freezing Makes LLM Unlearning Fragileto Wide,
+    https://arxiv.org/html/2611.38614v1
+75.​(PDF) BFloat16 Writeback Freezing Makes LLM Unlearning Fragile,
+    https://www.researchgate.net/publication/418588313_BFloat16_Writeback_Freezin
+    g_Makes_LLM_Unlearning_Fragile_to_Wide-Gap_Four-Bit_Quantization
+76.​[2502.06567] Membership Inference Risks in Quantized Models - arXiv,
+    https://arxiv.org/abs/2502.06567
+77.​Membership Inference Risks in Quantized Models: A Theoretical,
+    https://www.imo.universite-paris-saclay.fr/~elisabeth.gassiat/quantized.pdf
+78.​Private Inference in Quantized Models - arXiv, https://arxiv.org/html/2311.13686v1
+79.​Netanel Raviv - DBLP, https://dblp.org/pid/131/6853
+80.​On-Device Is Not Private: Measuring Membership Leakage ... - MDPI,
+    https://www.mdpi.com/2504-4990/8/10/320
+81.​Cheng-Yun King Yang - Google Scholar,
+    https://scholar.google.com/citations?user=MPu6FMYAAAAJ&hl=en
+82.​Computer Science - arXiv,
+    https://www.arxiv.org/list/cs/pastweek?skip=1191&show=1000
+83.​On the Relationship between Model Quantization and Model ... - arXiv,
+    https://arxiv.org/html/2610.00382v1
+84.​(PDF) RN-F: A Novel Approach for Mitigating Contaminated Data in,
+    https://www.researchgate.net/publication/391911597_RN-F_A_Novel_Approach_f
+    or_Mitigating_Contaminated_Data_in_Large_Language_Models
+85.​Memorization in deep learning: A survey - arXiv, https://arxiv.org/pdf/2406.03880
+86.​Trustworthy AI Must Account for Interactions - arXiv,
+    https://arxiv.org/html/2504.07170v2
+87.​On the Privacy Risks of Algorithmic Fairness - ResearchGate,
+    https://www.researchgate.net/publication/355919619_On_the_Privacy_Risks_of_Al
+    gorithmic_Fairness
+88.​(PDF) Disparate Vulnerability to Membership Inference Attacks,
+    https://www.researchgate.net/publication/356421563_Disparate_Vulnerability_to_
+    Membership_Inference_Attacks
+89.​Neil Zhenqiang Gong's Webpage,
+    https://people.duke.edu/~zg70/publications.html
+90.​Haipei Sun - dblp, https://dblp.org/pid/174/9808
+91.​PRIVACY RISKS AND MEMORIZATION OF SPURIOUS,
+    https://openreview.net/pdf?id=BZHrxFDSur
+92.​[1911.05248] What Do Compressed Deep Neural Networks Forget?,
+    https://arxiv.org/abs/1911.05248
+93.​What Do Compressed Deep Neural Networks Forget? - arXiv,
+    https://arxiv.org/html/1911.05248v3
+94.​characterising bias in compressed models - arXiv,
+    https://arxiv.org/pdf/2010.03058
+95.​arXiv:2010.03058v1 [cs.LG] 6 Oct 2020 - Samy Bengio,
+    http://bengio.abracadoudou.com/publications/pdf/hooker_2020_arxiv.pdf
+96.​Pruning has a disparate impact on model accuracy - OpenReview,
+    https://openreview.net/pdf?id=11nMVZK0WYM
+97.​Understanding the Effect of Model Compression on Social Bias in,
+    https://aclanthology.org/2023.emnlp-main.161/
+98.​Differential Privacy Has Disparate Impact on Model Accuracy,
+    https://www.cs.cornell.edu/~shmat/shmat_neurips19.pdf
+99.​OPTIFLUENCE: SCALABLE AND PRINCIPLED DESIGN,
+    https://openreview.net/pdf?id=V99zh4LmSd
+100.​ opacus.PrivacyEngine | meta-pytorch/opacus | DeepWiki,
+    https://deepwiki.com/meta-pytorch/opacus/12.1-opacus.privacyengine
+101.​ Auto DP-SGD: Dual Improvements of Privacy and Accuracy ... - arXiv,
+    https://arxiv.org/html/2312.02400v1
+102.​ Pre-Pruning and Gradient-Dropping Improve Differentially Private,
+    https://arxiv.org/pdf/2306.11754
+103.​ 【大模型基础设施工程】24：成本、合规与安全,
+   https://quant67.com/post/llm-infra/24-cost-security/24-cost-security.html
+104.​ Unlocking High-Accuracy Differentially Private Image Classification,
+   https://arxiv.org/html/2204.13650v2
+105.​ Unlocking High-Accuracy Differentially Private Image Classification,
+   https://arxiv.org/pdf/2204.13650
+106.​ Scalable & Efficient Training of Large Convolutional Neural ... - arXiv,
+   https://arxiv.org/html/2205.10683v4
+107.​ ON OPTIMAL HYPERPARAMETERS FOR DIFFEREN,
+   https://proceedings.iclr.cc/paper_files/paper/2026/file/895834beb08f2806edf3e9
+   98851ec2ff-Paper-Conference.pdf
+108.​ Differential Privacy Has Disparate Impact on Model Accuracy,
+   https://proceedings.neurips.cc/paper/2019/hash/fc0de4e0396fff257ea362983c2d
+   da5a-Abstract.html
+109.​ Jie Fu - Homepage, https://jefffffffu.github.io/
+110.​ Privacy-Aware Compression for Federated Data Analysis - arXiv,
+   https://arxiv.org/html/2203.08134v2
+111.​ Differentially Private Federated Learning via Stochastic Quantization,
+   https://arxiv.org/html/2312.05761v2
+112.​ Compression with Exact Error Distribution for Federated Learning,
+   https://proceedings.mlr.press/v238/hegazy24a/hegazy24a.pdf
+113.​ AE-Qdrop: Towards Accurate and Efficient Low-bit Post-training,
+   https://www.preprints.org/manuscript/202312.0795
+114.​ Investigating and Mitigating Effects of Quantization on Algorithmic Bias,
+   https://lup.lub.lu.se/student-papers/record/9089553/file/9089554.pdf
+115.​ Quantization Noise Power and Signal-to-quantization-noise Ratio,
+   https://www.bohrium.com/en/sciencepedia/feynman/signal_processing_and_syst
+   ems_modeling_graduate-quantization_noise_power_and_signal-to-quantization-
+   noise_ratio
+116.​ Quantization - Information Theory, IEEE Transactions on,
+   https://www.csd.uoc.gr/~hy438/lectures/Quantization.pdf
+117.​ Quantization (signal processing) - Wikipedia,
+   https://en.wikipedia.org/wiki/Quantization_(signal_processing)
+118.​ GLF-Q: Global-Local Feature-based Quantization for Vision ... - arXiv,
+   https://arxiv.org/html/2609.34564v1
+119.​ ATTENTION-AWARE POST-TRAINING QUANTIZATION - OpenReview,
+   https://openreview.net/pdf?id=0L8wZ9WRah
+120.​ Advanced PTQ - Adaround - MQBench,
+   https://mqbench.readthedocs.io/en/latest/user_guide/algorithm/advanced_ptq.ht
+   ml
+121.​ JEPA Quantization and EMA Stability,
+   https://drive.google.com/open?id=1NdZRG5FV4efMuxBHgZW0l8-s7PbZ0yPYzkR_
+   MFdb_lY
+122.​ Yijue Wang | OpenReview, https://openreview.net/profile?id=~Yijue_Wang1
+123.​ Yingjie Lao - DBLP, https://dblp.org/pid/135/9289
+124.​  Deep Neural Network Quantization Framework for Effective Defense,
+   https://pubmed.ncbi.nlm.nih.gov/37765778/
+125.​ Measuring Verbatim Extraction Across LLM Quantization - arXiv,
+   https://arxiv.org/abs/2607.25451
+126.​ Safety, Security, Privacy, and Cyber Resilience Research - MDPI,
+   https://www.mdpi.com/journal/make/sections/safety_security_privacy_and_cyber_
+   resilience
+127.​ ON THE SURPRISING EFFECTIVENESS OF A SINGLE GLOBAL,
+   https://proceedings.iclr.cc/paper_files/paper/2026/file/437d9bde2999f6e3e854e0
+   9f250261a5-Paper-Conference.pdf
+128.​ Difficulty-aware Balancing Margin Loss for Long-tailed Recognition,
+   https://arxiv.org/html/2412.15477v1
+129.​ Long-Tailed Visual Recognition via Self-Heterogeneous Integration,
+   https://cvpr.thecvf.com/virtual/2023/poster/23208
+130.​ Self-Damaging Contrastive Learning,
+   https://proceedings.mlr.press/v139/jiang21a/jiang21a.pdf
+131.​ (PDF) Membership Inference Attacks on Machine Learning: A Survey,
+   https://www.researchgate.net/publication/350088342_Membership_Inference_At
+   tacks_on_Machine_Learning_A_Survey
+132.​ TDDBENCH: A BENCHMARK FOR TRAINING DATA DETECTION,
+   https://proceedings.iclr.cc/paper_files/paper/2025/file/4db8a681ae1e58376dc6227
+   978829063-Paper-Conference.pdf
+133.​ Supervised Algorithmic Fairness in Distribution Shifts: A Survey - arXiv,
+   https://arxiv.org/html/2402.01327v3
+134.​ Measuring and Mitigating Allocation Unfairness Across the Machine,
+   https://hal.science/tel-04623248v1/file/GauravThesis.pdf
+135.​ Detecting Dynamic Backdoors in Transformer-based NLP Models,
+   https://arxiv.org/html/2409.01193v2
+136.​ Data Security in Large Language Models: Risks, Defense, and,
+   https://arxiv.org/pdf/2508.02312
+137.​ 给8B 模型配环境：从驱动到量化的最小可用清单原创 - CSDN博客,
+   https://blog.csdn.net/gitblog_00037/article/details/171946218
+138.​ Soup/docs/performance-and-quantization.md at main - GitHub,
+   https://github.com/MakazhanAlpamys/Soup/blob/main/docs/performance-and-q
+   uantization.md
+139.​ Int4WeightOnlyConfig — torchao 0.17 documentation,
+   https://docs.pytorch.org/ao/stable/api_reference/generated/torchao.quantization.I
+   nt4WeightOnlyConfig.html
+140.​ Irodori TTS v4 Large量子化版｜int4はRTX20系で動かずint8で10本検証,
+   https://bugattialpha.com/trends/irodori-tts-v4-large-quantized-rtx2070/
+141.​ GitHub - ModelCloud/GPTQModel: LLM model quantization,
+   https://github.com/modelcloud/gptqmodel
+142.​ AWQ vs GPTQ vs FP8: The Quantization Trade-Off, Measured in vLLM,
+   https://dev.to/danielsamfdo/awq-vs-gptq-vs-fp8-the-quantization-trade-off-mea
+   sured-in-vllm-1618
+143.​  Quantization · Inference engines - Learn Kernels,
+   https://learn-kernels.com/chapters/inference-engines/quantization
+144.​ 阿尔的代码屋| 全栈技术笔记- 洪绘星空,
+   https://sky.zhheo.com/u/friendlink%3Ablog_algieba12_cn
+145.​ torchao.quantization.qat - PyTorch documentation,
+   https://docs.pytorch.org/ao/stable/api_reference/api_ref_qat.html
+146.​ Quantization-Aware Training in TorchAO (II) - PyTorch,
+   https://pytorch.org/blog/quantization-aware-training-in-torchao-ii/
+147.​ (PDF) Bits for Privacy: Evaluating Post-Training Quantization via,
+   https://www.researchgate.net/publication/398805898_Bits_for_Privacy_Evaluating
+   _Post-Training_Quantization_via_Membership_Inference
+148.​ Building a text classifier with Differential Privacy - Opacus,
+   https://opacus.ai/tutorials/building_text_classifier
+149.​ GitHub - JeffffffFu/Priv-QDNN: Revisiting Privacy Risks in Quantized,
+   https://github.com/JeffffffFu/Priv-QDNN
+150.​ Comparative Performance of Monolingual and Multilingual,
+   https://www.researchgate.net/publication/397520077_Comparative_Performance
+   _of_Monolingual_and_Multilingual_Transformers_Models_in_Turkish_Text_Classific
+   ation
+151.​ TernaryLM: Memory-Efficient Language Modeling via Native 1.5-Bit,
+   https://arxiv.org/pdf/2602.07374
+

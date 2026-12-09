@@ -1,0 +1,1479 @@
+                                                        Tight Auditing of Differentially Private Machine Learning
+
+                                                           Milad Nasr1 Jamie Hayes2 Thomas Steinke1 Borja Balle2
+                                                     Florian Tramèr3 Matthew Jagielski1 Nicholas Carlini1 Andreas Terzis1
+                                                                       1 Google   2 DeepMind  3 ETHZ
+arXiv:2302.07956v1 [cs.LG] 15 Feb 2023
+
+
+
+
+                                                                Abstract                                    with the number of model parameters [6, 11], a worrying
+                                            Auditing mechanisms for differential privacy use prob-          fact given we are now firmly in the age of large models
+                                         abilistic means to empirically estimate the privacy level          with hundreds of billions of parameters.
+                                         of an algorithm. For private machine learning, existing               Fortunately, we can train models with differential
+                                         auditing mechanisms are tight: the empirical privacy es-           privacy (DP) guarantees [2, 10], which provably upper
+                                         timate (nearly) matches the algorithm’s provable privacy           bounds any privacy leakage of the training data. Private
+                                         guarantee. But these auditing techniques suffer from two           training typically uses a variant of SGD referred to as
+                                         limitations. First, they only give tight estimates under im-       Differentially Private Stochastic Gradient Descent (DP-
+                                         plausible worst-case assumptions (e.g., a fully adversarial        SGD). DP-SGD’s analysis has been conjectured to be
+                                         dataset). Second, they require thousands or millions of            overly conservative, and to provide a provable guaran-
+                                         training runs to produce non-trivial statistical estimates         tee on privacy leakage that overestimates the leakage
+                                         of the privacy leakage.                                            in practice [13]. Nasr et al. [21] partially refuted this
+                                            This work addresses both issues. We design an im-               conjecture by showing that DP-SGD’s analysis gives a
+                                         proved auditing scheme that yields tight privacy estimates         tight estimate of the empirical privacy leakage in some
+                                         for natural (not adversarially crafted) datasets—if the            worst-case regimes (that fall under the DP threat model).
+                                         adversary can see all model updates during training. Prior         However, their tightness result only holds in a narrow
+                                         auditing works rely on the same assumption, which is               and very strong adversarial model, where the adversary
+                                         permitted under the standard differential privacy threat           chooses the entire training dataset. This leads to a natural
+                                         model. This threat model is also applicable, e.g., in fed-         follow-up question:
+                                         erated learning settings. Moreover, our auditing scheme              Q1: Is DP-SGD’s privacy analysis only tight for
+                                         requires only two training runs (instead of thousands)               worst-case datasets?
+                                         to produce tight privacy estimates, by adapting recent
+                                                                                                               A further limitation of the approach of Nasr et al.—
+                                         advances in tight composition theorems for differential
+                                                                                                            and other techniques for auditing DP-SGD [12, 17, 30]—
+                                         privacy. We demonstrate the utility of our improved audit-
+                                                                                                            is the computational overhead. Differential privacy is a
+                                         ing schemes by surfacing implementation bugs in private
+                                                                                                            probabilistic guarantee, and so empirically estimating an
+                                         machine learning code that eluded prior auditing tech-
+                                                                                                            algorithm’s privacy requires computing tight probability
+                                         niques.
+                                                                                                            estimates of certain events. Existing auditing techniques
+                                                                                                            do this by running the training algorithm thousands of
+                                         1   Introduction                                                   times—which is prohibitively expensive for large models
+                                                                                                            that can cost millions of dollars to train even once. Our
+                                         Training ML models with stochastic gradient descent                second question is thus:
+                                         (SGD) is not a privacy-preserving function. There is am-
+                                                                                                              Q2: Can DP-SGD’s privacy leakage be tightly esti-
+                                         ple evidence that private information from training data
+                                                                                                              mated with a small number of training runs?
+                                         can be inferred by observing model parameters trained
+                                         with SGD or other optimizers [4, 5, 7, 20, 22, 28]. There is         In this work, we design a new auditing scheme for
+                                         also substantial evidence that this privacy risk increases         DP-SGD that resolves Q1 and Q2. Our scheme provides
+
+
+                                                                                                        1
+much tighter empirical privacy estimates compared to                 are too loose to catch the most pernicious errors [25, 30].
+prior work [12, 17, 21, 30], which match the provable pri-           We show that our improved auditing scheme can surface
+vacy leakage obtained from DP-SGD’s analysis even for                bugs that would not have been captured by prior meth-
+non-adversarially-chosen training datasets. We further               ods [12, 17, 21, 30]. We thus encourage developers of
+design methods to reduce the number of models that need              differentially private learning algorithms to incorporate
+to be trained for auditing, from tens of thousands to just           our auditing tools into their testing pipeline.
+two. Despite this massive reduction in computational
+overhead, our empirical privacy estimates remain tight.
+                                                                     2     Background
+   Our improvements over prior auditing approaches stem
+from a fairly simple insight. We observe that existing au-           We begin with a brief background on differential privacy
+diting techniques are universal: they make no assumption             (DP), private machine learning, and techniques to audit
+about the privacy mechanism. We show that “opening                   the privacy guarantees claimed under DP.
+the black box” and tailoring our scheme to the specific
+privacy mechanisms used in DP-SGD results in much
+                                                                     2.1    Differential privacy
+tighter empirical privacy estimates and with significantly
+fewer observations (i.e., training runs). Intuitively, (ε, δ)-       Differential privacy (DP) has become the gold standard
+DP—the standard formulation of DP used in DP-SGD                     method for providing algorithmic privacy [10].
+analysis—is concerned with outcomes that have probabil-
+ity O(δ) and, thus, we need many training runs to observe            Definition 1 ((ε, δ)− Differential Privacy (DP)). An al-
+such outcomes even once. However, we can make infer-                 gorithm M is said to be (ε, δ)-DP if for all sets of events
+ences about these rare outcomes from common outcomes                 S ⊆ Range(M ) and all neighboring data sets D, D0 ∈ D n
+by leveraging our knowledge about the privacy mech-                  (where D is the set of all possible data points) that differ
+anism. As an analogy, if we know that data follows a                 in one sample we have the guarantee:
+Gaussian distribution, then we could estimate the mean
+and variance from a few samples, and make inferences                          Pr[M (D) ∈ S] ≤ eε Pr[M (D0 ) ∈ S] + δ          (1)
+about the tails of the distribution without ever observing              Informally in the context of machine learning, if a
+those tails. At a technical level, we adapt existing DP au-          training algorithm M satisfies (ε, δ)-DP then an adver-
+diting techniques to Gaussian DP and functional DP [9]               sary’s ability to distinguish if M was run on D or D0 is
+which provide a more fine-grained characterisation of the            bounded by eε , and δ is the probability that this upper
+privacy leakage for specific mechanisms. We also verify              bound fails to hold.
+experimentally that our results agree with existing audit-
+ing techniques [21, 30] after sufficiently many training
+runs.                                                                Trade-off functions and functional DP. There are
+                                                                     other useful formalisms of DP. For example, functional
+   Our improved auditing scheme enables new applica-                 differential privacy ( f -DP) [9] originates from a hypoth-
+tions. First, our tight characterization of the empirical pri-       esis testing interpretation of differential privacy [14, 26],
+vacy leakage of DP-SGD unlocks the ability to directly               where an adversary aims to distinguish D from D0 given
+inspect the impact of various model and training design              the output of the privacy mechanism. Although our re-
+choices on privacy. We explore how different choices of              sults will be framed using (ε, δ)-DP, our auditing frame-
+hyperparameters, model architecture, and the assumed                 work will operate using functional DP. Consider the fol-
+attacker model impact DP-SGD’s empirical privacy leak-               lowing hypothesis testing problem, given some machine
+age.                                                                 learning model f :
+   Second, our tight and computationally efficient audit-
+ing enables us to (probabilistically) verify the correctness                     H0 : the model f is drawn from P
+of DP-SGD implementations. Indeed, implementing DP-                              H1 : the model f is drawn from Q
+SGD is notoriously difficult: subtle privacy bugs resulting
+from incorrect gradient clipping or noising are common               where P and Q are the probability distributions M (D)
+and hard to detect [1, 24, 25]. Auditing can help detect             and M (D0 ), respectively. If M is differentially private,
+such errors by showing that the implementation empir-                we can derive a bound on an adversary’s power 1 − β
+ically leaks more information than it should provably                (i.e. True Positive Rate or TPR, where β is the False
+allow. However, existing auditing tools are either too ex-           Negative Rate or Type II error) for this hypothesis test at
+pensive to run [21], or provide leakage estimates that               a significance level α (i.e. False Positive Rate, FPR, or
+
+
+                                                                 2
+Type I error). For example, (ε, δ)-DP upper-bounds the                   One of the main advantages of GDP is that composi-
+power of this hypothesis test by eε α + δ.                            tion of differential privacy guarantees becomes simple,
+   Dong et al. [9] define a trade-off function to capture             the composition of two mechanisms following
+                                                                                                             q       µ1 -GDP
+the difficulty in distinguishing the two hypotheses above             and µ2 -GDP satisfies µ-GDP with µ = µ21 + µ22 . A final
+in terms of the adversary’s type I and type II errors. Con-
+                                                                      fact that will be useful throughout the paper is that it is
+sider a rejection rule 0 ≤ φ( f ) ≤ 1 that takes as input the
+                                                                      possible to interpret µ-GDP in terms of (ε, δ)-DP:
+model f trained by the mechanism M , and which outputs
+a probability that we should reject the null hypothesis H0 .          Corollary 5 (µ-GDP to (ε, δ)-DP conversion [9]). A
+This rejection rule has type I error αφ = EP [φ] and type             mechanism is µ-GDP iff it is (ε, δ(ε))-DP for all ε ≥ 0,
+II error βφ = 1 − EQ [φ], which gives rise to the following           where:
+trade-off function:                                                                                             
+                                                                                        ε µ                   ε µ
+Definition 2 (Trade-off function [9]). For any two prob-                     δ(ε) = Φ − +          − eε Φ − −              (6)
+                                                                                        µ 2                   µ 2
+ability distributions P and Q on the same space define
+the trade-off function T (P, Q) : [0, 1] →
+                                         − [0, 1] as
+
+             T (P, Q)(α) = inf {βφ : αφ ≤ α}               (2)        2.2    Differentially Private Machine Learn-
+                                                                             ing
+where the infimum is taken over all rejection rules φ.
+                                                                      Stochastic gradient descent (SGD) can be made differ-
+   The trade-off function completely characterizes the
+                                                                      entially private through two modifications: clipping indi-
+boundary of achievable type II errors at a given sig-
+                                                                      vidual gradients to maximum Euclidean norm of C and
+nificance level α, and the optimal test is given by the
+                                                                      adding random noise to the average of a batch of gradi-
+Neyman-Pearson Lemma. For arbitrary functions f , g
+                                                                      ents; this algorithm is commonly referred to as DP-SGD.
+defined on [0, 1], we say that f ≥ g if f (α) ≥ g(α) for all
+                                                                      Intuitively, clipping bounds the individual contribution
+α ∈ [0, 1]. Then, if T (P, Q) ≥ T (P̃, Q̃), this means the dis-
+                                                                      any sample can make to the model parameters, θ, and
+tributions P and Q are harder to distinguish than P̃ and Q̃
+                                                                      adding random noise serves to obfuscate the contribu-
+at any significance level. Thus, a privacy mechanism that
+                                                                      tions of any individual example. In practice the update
+produces distributions P and Q on neighboring datasets
+                                                                      rule for DP-SGD is given as follows: let B denote a batch
+is strictly more private than one that produces distribu-
+                                                                      of examples sampled independently from a dataset D,
+tions P̃ and Q̃. Dong et al. [9] introduce the following
+                                                                      each with probability q, ` be a loss function, and η a
+formulation of differential privacy using this insight:
+                                                                      learning rate, then
+Definition 3 ( f -differential privacy ( f -DP)). Let f be a                                                                  !
+trade-off function. A mechanism M is f -DP if                                                 2       1
+                                                                         θ ← θ − η N (0, σ I) +          ∑ clipC (∇θ `(θ, z))
+                                                                                                     |B| z∈B
+                  T (M (D), M (D0 )) ≥ f                   (3)                                                                 (7)
+for all neighboring datasets D and D0 .                               where clipC (v) projects v onto the `2 ball of radius C with
+                                                                                                                 
+   Dong et al. show that (ε, δ)-DP is equivalent to f -DP                                                     C
+                                                                                    clipC (v) = v · min 1,          .
+for the following trade-off function:                                                                        kvk2
+
+    fε,δ (α) = max{0, 1 − δ − eε α, e−ε (1 − δ − α)}       (4)           When we refer to a privatized gradient, we mean the
+                                                                      gradient after it has been clipped, then averaged, and then
+  When the underlying distributions P, Q are Gaussian,                noised. To achievep (ε, δ)-DP, typically σ is typically on
+we get a special case of f -DP called Gaussian DP                     the order of Ω(q T log(1/δ)ε−1 ) [2] where T is the num-
+(GDP) [9]:                                                            ber of gradient descent iterations, but tighter bounds for a
+Definition 4 (µ-Gaussian Differential Privacy (µ-GDP)).               given σ have been found [9, 16, 19]. Each iteration of DP-
+A mechanism M is µ-GDP if                                             SGD satisfies a particular (ε, δ)-DP guarantee through
+                                                                      the subsampled Gaussian Mechanism [2]—a composi-
+T (M (D), M (D0 ))(α) ≥ Φ(Φ−1 (1 − α) − µ) , ∀α ∈ [0, 1]              tion of data subsampling and Gaussian noise addition.
+                                                    (5)               Since DP is immune to post-processing, we can com-
+for all neighboring datasets D and D0 , where Φ is the                pose this guarantee over multiple updates to reach a final
+standard normal CDF.                                                  (ε, δ)-DP guarantee.
+
+
+                                                                  3
+    Unfortunately, a naive composition—by summing the                  The adversary is also free to design D and D0 = D∪{z}
+ ε’s from each iteration—gives values of ε  104 for ac-            in any way they choose, because the privacy guarantee of
+ curate neural networks. This yields a trivial upper bound          DP must hold for any pair of neighboring datasets. The
+ of ≈ 1 on the true positive rate for the hypothesis test-          goal of the auditor/adversary is thus to design D and z
+ ing problem discussed in Section 2.1, for any reason-              in such a way that it is easy to design a distinguisher for
+ able value of α. Such a large ε thus does not guaran-              M (D) and M (D0 ).
+ tee any meaningful privacy. As a result, many works                   Nasr et al. [21] showed that εlower
+                                                                                                      emp is close to the upper
+ have proposed more sophisticated methods for analyz-               bound ε output by a DP accounting mechanism when
+ ing the composition of DP-SGD iterations, which can                D = 0/ and so the model is trained on either zero points,
+ prove much tighter values of ε < 10 for the same algo-             or one point z. That is, they designed a test where α and
+ rithm [2, 9, 16, 19].                                              β are minimized under this setting. In summary, this au-
+                                                                    diting mechanism has shown that current DP accounting
+ 2.3    Auditing DP-SGD                                             methods are nearly tight [2,9,16,19], by showing that the
+                                                                    lower bounds for ε one can find through a statistical test
+ Any differentially private algorithm M bounds an ad-               are close to the upper bound for ε given by DP accounting.
+ versary’s ability to infer if M was trained with D or D0 .         The drawback of this analysis is that it only demonstrates
+ Kairouz et al. [14] show that if M is (ε, δ)-DP then it            the analysis is tight with a worst-case dataset, D = 0,
+                                                                                                                          / and
+ defines a privacy region (a bound on an attacker’s TPR             to show this it is necessary to train the model thousands
+ and FPR) given by                                                  of times in order to find non-trivial lower bounds εlower
+                                                                                                                           emp .
+                                                                       Zanella-Béguelin et al. [30] propose a refined Bayesian
+R (ε, δ) = {(α, β) | α + eε β ≥ 1 − δ ∧ eε α + β ≥ 1 − δ ∧          approach to finding an empirical lower bound for ε
+                    α + eε β ≤ eε + δ ∧ eε α + β ≤ eε + δ}          through a non-informative prior on (α, β). Specifically,
+                                                        (8)         they define a lower bound for ε as
+
+    In other words, an (ε, δ)-DP algorithm implies a valid                                             / R (ε, δ)}
+                                                                              ε = sup{ε ∈ R>0 | (α, β) ∈                    (10)
+ region for the type I (α) and type II (β) error of any test.          From here, they define f(α,β) to be the density func-
+    The goal of a privacy audit is to design a hypothesis           tion of the posterior joint distribution of (α, β) given the
+ test that distinguishes D from D0 while minimizing α and           observed trials (found through training on M (D) and
+ β. Then, we can compute the privacy budget ε, for any              M (D0 ) multiple times). A 100(1-γ)% credible interval
+ fixed value of δ, using Equation (8) (or as we will see            [ε, ε̄] is then defined as
+ later, via other means). In practice, for many interesting                           Z Z
+                                                                                                                         γ
+ differentially private algorithms including DP-SGD, one               ε = arg max                 f(α,β) (x, y) dx dy ≤
+                                                                                 ε        R (ε,δ)                        2
+ cannot compute the minimum possible values of α and                                 Z Z                                      (11)
+ β in closed form, and so we must rely on empirical es-                                                                     γ
+                                                                       ε̄ = arg min               f(α,β) (x, y) dx dy ≥ 1 −
+ timates. This is done by designing a distinguisher that                         ε       R (ε,δ)                            2
+ predicts if mechanism M operated on D or D0 . We then                  There are number of subtle assumptions made in this
+ run the distinguishing experiment multiple times (i.e.,            approach which require unpacking. Equation (11) cannot
+ by running M multiple times to train a model on a ran-             be evaluated in closed form, and so we must approximate
+ dom choice of D or D0 ), collect these observations, and           it, and it is not clear how this approximation translates
+ compute empirical lower and upper bounds α ∈ (α, ᾱ)               into a statistically sound lower bound. Moreover, the com-
+ and β ∈ (β, β) ¯ using a binomial proportion confidence            parison between bounds found through this method and
+ interval. Nasr et al. [21] use the Clopper-Pearson method          through Clopper-Pearson may be slightly unfair, as they
+ to find ᾱ and β,¯ ultimately deriving an empirical lower          are distinct statements about uncertainty of an estimate.
+ bound to ε by appealing to Equation (8) and noting that            Nevertheless, Zanella-Béguelin et al. [30] show that their
+                                                                    method dramatically improves the tightness of the lower
+                                          1 − β¯ − δ
+                                                  
+                         1 − ᾱ − δ                                 bound estimate for ε in practice. Thus, the number of
+   εlower
+     emp  =  max    ln               , ln              ,0
+                             β¯               ᾱ                    training runs needed for the audit is also significantly
+                                                          (9)       reduced.
+    The lower bound εlower
+                         emp comes with an empirical level              In other recent work, Lu et al. [17] compute an ε lower
+ of confidence through the confidence level for ᾱ and β.   ¯       bound by replacing the Clopper-Pearson method for find-
+                                                  lower
+ Unfortunately, a high level of confidence in εemp often            ing bounds on (α, β) with the Katz-log confidence in-
+ requires thousands or millions of observations.                    terval [15], which directly bounds the ratio of binomial
+
+
+                                                                4
+proportions and empirically gives tighter estimates for            in noise addition and batch selection (i.e., the knowledge
+εlower
+ emp with fewer observations (i.e. the method requires             of when z was used in training, where D0 = D ∪ {z}).
+fewer number of models that must be trained on D and
+D0 ). However, the Katz-log method gives a confidence              White-box access with input-space canaries: The
+bound on the ratio of α to β, and it is not clear if this is       threat model above assumes the adversary can choose an
+valid for (ε, δ)-DP where the ratio would change to α−δ  β .       arbitrary gradient that is sampled into a batch of updates.
+Lu et al. set δ = 0 in their experiments, giving a lower           This may be an unrealistic capability for an adversary in
+bound for (ε, 0)-DP. Lu et al. also suggest that empirical         practice. Our second threat model removes this assump-
+privacy leakage is dataset dependent. Our work directly            tion, and instead allows adversaries access to interme-
+contradicts this claim; we argue that their observations           diate updates, but restricts them to choose an arbitrary
+were mostly due to using weaker attacks than are permit-           training sample (from which gradients are subsequently
+ted under the DP threat model. By instantiating a more             computed), rather than the ability to choose a gradient
+powerful attack our results in Section 6 show that the             directly. We refer to the training sample chosen for each
+empirical privacy leakage is close to the theoretical ε            update step as the canary sample. This setting matches
+across a range of datasets.                                        the threat model of federated learning particularly well,
+   We note that throughout this work we use the terms              where an adversary can access model updates but may
+trainer, auditor, and attacker interchangeably. The party          not always have the ability to insert arbitrary gradients
+that audits the model takes on the role of an attacker to          into the training pipeline.
+measure the empirical privacy leakage, and this involves
+training the model.                                                Black-box access: One of the most restrictive threat
+                                                                   models to conduct audits on is that of an adversary who
+3   Motivation & Threat Model                                      can only insert a training example at the beginning of
+                                                                   training, and observe the model after it has completed
+The goal of our work is to improve the efficiency of               training. In other words, the adversary does not get to
+empirical privacy estimation. This allows us to study the          observe or influence intermediate model updates. While
+gap between theoretical and practical privacy bounds.              this is the most restrictive setting from an adversarial
+And, as a practical application, auditing methods can be           perspective, it is perhaps the most realistic from a prac-
+used to validate the correctness of a DP implementation.           tical standpoint. We stress that this threat model is not
+   Our empirical privacy estimates depend upon the spe-            the typical setting analyzed in DP, which assumes inter-
+cific threat model we instantiate the test within, and as-         mediate model updates are visible to the adversary. We
+sumptions we place on the adversary. Nasr et al. [21]              choose to evaluate it because it allows us to compare how
+describe several threat models and settings for auditing           the incremental removal of adversarial access to model
+machine learning with differential privacy. We similarly           updates and gradients affects the tightness of our lower
+study multiple threat models, as there is inevitably a             bound for ε.
+trade-off between the power of the audit (with a powerful
+adversary) and generalizability of the audit to practical          4   Auditing with f -DP
+machine learning applications (where the assumptions
+we make to instantiate a powerful adversary may be un-              To audit the privacy of DP-SGD, an adversary repeat-
+realistic). We focus on three threat models in decreasing          edly runs a distinguishing attack to infer if a model’s
+order of attack power.                                             training set was either D or D0 ; by measuring the false
+                                                                   positive and false negative rates of the attack we can
+White-box access with gradient canaries: This is the               bound privacy. All prior work has used (ε, δ)-DP defini-
+main threat model considered by the DP-SGD theoret-                tion to audit the privacy parameters of the algorithm. The
+ical analysis, and matches the (implicit) threat model             limitation of this approach is that different differential
+assumed by DP. The adversary has access to the pri-                privacy mechanisms with identical (ε, δ) guarantees can
+vatized gradient and model parameters in every update              have different trade-offs between false positive and false
+step and can choose an arbitrary gradient at each update           negative rates, which are upper bounded by the trade-off
+step [4], which we refer to as a canary gradient. This             function of (ε, δ)-differential privacy. In particular, any
+canary gradient then gets included into the update with            (ε, δ)-DP guarantee corresponds to two symmetric sup-
+probability q. This mimics an adversary who has access             porting linear functions defining the trade-off between
+to all aspects of training other than the randomness used          type I and type II errors. However, any mechanism will
+
+
+                                                               5
+                              1.0                         Sampled-Gaussian                                         1.0             = 1 , = 0.25      -GDP = 0.25
+                                                          Gaussian                                                                                  ( , )-DP = 1
+                                                          Laplace                                                                                   ( , )-DP = 0.3
+                              0.8                         RandResp                                                 0.8
+                                                          ( , )-DP
+        Type II Error (FNR)
+
+
+
+
+                                                                                             Type II Error (FNR)
+                              0.6                                                                                  0.6
+                                                                                                                          = 0.3 , = 0.25
+                              0.4                                                                                  0.4
+
+                              0.2                                                                                  0.2
+
+                              0.0                                                                                  0.0
+                                    0.0   0.2     0.4      0.6       0.8   1.0                                           0.0     0.2       0.4    0.6       0.8   1.0
+                                                Type I Error (FPR)                                                                     Type I Error (FPR)
+
+Figure 1: Comparison of the trade-of functions for dif-                              Figure 2: Comparison of the privacy region of (ε, δ)-DP
+ferent DP mechanisms that satisfy (ε, δ)-DP where ε =                                vs f -DP for the Gaussian mechanism (GDP) with the
+1, δ = 10−5 . Note that the trade-off curve for the Random-                          same ε budget.
+Response mechanism overlaps with (ε, δ)-DP.
+have its own “true” trade-off curve capturing the relation-
+                                                                                     red dot in Figure 2). If we use (ε, δ)-DP to audit this
+ship between the FPR and TPR of the best possible attack
+                                                                                     mechanism we get an empirical ε of 0.3, and we might
+on the mechanism, consisting of the intersection between
+                                                                                     (incorrectly) conclude that our mechanism is not tight.
+a collection of (ε, δ(ε))-DP curves where (ε, δ(ε)) satisfy
+                                                                                     This is not because our attack is weak, but rather it is
+Corollary 5. While it is possible to audit any algorithm to
+                                                                                     because our attack has a large FNR and no attack can
+lower bound its privacy with an (ε, δ)-DP guarantee, we
+                                                                                     achieve a lower FNR from the definition of the Gaussian
+instead use an f -DP guarantee that is as close as possible
+                                                                                     mechanism (i.e, if an attack can achieve a lower FNR it
+to the true trade-off function of the mechanism. By doing
+                                                                                     violates ∼ 0.25-GDP).
+so, we can avoid any looseness that appears in converting
+between this f -DP guarantee and its collection of many
+(ε, δ)-DP guarantees.                                                                4.1    Lower Bounding f -DP With Clopper-
+   To illustrate this idea, in Figure 1 we plot the trade-                                  Pearson
+off functions for several different DP mechanisms that
+all satisfy (ε, δ)-DP where ε = 1, δ = 10−5 . Clearly, the                           Previous works use Equation (9) which describe the pre-
+achievable false positive and false negative rates by an ad-                         dictive power of an adversary auditing with (ε, δ)-DP
+versary who wants to audit a (ε, δ)-DP guarantee depends                             to compute the privacy parameters from the false pos-
+significantly on the underlying privacy mechanism.                                   itive and negative rates. However, as we have already
+   Let us now give a concrete example demonstrating the                              seen by appealing to the hypothesis testing interpreta-
+benefit of auditing by measuring the privacy region of the                           tion of DP, the predictive power of the adversary is by
+private mechanism directly, rather than focusing on the                              definition equal to the trade-off function of the privacy
+privacy region specified by (ε, δ)-DP. Suppose we want                               mechanism. Therefore, instead of using Equation (9) to
+to audit an instance of the Gaussian mechanism satisfying                            compute the privacy parameters, we can directly use the
+(1, 10−5 )-DP; Figure 2 illustrates the privacy regions of a                         trade-off function. Now by upper bounding the false pos-
+                                                                                                                                                ¯
+                                                                                     itive (α) and false negative rates (β) (referred to as ᾱ, β)
+generic private mechanism with ε = 1, δ = 10−5 and with
+a Gaussian mechanism which has an equivalent (ε, δ)-DP                               we can calculate the lower bound on the privacy of the
+guarantee (i.e, µ-GDP with µ ≈ 0.25). Now, if we want                                mechanism. Similar to the previous works [21] we can
+to audit the Gaussian mechanism by bounding (ε, δ)-                                  use the Clopper-Pearson method to compute the upper
+DP, our attack needs to have very low false positive or                              bounds on the attacker errors.
+false negative rates (corresponding to the four locations                               For example, suppose we want to audit the Gaussian
+where the GDP region and the (ε, δ)-DP region have                                   mechanism. To compute a lower bound on the privacy
+tangent borders). As a concrete example, suppose we                                  parameters of the Gaussian mechanism (i.e, µ), we have:
+are auditing this Gaussian mechanism (with ε = 1) and
+we have an attack that achieves FPR≈ 0.23 and FNR=                                                                          −1           −1 ¯
+1−FPR(e0.3 + δ) over an infinite number of trials (the                                                              µlower
+                                                                                                                     emp = Φ (1 − ᾱ) − Φ (β)                           (12)
+
+
+                                                                                 6
+   We convert this into a lower bound for ε by noticing            4.2     Lower Bounding f -DP With Bayesian
+that the lower bound µlower
+                        emp implies an upper bound on                      Estimation
+the trade-off function of the mechanism at every α. Such
+an upper bound on the trade-off function enables us to             Recently, Zanella-Béguelin et al. [30] showed it is also
+use Equation (4) at a fixed δ, to find the largest lower           possible to compute credible intervals for ε using a
+bound for ε over all α.                                            Bayesian method which can significantly reduce the num-
+                                                                   ber of observations to estimate a tight bound. Here, we
+                                                                   show it is possible to extend their approach to lower
+Improvement: Nasr et al. [21] showed DP-SGD ac-                    bound in f -DP (and then convert to a lower bound for ε).
+counting is tight for a worst case dataset (D = 0),
+                                                  / assum-
+                                                                   Definition 6 (Cumulative Distribution Function of
+ing the adversary has white-box access to all iterations
+                                                                    f (α,.̂)-DP). Let u(FPR,FNR) be the density function of
+of the training. However, they require many observations
+                                                                   the joint distribution of (FPR,FNR). The value of cumu-
+to achieve tight bounds, due to the aforementioned draw-
+                                                                   lative distribution function of f (α;.̂) evaluated at f (α; .)
+backs of auditing with (ε, δ)-DP. We re-evaluate this
+                                                                   is:
+setting using our new approach of auditing with GDP. In
+Figure 3, we compare the lower bounds found through                                Z 1− f (1−α;.) Z 1
+(ε, δ)-DP (Equation (9)) against using the Gaussian trade-             P.̂ (.) =                        u(FPR,FNR) (α, β) dα dβ   (13)
+                                                                                    f (α;.)         0
+off function and converting the Gaussian mechanism
+parameter to (ε, δ)-DP, and we inspect how these two                  Using Eq. (13), we can find an empirical lower bound
+methods compare as the adversary collects more obser-              for µ in µ-GDP, and then convert to a lower bound for
+vations from which they compute upper bounds ᾱ and                (ε, δ)-DP. As shown by Zanella-Béguelin et al. [30], us-
+¯ While, it is possible for (ε, δ)-DP audit to find a lower
+β.                                                                 ing the CDF of the private mechanism parameters given
+bound that is tight to the theoretical value for ε, this is        the attack observations of we can compute credible inter-
+only achieved when the adversary has 100 million obser-            vals over ε. As a reminder Zanella-Béguelin et al. defined
+vations. When the number of the observations is smaller            u(FPR,FNR) as follows:
+there is a non-trivial gap between the theoretical bound
+and the empirical lower bound. Comparatively, if we use            u(FPR,FNR) (α, β) :=u(FPR|FP) (α)u(FNR|FN) (β)                 (14)
+the Gaussian mechanism’s trade-off function (GDP) to                                          =Beta(α; 0.5 + FN, 0.5 + N − FN)×
+estimate a lower bound on the privacy parameter µ, and
+convert this into a bound on ε, we can achieve a tight                                         Beta(β; 0.5 + FP, 0.5 + N − FP)
+estimate even with 1,000 observations.
+                                                                      where N is the number of observations used to com-
+                                                                   pute false positive and false negative rates, and FN, FP
+                                                                   are the total number of false negative and false positives,
+Approximating the trade off function: While using
+                                                                   respectively.
+GDP to audit can give us a tight lower bound on the
+estimated privacy in worst case settings, analyzing the
+privacy cost of a complex mechanism such as DP-SGD
+(that needs both sub-sampling amplification and compo-             5     Auditing Setup
+sition over multiple update steps) is non-trivial. Dong et
+al. [9] suggest to use a Central Limit Theorem for DP to           As we have seen, the choice of framework used for audit-
+compute a closed form solution, unfortunately, this can            ing can affect the tightness of our lower bound for ε. In
+lead to significant underestimation of the privacy cost            this section, we describe our auditing procedure for each
+in general settings [16]. Therefore, to analyze DP-SGD             threat model described in Section 3, and then discuss
+we use an empirical approach called the “Privacy Loss              the effect of different attacker choices—such as attack
+Distribution (PLD)” [16] to approximate the trade-off              specific hyperparameters—have on the audit results.
+function, which computes a tight privacy cost of DP-SGD
+over multiple update steps. We refer to Koskela et al. [16]
+                                                                   5.1     Auditing Procedure
+for a detailed description of PLD, and will interact with it
+as a black-box ε = fM (δ) that for private mechanism M             As mentioned in Section 3, we consider three main threat
+and a given δ will return the exact theoretical ε. PLD does        models. For the black-box setting, we use Algorithm 1
+not have a closed-form trade-off function, in Appendix A           which trains 2T models on datasets D and D0 = D ∪
+we explain how we use PLD for auditing.                            {z} where z = (x0 , y0 ) is the differing example between
+
+
+                                                               7
+                                                                                   2.00                                                            4.0                                                            6
+                    1.0
+                                                                                   1.75                                                            3.5                                                            5
+Empirical Epsilon
+
+
+
+
+                                                               Empirical Epsilon
+
+
+
+
+                                                                                                                               Empirical Epsilon
+
+
+
+
+                                                                                                                                                                                              Empirical Epsilon
+                    0.8                                                            1.50                                                            3.0
+                                                                                   1.25                                                            2.5                                                            4
+                    0.6
+                                                                                   1.00                                                            2.0                                                            3
+                    0.4                ( , ) DP (CP)                               0.75                ( , ) DP (CP)                               1.5                ( , ) DP (CP)                               2                ( , ) DP (CP)
+                    0.2
+                                       f DP (CP)                                   0.50                f DP (CP)                                   1.0                f DP (CP)                                                    f DP (CP)
+                                       Upper bound                                 0.25                Upper bound                                 0.5                Upper bound                                 1                Upper bound
+                    0.0   103    104   105   106   107   108
+                                                                                   0.00    103   104   105   106   107   108
+                                                                                                                                                   0.0   103    104   105   106   107   108
+                                                                                                                                                                                                                  0   103   104   105   106   107   108
+                          Number of observations                                          Number of observations                                         Number of observations                                       Number of observations
+                                (a) ε = 1                                                    (b) ε = 2                                                         (c) ε = 4                                                    (d) ε = 6
+
+Figure 3: Comparison of the (ε, δ)-DP definition to audit DP-SGD compared to using f -DP of Gaussian mechanism
+both converted in (ε, δ)-DP and lower bounded using Clopper Pearson (20 independent runs, δ = 10−5 ).
+
+
+D and D0 , which we refer to as the canary. Then the                                                                                               again refer to as an observation). The goal of the adver-
+auditor evaluates the loss on the canary example of each                                                                                           sary is to determine whether a batch was drawn from D
+model trained on D and D0 ; using this set of losses, the                                                                                          or D0 . At the end of each run of the algorithm, the trainer
+auditor chooses a decision threshold and computes α and                                                                                            produces 2T observations, two for each update, and a
+β. We refer to the statistics collected by the adversary as                                                                                        fully trained model with parameters θ.
+observations.                                                                                                                                         In Algorithm 2, we consider different sampling rates
+                                                                                                                                                   for the canary example and normal training examples
+Algorithm 1 Black-box auditing for DP-SGD                                                                                                          to allow the model trainer to evaluate the mechanism at
+           Args: training dataset D, loss function l, canary input (x0 , y0 ), num-                                                                different sampling rates. If the trainer sets qc = 1, the
+           ber of observations T                                                                                                                   canary is selected in all iterations, and the audit focuses
+           Observations: O ← {}, O0 ← {}                                                                                                           on the privacy mechanism without data sub-sampling.
+           for t ∈ {T } do
+               θ ← DP-SGD on Dataset D
+                                                                                                                                                   This modification allows us to identify bugs in DP-SGD
+               θ0 ← DP-SGD on Dataset D ∪ (x0 , y0 )                                                                                               that are not due to batch sampling.
+               O [t] ← l(θ, (x0 , y0 ))                                                                                                               After collecting observations from a model trained
+               O 0 [t] ← l(θ0 , (x0 , y0 ))                                                                                                        on either dataset D or D0 , they can be compared with a
+           end for
+                   return θ , O, O0                                                                                                                threshold to compute true and false positive rates. Next,
+                                                                                                                                                   we will focus on considerations for choosing an appro-
+                                                                                                                                                   priate threshold and their effects on the auditing process.
+   In the white-box setting, the adversary can observe                                                                                             We will also discuss other important factors in the audit-
+model parameters at each update step. We summarize                                                                                                 ing process, such as canary selection strategies and the
+the approach used for auditing in a white-box setting                                                                                              sampling rate qc .
+in Algorithm 2, using either canary gradients or canary
+inputs as described in Section 3. At each iteration of
+DP-SGD, the trainer independently samples two batches                                                                                              5.2         Choosing a Decision Threshold
+of data, B and B0 . In the White-box access with Input
+                                                                                                                                                   The output of Algorithm 1 or Algorithm 2 is a set of obser-
+Space Canaries threat model, the trainer creates a canary
+                                                                                                                                                   vations, with canaries {o01 , o02 , . . . , o0T }, and a set without
+sample and adds it to B0 with probability qc .
+                                                                                                                                                   canaries, {o1 , o2 , . . . , oT }. To compute our attack’s FNR
+   In the White-box access with Gradient Canaries threat
+                                                                                                                                                   and FPR, we must first choose a decision threshold to
+model, the trainer computes the batch of per-example
+                                                                                                                                                   distinguish between observations from the observation
+gradients for B and B0 and adds a canary gradient into B0
+                                                                                                                                                   space without the canary, O , or the observation space
+with probability qc . Batch B has been sampled from the
+                                                                                                                                                   with canaries O 0 .
+original dataset D, while B0 has been sampled from a mod-
+                                                                                                                                                      In the white-box threat model, our observation is
+ified dataset D0 . In both threat models, after the canary is
+added, DP-SGD proceeds as normal, clipping, aggregat-                                                                                              o = hg0 , ∇[t]i
+                                                                                                                                                             g and o0 = hg0 , ∇        g0 [t]i, where g0 is the canary
+
+ing, and noising the gradient sums. For each batch, the                                                                                            gradient, ∇[t]
+                                                                                                                                                              g is the privatized gradient over a batch B,
+trainer computes the dot product between the privatized                                                                                            and ∇ [t] is the privatized gradient over a batch B0 . By
+                                                                                                                                                        g0
+
+gradient sum and the canary gradient (or the gradient                                                                                              construction, we expect g0 to be orthogonal to any other
+from the canary input), resulting in a score (which we                                                                                             gradient g in the batch, hg0 , gi = 0. In practice, the clip-
+
+
+                                                                                                                               8
+Algorithm 2 White-box auditing for DP-SGD with gra-                                               4    f-DP (CP)
+dient or input space canaries                                                                          ( , )-DP (CP)
+                                                                                                       Upper bound
+
+
+
+
+                                                                              Empirical Epsilon
+  Args: training dataset D, sampling rate q, learning rate η, noise                               3
+  scale σ, gradient norm clip C, loss function l, canary gradient g0 ,
+  canary input (x0 , y0 ), canary sampling rate qc , function clip that                           2
+  clips vectors to max norm C, number of observations T , number of
+                                                                                                  1
+  training iterations τ.
+  Observations: O ← {}, O0 ← {}                                                                   0
+  Trained Models: Θ ← {}                                                                                 4             2           0            2   4
+  t ←0                                                                                                                     Decision threshold
+  while t ≤ T do
+      Initiate θ randomly                                                     Figure 4: An example comparison between f -DP and
+      for τ iterations do
+          Bt ← sample instances from dataset D with prob q                    (ε, δ)-DP with Clopper-Pearson lower bounds for 5,000
+          Bt0 ← sample instances from dataset D with prob q                   observations. The lower bound found through GDP are
+          ∇[t] ← ~0                                                           approximately the same for any decision threshold within
+          for all (x, y) ∈ Bt do                                              the observation’s support, whereas the (ε, δ)-DP with
+                ∇[t] ← ∇[t] + clip(∇θ (l(x, y)))
+          end for
+                                                                              Clopper-Pearson lower bound varies dramatically. We
+           g ← ∇[t] + N (0, σ2 I)
+          ∇[t]                                                                also visualize observations when the canary was and
+          ∇0 [t] ← ~0                                                         wasn’t included in training as histograms.
+          for all (x, y) ∈ Bt0 do
+                ∇0 [t] ← ∇0 [t] + clip(∇θ (l(x, y)))
+          end for
+          ∇g0 [t] ← ∇0 [t] + N (0, σ2 I)                                      compute the lower bound on, the bound is technically not
+          g0 ← canary gradient or g0 ← clip(∇θ (l(x0 , y0 )))                 valid. However, it has become common to report lower
+          ∇g0 [t] ← ∇  0 [t] + g0 with prob q o.w. ∇
+                       g                     c
+                                                   g 0 [t] +~0                bounds on the same set of observations that one uses to
+                       0
+          O[t] ← hg , ∇[t]i
+                          g                                                   find an optimal decision threshold [18, 30], and so for
+          O0 [t] ← hg0 , ∇  g0 [t]i                                           each method we will find the threshold that maximizes
+          θ ← θ − η∇[t]  g                                                    the reported lower bound. We stress that for GDP, any
+          t = t +1                                                            decision threshold will be equally likely to maximize the
+      end for
+      Θ = Θ + {θ}
+                                                                              lower bound with a sufficient number of observations;
+  end while                                                                   this is not true of (ε, δ)-DP. We discuss this further in
+  return Θ , O, O0                                                            Appendix C.1.
+                                                                                 Next, we discuss how to construct the canary point
+                                                                              (either gradient or sample) used in auditing.
+ping norm and batch size are known to the adversary
+and so we can re-scale and normalize the set of obser-                        5.3                     Canary Type
+vations such that O = N (0, σ2 I) and O 0 = N (1, σ2 I),
+meaning that in expectation o and o0 are sampled from                         The strength of our bound depends on being able to distin-
+Gaussians with zero and unit mean, respectively. Thus,                        guish samples from O and O 0 . In turn, this means crafting
+the attacker’s goal is to distinguish observations sampled                    canaries that maximize distinguishability.
+from N (0, σ2 I) and N (1, σ2 I) – we note that this is ex-                      In the White-box access with Gradient Canaries threat
+actly the same hypothesis testing problem considered in                       model, we use what we refer to as a Dirac canary gradi-
+GDP. A benefit of auditing with qc = 1 and GDP is that                        ent; a gradient with zeros everywhere except at a single
+the lower bounds we derive with GDP are agnostic to our                       index in the gradient vector, where we set its value to
+choice of decision threshold used to compute type I and                       the clipping norm C. We compare this choice with other
+type II errors (in the limit of number of observations),                      possibilities in Appendix C.2.
+while this is not true for (ε, δ)-DP. This is due to the                         In the White-box access with Input Space Canaries
+perfect match between the GDP analysis and the true                           threat model, we design a new attack that crafts an input
+privacy of the Gaussian mechanism. Figure 4 shows the                         for given model parameters. We evaluate four different
+result that different choices of threshold have on auditing                   canary strategies: (1) a random sample from the dataset
+using either GDP or (ε, δ)-DP. As we can see, auditing                        distribution with a wrong label, (2) using a blank sample,
+using (ε, δ)-DP is much more sensitive to the decision                        (3) an adversarial example, and (4) and our new canary
+threshold compared to GDP. Note that if thresholds we                         crafting approach given in Algorithm 3 and discussed
+use are found using the same observation data that we                         in Appendix C.3. In the black-box threat model, we con-
+
+
+                                                                          9
+Algorithm 3 Input canary generation in white-box set-                                                              1.0
+ting                                                                                                                                    Observations
+                                                                                                                                        GDP
+   Args: In-distribution dataset D, model loss function l, model param-                                            0.8                  PLD
+
+
+
+
+                                                                                             Type II Error (FNR)
+   eters θ, T crafting steps, η step size
+            1
+  ~gdist = |D| ∑(xi ,yi )∈D ∇l(θ, (xi , yi ))                                                                      0.6
+                   ∇l(θ,(x,y)).~gdist
+  ladv (x, y) = | |∇l(θ,(x,y))||~
+                                g ||
+                               dist                                                                                0.4
+         $
+  (x, y) ← D
+  for t ∈ {T } do
+                                                                                                                   0.2
+       x = x − η∇ladv (x, y)
+  end for
+                                                                                                                   0.0
+         return (x, y)
+                                                                                                                         0.00 0.25 0.50 0.75 1.00
+                                                                                                                               Type I Error (FPR)
+
+                                                                               Figure 5: PLD or GDP analysis does not describe the
+sider a similar range of canary types, which are detailed                      achievable error rate from a sub-sampled Gaussian mech-
+in Section 6.4.                                                                anism.
+
+
+5.4     Canary Sampling Rate (qc )                                             5.5     From Step-wise to End-to-end Audit-
+                                                                                       ing
+The analysis of the sub-sampling mechanism in the worst
+case is tight using PLD/ f -DP [16]. From Figure 12, we
+see that when qc = 1, the observations closely match                              Our white-box audit observes each step of DP-SGD.
+the theoretical FPR-FNR trade-off. Instead, in Figure 5                        As such, we generate privacy lower bounds for individual
+we audit a sub-sampled Gaussian mechanism with sam-                            steps. We convert these into a privacy lower bound for
+pling rate of qc = 14 , setting σ2 = 0.3 and the number of                     the end-to-end training procedure by appealing to tight
+collected observations to 10,000. This figure plots the                        composition results. For instance, if we assume that each
+FPR-FNR curve predicted by using the PLD account-                              step is tightly characterized by Gaussian DP, then the
+ing and also GDP accounting with an equivalent ε with                          tightness of Gaussian DP composition allows us to in-
+δ = 10−5 , and compares it to the empirical curve found                        fer that the end-to-end training procedure is also tightly
+through auditing this sub-sampled Gaussian mechanism.                          characterized by Gaussian DP and that we can sum up
+Clearly, both PLD and GDP upper bounds the observed                            the privacy parameters. In other words, if the privacy loss
+FPR-FNR curve, but tends to overestimate the trade-off                         distribution of one step is Gaussian, then the privacy loss
+between FPR and FNR, particularly at higher false pos-                         distribution of the end-to-end procedure is also Gaussian;
+itive rates [9]. This suggests that to accurately audit a                      this is because composition simply adds/convolves the
+sub-sampled privacy-preserving mechanism, it may be                            privacy losses. Given a lower bound for a single step of
+necessary to use attacks with more precise false posi-                         DP-SGD, εlower
+                                                                                           emp (δ), we find a Gaussian noise scale σ that
+tive rates and optimal thresholds in order to achieve tight                    corresponds to this (ε, δ)-DP guarantee. The we compose
+bounds. As mentioned in Section 5.2 (and expanded upon                         the corresponding Gaussian DP guarantees to obtain our
+in Appendix C.1) by using qc = 1 (and a sufficient num-                        final estimate.
+ber of observations) we do not need to find the optimal                           In DP-SGD, there is also subsampling. That is, we
+threshold, as the lower bound found using GDP auditing                         must account for the randomness of the batch selection.
+is threshold agnostic, and any threshold will results in                       In this case, the privacy is not tightly characterized by
+tight auditing (which ensures a valid confidence interval                      Gaussian DP.1 However, it can be characterized by a
+and lower bound).                                                              more general f -DP guarantee and then we can use PLD
+   When using auditing to debug an implementation of                           to compose over the number of update steps. In Section 6,
+DP-SGD, we focus on the auditing of the privacy mech-                          we show that this method of conversion gives empirical
+anism itself, rather than the sub-sampling process. We                         estimates for ε that are close to the end-to-end theoretical
+therefore set qc = 1 throughout most of the experiments                        ε value. We note that a similar idea has been explored by
+in Section 6. However, we will experiment with the sub-                        Maddock et al. [18].
+sampled Gaussian mechanism (qc < 1) in the black-box                              1 Although it is not tightly characterized by Gaussian DP, a subsam-
+threat model, where we are more focused on effect of the                       pled Gaussian can be approximated by Gaussian DP. In practice, this
+threat model on privacy leakage rather than debugging to                       approximation yields conservative estimates of the final (ε, δ)-DP guar-
+check if an implementation of DP-SGD is correct.                               antee. Hence this would also be an acceptable auditing methodology.
+
+
+                                                                          10
+6     Experiments                                                                   f-DP (ZB)
+                                                                                    f-DP (CP)
+We now evaluate the performance of our proposed audit-
+ing technique. We first demonstrate that auditing with                      ( , )-DP (ZB)
+ f -DP gives a tight bound on privacy leakage. After this,                       -DP (Katz)
+we show that tight auditing can be used for a multitude                     ( , )-DP (CP)                                                     Upper bound
+of purposes, such as investigating if certain choices of                                        0        1    2      3     4      5    6         7       8
+training hyperparameters lead to more or less privacy                                                                Empirical Epsilon
+leakage, and debugging implementations of DP-SGD.
+                                                                   Figure 6: Auditing with f -DP provides the strongest
+                                                                   lower bounds with theoretical upper bound ε = 8 on
+6.1    Experiment Setup                                            CIFAR-10.
+                                                                   Table 1: Comparison of the empirical lower bounds on
+We experiment with two commonly used datasets in the
+                                                                   epsilon with 95% (confidence or credible interval), where
+privacy literature: CIFAR-10 (with Wide ResNet (WRN-
+                                                                   the adversary has access to every intermediate model and
+16) [29] and ConvNet architectures) and Purchase. In
+                                                                   the adversary can insert a canary gradient vector (white-
+addition we also evaluate our experiment on a randomly
+                                                                   box setting). We include results on a Random dataset—
+initialized dataset. In Appendix B we describe the hy-
+                                                                   random pixels and labels—of the same cardinality as
+perparameters and details used to train models. Unless
+                                                                   CIFAR-10.
+otherwise stated, all lower bounds are given with a 95%
+confidence (Clopper-Pearson as in Nasr et al. [21]) / cred-        Lower Bounding       Theoretical ε    CIFAR-10 WRN-16   CIFAR-10 ConvNet   Purchase   Random WRN-16
+
+ible interval (Zanella-Béguelin et al. [30]), and we audit                                           1
+                                                                                                     4
+                                                                                                                    0.75
+                                                                                                                    3.40
+                                                                                                                                       0.77
+                                                                                                                                       3.34
+                                                                                                                                                  0.78
+                                                                                                                                                  3.54
+                                                                                                                                                                  0.74
+                                                                                                                                                                  3.14
+                                                                   f -DP (CP)
+in the White-box access with Gradient Canaries threat                                                8
+                                                                                                    16
+                                                                                                                    5.80
+                                                                                                                   11.14
+                                                                                                                                       6.12
+                                                                                                                                      12.08
+                                                                                                                                                  6.40
+                                                                                                                                                 12.42
+                                                                                                                                                                  7.14
+                                                                                                                                                                 13.14
+model using Algorithm 2.                                                                             1              0.95               0.94       0.89            0.90
+                                                                                                     4              3.73               3.80       3.60            3.52
+Terminology: We describe below the approaches we                   f -DP (ZB)
+                                                                                                     8              7.09               7.12       6.94            7.12
+                                                                                                    16             13.95              13.80      13.80           15.14
+use to compute lower bounds; our work introduces the                                                 1              0.41               0.45       0.36            0.35
+                                                                                                     4              1.37               1.80       1.65            1.14
+ f -DP strategies. f -DP (CP): using the trade-off func-           (ε, δ)-DP (CP)
+                                                                                                     8              3.63               3.85       3.25            4.09
+                                                                                                    16              5.25               6.22       6.34            6.96
+tion of the privacy mechanism with Clopper-Pearson.
+                                                                                                     1              0.62               0.62       0.57            0.61
+When we do not have the exact trade-off function (e.g, if          (ε, δ)-DP (ZB)
+                                                                                                     4              2.65               2.69       2.45            2.75
+                                                                                                     8              5.07               5.15       4.65            5.09
+there are multiple composition of sub-sampled Gaussian                                              16              5.25               6.22       6.34            6.96
+                                                                                                     1              0.49               0.51       0.46            0.41
+mechanisms) we use approximated trade-off function of                                                4              1.65               1.95       2.05            2.14
+                                                                   ε−DP (Katz)
+                                                                                                     8              4.17               3.95       4.24            4.15
+the privacy mechanism from PLD accounting and Al-                                                   16              7.52               7.63       7.69            8.01
+gorithm 4.(ε, δ)-DP (CP) [12, 21]: using the (ε, δ)-DP
+(Equation (4)) trade-off function with Clopper-Pearson.
+ f -DP (ZB) and (ε, δ)-DP (ZB) are similar to f -DP (CP)           dients (e.g., they achieved an empirical ε lower bound of
+and (ε, δ)-DP (CP), however, we use the Bayesian esti-             < 1 with a theoretical ε of 8 on CIFAR-10).
+mation approach (Section 4.2) to compute lower bounds
+                                                                      We first demonstrate that by auditing with f -DP, we
+instead of Clopper-Pearson. (ε, δ)-DP (ZB) is equiva-
+                                                                   can now compute strong lower bounds with the stan-
+lent to the approach used by Zanella-Béguelin et al. [30].
+                                                                   dard CIFAR-10 training set, where we train and audit a
+ε−DP (Katz) [17] audits ε−DP with the Katz log confi-
+                                                                   model with 79% test accuracy at (ε = 8, δ = 10−5 )-DP.
+dence interval.
+                                                                   We evaluate and compare our auditing technique against
+                                                                   the state-of-the-art auditing methods of Zanella-Béguelin
+6.2    (Almost) Tight Auditing of DP-SGD                           et al. [30] and Lu et al. [17]. Results are given in Fig-
+       For Natural Datasets Using f -DP                            ure 6, where we report the average lower bound found
+                                                                   over ten independent executions of the experiment along
+Nasr et al. [21] showed that DP-SGD is tight with worst-           with standard deviation, and the theoretical upper bound
+case training sets; however, they observed a noticeable            for ε given by the privacy accountant. Regardless of if we
+gap between the empirically estimated lower bound and              use Zanella-Béguelin et al.’s method for finding credible
+theoretic upper bound for ε when they replace these                intervals, or use the Clopper-Pearson confidence inter-
+worst-case datasets with datasets commonly used for                val, the main gain in estimating ε comes from auditing
+DP-SGD benchmarking, even when the adversary has                   with f -DP. Auditing with f -DP is almost tight, while the
+white-box access to the model and can insert canary gra-           strongest upper bound from prior work is ∼ 5.
+
+
+                                                              11
+   Our method of auditing with f -DP gives a tight anal-                   f-DP (ZB)
+ysis for privacy leakage for both small and large ε and
+                                                                           f-DP (CP)
+across different datasets (CIFAR-10, Purchase, and a Ran-
+                                                                       ( , )-DP (ZB)
+dom dataset—random pixels and labels—of the same car-
+dinality as CIFAR-10). The results, reported in Table 1,                  -DP (Katz)
+show that our approach does not require the use of a                   ( , )-DP (CP)                           Claimed upper bound
+worst-case dataset to achieve tight estimation of the pri-                             0   5   10   15 20 25 30           35    40
+vacy parameters. Lu et al. [17] hypothesize that privacy                                             Empirical Epsilon
+is dataset dependent even in a white-box setting, how-            Figure 7: Clipping after gradient averaging bug. We plot
+ever, our experiments contradict this hypothesis. Given           the lower bound for ε we can find with each auditing
+that our results show that tight lower bounds are largely         technique when the implementation clips the gradient
+independent of the choice of dataset if the adversary au-         after averaging in a batch, and so is not (ε, δ)-DP with the
+dits in a white-box threat model with canary gradients,           claimed ε = 1.27. All methods are able to detect a viola-
+our remaining experiments will focus primarily on the             tion but only f -DP auditing can show the implementation
+CIFAR-10 dataset unless stated otherwise.                         is completely broken, as we can show ε > 35.
+   We next demonstrate that auditing with f -DP can be
+useful for detecting implementations of DP-SGD that               Violation 1: Clipping after gradient averaging. In
+violate the purported upper bound for ε. As discussed             DP-SGD, individual gradients must be clipped to a max-
+previously, we will concentrate on violations that are not        imum norm C before aggregation. If the order of these
+directly caused by sub-sampling, and so our experiments           operations is reversed, clipping after aggregation, then
+will audit the Gaussian mechanism without composition             the model will not be (ε, δ)-DP. In Figure 7, we see all
+or sub-sampling, for which we will use the exact trade-           auditing methods are able to identify a violation as the
+off function (GDP instead of the PLD approximation                lower bound found is much larger than the reported upper
+detailed in Section 4.1).                                         bound. However, one may still incorrectly assume that
+                                                                  the implementation retains some privacy if we do not
+                                                                  audit with f -DP, as the best lower bound we can find is
+6.3    Auditing and Debugging DP-SGD Im-                          < 10. By auditing with f -DP, it becomes clear that the
+       plementations                                              implementation is completely broken.
+
+Implementing DP-SGD correctly is notoriously diffi-
+cult. Auditing can help identify issues of correctness, as
+demonstrated by Tramèr et al. [24] who used black-box             Violation 2: Biased noise sampling. At every step of
+auditing to show the DP-SGD implementation proposed               DP-SGD, random Gaussian noise must be added to gra-
+by Stevens et al. [23] was incorrect and reported a much          dients. If the noise is not randomly sampled then the
+lower value of ε than its true privacy leakage.                   model will not be (ε, δ)-DP. In practice, we generate a
+    We investigate how easily our method of auditing with         Gaussian noise sample by seeding a random number gen-
+ f -DP can detect incorrect implementations of DP-SGD             erator. We train a model where the seed can only take on
+compared to prior work on CIFAR-10. The upper bound               100 different possible values, meaning there are only 100
+for ε claimed by each DP-SGD implementation through-              different possible Gaussian noise vectors. It may seem
+out the following experiments is 1.27. For all experiments        that this is a rather contrived example of a DP-SGD bug,
+in this section we audit a step of DP-SGD, that is, we do         but a similar error appeared in the JAX canonical exam-
+not convert our lower bounds into a guarantee of the ε            ple of how to implement DP-SGD, where a random seed
+reported after composing across all training steps with           was re-used when adding noise to different sets of model
+PLD. We do this because even if we were to report a               parameters [1].
+lower bound on the final value of ε (via finding a lower             Results are shown in Figure 8. We can detect vio-
+bound for a step of DP-SGD and composing with the                 lations when auditing with f -DP; the auditing method
+(almost) lossless PLD), there will be bugs that cannot be         introduced by Lu et al. [17] also successfully detects
+captured by this auditing method. For example, a bug that         the bug. However, auditing with (ε, δ)-DP directly, ei-
+is caused by implementing a biased sub-sampling method            ther using Clopper-Pearson or the method proposed by
+from the training dataset will likely not be captured by          Zanella-Béguelin et al. was not able to identify a viola-
+our audit.                                                        tion of the claimed upper bound.
+
+
+                                                             12
+                      f-DP (ZB)
+                                                                                                                                     6.4    Investigating Privacy Leakage with
+           -DP (Katz)                                                                                                                       Tight Auditing
+                        f-DP (CP)                                                                                                    In this section, we expand our analysis to examine the
+     ( , )-DP (ZB)                                                                                                                   impact of various settings and parameters on privacy
+     ( , )-DP (CP)                                                                                   Claimed upper bound             leakage.
+                                                   0.0         0.5     1.0      1.5 2.0 2.5 3.0                   3.5     4.0
+                                                                                 Empirical Epsilon
+                                                                                                                                     Is there a difference between auditing in gradient
+Figure 8: Biased noise bug. The Gaussian noise used to                                                                               and input space? Auditing with gradient canaries can
+privatize gradients in DP-SGD is not sampled randomly.                                                                               be useful in specific contexts, such as in federated learn-
+Both f -DP and Lu et al. detect this implementation issue                                                                            ing or when debugging a model. However, in most cases,
+while auditing with (ε, δ)-DP fails to detect the issue.                                                                             practitioners are more concerned with understanding the
+                                                                                                                                     effect of a single input space example on the model. This
+                                         2.25
+                                                                                                                                     is because this setting more closely measures the pri-
+                                                       f-DP (ZB)          f-DP (CP)
+                                         2.00            -DP (Katz)       Claimed upper bound                                        vacy leakage that could be experienced by a worst-case
+                                                       ( , )-DP (ZB)      True upper bound
+       Empirical Epsilon (lower bound)
+
+
+
+
+                                         1.75          ( , )-DP (CP)                                                                 training example.
+                                         1.50                                                                                           To evaluate how privacy leakage could change by re-
+                                         1.25
+                                         1.00
+                                                                                                                                     moving the ability to insert a canary gradient, we run
+                                         0.75                                                                                        experiments in the White-box access with Input Space
+                                         0.50                                                                                        Canaries threat model, as described in Section 3. In par-
+                                         0.25                                                                                        ticular, we use Algorithm 3 to create the canaries. Note
+                                                1.39          1.39      1.40         1.43          1.58    1.77    2.17
+                                                                       Theoretical Epsilon (upper bound)
+                                                                                                                                     that for this experiment we only use the first 250 itera-
+Figure 9: Incorrect noise scale bug. We measure how                                                                                  tions of DP-SGD to collect observations and estimate
+quickly each auditing method can detect a violation of                                                                               the per-step ε lower bound. We found that, in this threat
+the purported upper bound of ε = 1.27 when the scale of                                                                              model, the first few hundred iterations of DP-SGD leaks
+noise we add to gradients is incorrectly set.                                                                                        more privacy than the entire training run; in other words,
+                                                                                                                                     the lower bound we compute using the first 250 steps is
+Violation 3: Noise scale is too small. The value of ε                                                                                larger than the lower bound we compute over the entire
+is inversely proportional to the scale of noise we add to                                                                            training run (2,500 update steps). In general, we find
+gradients. As we decrease the scale of noise, ε increases.                                                                           that auditing in the input space becomes weaker if the
+The third bug we investigate is when the noise scale we                                                                              observations are collected from updates towards the end
+add is unexpectedly smaller than the target scale we set.                                                                            of training. We discuss this further in Appendix D.1.
+This bug often arises because the the sensitivity (clip-                                                                                As shown in Figure 10, even if the attacker can only
+ping value) needs to calibrated to the batch size in order                                                                           insert canary samples (rather than gradients), we can com-
+to compute the correct noise scale, and this is easy to                                                                              pute tight bounds for ε < 10. We also observe that the
+get wrong (c.f. Tramèr et al. [24]). For example, in set-                                                                            choice of the model architecture has an impact on audit-
+tings where gradient computations are distributed across                                                                             ing in input space. Specifically, we can get an (almost)
+multiple machines, we could incorrectly add noise to                                                                                 tight lower bound when using Wide Resnet architecture
+the average gradient found on each machine, and then                                                                                 regardless of the datasets. Moreover, when we compare
+aggregate.                                                                                                                           the CIFAR-10 dataset results between Wide Resnet and
+                                                                                                                                     ConvNet models, we see a large gap which further em-
+   We train models with decreasing scales of noise, im-
+                                                                                                                                     phasizes the significance of the model architecture on
+plying larger values of ε than the claimed upper bound.
+                                                                                                                                     privacy leakage.
+Results are shown in Figure 9, where we find auditing
+with f -DP closely follows the true upper bound, mean-
+ing we can detect a violation to reported ε = 1.27 when                                                                              Does clipping alone help? It has been conjectured that
+the true value is ε = 1.57. Auditing with (ε, δ)-DP di-                                                                              clipping individual gradients can provide some privacy
+rectly, either using Clopper-Pearson, Lu et al. [17], or                                                                             even without adding noise [5]. Technically, these mod-
+the method proposed by Zanella-Béguelin et al. does not                                                                              els are not differentially private but we can measure the
+successfully identify a violation of the claimed upper                                                                               privacy that clipping provides by computing an ε lower
+bound, even when the true upper bound for ε is as large                                                                              bound. Of course, it doesn’t make sense to audit clipping
+as 2.17.                                                                                                                             alone in a white-box access threat model; no noise is
+
+
+                                                                                                                                13
+                     20             Theoretical Upper bound                                                                                              20         Theoretical Upper bound
+                                    CIFAR10 WRN                                                                                                                     CIFAR10 WRN                                                                           Table 2: Comparison of the empirical
+                                    CIFAR10 Conv                                                                                                                    CIFAR10 Conv                                                                          lower bounds on ε (using f -DP (ZB))
+                     15             Purchase                                                                                                             15         Purchase
+ Empirical Epsilon
+
+
+
+
+                                                                                                                                     Empirical Epsilon
+                                    Random                                                                                                                          Random                                                                                in the black-box threat model where the
+                     10                                                                                                                                  10                                                                                               adversary inserts a canary point at the
+                                                                                                                                                                                                                                                          beginning of training, and only gradient
+                      5                                                                                                                                   5
+                                                                                                                                                                                                                                                          clipping is applied on CIFAR-10.
+                      0                                                                                                                                   0
+                          1.0         2.0                                     3.0 4.0 6.0 9.0 20.0                                                            1.0   2.0    3.0 4.0 6.0 9.0 20.0                                                           Clipping norm C                                       ε lower bound
+                                                                             Theoretical Epsilon                                                                          Theoretical Epsilon
+                                                                                                                                                                                                                                                           0.1                                                          23.4
+                                                                  (a) f -DP (CP)                                                                                      (b) f -DP (ZB)                                                                       1.0                                                          26.8
+Figure 10: Comparison of the empirical lower bounds on epsilon with 95%                                                                                                                                                                                   10.0                                                          41.0
+(confidence or credible interval), where the adversary has access to every Maximum ε lower bound at                                                                                                                                                                                                                     44.0
+intermediate model and the adversary can insert a canary in input space this number of observations
+(white-box setting).
+
+                                                                                  Blank example, f-DP (ZB)           Mislabeled example, f-DP (ZB)                                                                                             Blank example, f-DP (ZB)          Mislabeled example, f-DP (ZB)
+                                                                                  Blank example, f-DP (CP)           Mislabeled example, f-DP (CP)                                                                                             Blank example, f-DP (CP)          Mislabeled example, f-DP (CP)
+                                     Empirical Epsilon (lower bound)
+
+
+
+
+                                                                                                                                                                                                   Empirical Epsilon (lower bound)
+                                                                       2.0                                                                                                                                                           2.0
+                                                                       1.5                                                                                                                                                           1.5
+                                                                       1.0                                                                                                                                                           1.0
+                                                                       0.5                                                                                                                                                           0.5
+                                                                       0.0                                                                                                                                                           0.0
+                                                                              1          2         3         4        5       6                  7             8                                                                           1           2       3         4        5       6       7        8
+                                                                                                 Theoretical Epsilon (upper bound)                                                                                                                           Theoretical Epsilon (upper bound)
+
+                                                                                       (a) CIFAR-10, WRN-16                                                                                                                                         (b) CIFAR-10, ConvNet
+                                                                              Blank example, f-DP (ZB)               Mislabeled example, f-DP (ZB)                                                                                             Blank example, f-DP (ZB)         Mislabeled example, f-DP (ZB)
+                                                                              Blank example, f-DP (CP)               Mislabeled example, f-DP (CP)                                                                                             Blank example, f-DP (CP)         Mislabeled example, f-DP (CP)
+                                Empirical Epsilon (lower bound)
+
+
+
+
+                                                                                                                                                                                              Empirical Epsilon (lower bound)
+
+
+                                                                  2.0                                                                                                                                                           2.0
+                                                                  1.5                                                                                                                                                           1.5
+                                                                  1.0                                                                                                                                                           1.0
+                                                                  0.5                                                                                                                                                           0.5
+                                                                  0.0                                                                                                                                                           0.0
+                                                                                   1         2       3         4        5      6                 7             8                                                                           1          2       3         4        5       6       7        8
+                                                                                                 Theoretical Epsilon (upper bound)                                                                                                                          Theoretical Epsilon (upper bound)
+
+                                                                                                  (c) Purchase                                                                                                                             (d) Random dataset, WRN-16
+Figure 11: Auditing the black-box threat model with f -DP. We train 1,000 models with and without the canary sample
+that we insert at the beginning of training. We either use a blank or mislabeled image as the canary input.
+added and so the dot-product value we compute to find                                                                                                                                   that clipping alone provides no privacy. The lower bounds
+type I and type II error rates (as described in Section 5.1                                                                                                                             for a clipping norm of 10 are close to the maximum
+and Section 5.2) will not be masked by any noise. In-                                                                                                                                   possible lower bound at this number of observations.
+stead, we audit in the black-box threat model by creating
+a canary point, inserting it into the training set, and then
+training a CIFAR-10 WRN-16 model. We then measure                                                                                                                                      How much privacy is leaked in a black-box threat
+the loss after training on the canary image. We do this                                                                                                                                model? To measure the impact of switching to a black-
+1,000 times when the canary image was included in train-                                                                                                                               box threat model on privacy leakage estimation, we fol-
+ing and when it wasn’t, and record the loss of the canary                                                                                                                              low a similar auditing procedure as set out by Nasr et
+image in each case. We experimented with a range of                                                                                                                                    al. [21]. We select a canary example, then we train 1,000
+different canary inputs, but found that blank (white) and                                                                                                                              models with the canary point (+ training set), and 1,000
+mislabeled images produced the strongest lower bounds                                                                                                                                  models with only the training set (canary excluded). We
+                                                                                                                                                                                                               p
+for ε. In other words, these two canary types had losses                                                                                                                               then measure the log( 1−p  ) for each model, where p is the
+that were easily separable depending on if they were                                                                                                                                   probability of the canary point with respect to its label.
+                                                                                                                                                                                                                            p
+included in training or not.                                                                                                                                                           We take the distribution of log( 1−p   ) when the canary
+   In total, we train 2,000 models: 1,000 when the canary                                                                                                                              point was and wasn’t in the training set, and compute ε
+input was in training and 1,000 when the canary wasn’t                                                                                                                                 lower bounds using our f -DP method.
+included. Our results are shown in Table 2, where we see                                                                                                                                  Results are shown in Fig. 11, where all models are
+
+
+                                                                                                                                                                                 14
+trained up to ε = 8. On CIFAR-10 with a Wide ResNet                     conference on computer and communications secu-
+architecture we are able to find a lower bound of ∼ 1.6                 rity (2016), pp. 308–318.
+using f -DP (ZB) auditing. However, it is difficult to sep-
+arate the effects of the black-box threat model from the            [3] A LTSCHULER , J. M., AND TALWAR , K. Privacy
+effect that sub-sampling has on privacy leakage estima-                 of noisy stochastic gradient descent: More itera-
+tion, as we saw in Figure 5, both GDP and PLD tend to                   tions without more privacy loss. arXiv preprint
+overestimate the observed trade-off between type I and                  arXiv:2205.13710 (2022).
+type II errors in the sub-sampled Gaussian mechanism
+(with composition over multiple iterations). Addition-              [4] BALLE , B., C HERUBIN , G., AND H AYES , J. Re-
+ally, the auditing results on other datasets/architectures              constructing training data with informed adver-
+are significantly lower compared to those obtained with                 saries. arXiv preprint arXiv:2201.04845 (2022).
+the Wide ResNet architecture on the CIFAR-10 dataset.
+Specifically, when examining the random dataset, no non-            [5] C ARLINI , N., C HIEN , S., NASR , M., S ONG , S.,
+trivial lower bounds for auditing can be achieved. One                  T ERZIS , A., AND T RAMER , F. Membership infer-
+of the key factors that distinguishes these experiments is              ence attacks from first principles. In 2022 IEEE
+the final accuracy the model is able to attain. At ε = 8,               Symposium on Security and Privacy (SP) (2022),
+the Wide ResNet architecture for CIFAR-10 is able to                    IEEE, pp. 1897–1914.
+achieve a test dataset accuracy of greater than 70%, com-
+                                                                    [6] C ARLINI , N., I PPOLITO , D., JAGIELSKI , M., L EE ,
+pared to less than 50% for the ConvNet architecture and
+                                                                        K., T RAMER , F., AND Z HANG , C. Quantifying
+less than 50% for the Purchase dataset. Our results sug-
+                                                                        memorization across neural language models. arXiv
+gest that there remains a gap between the theoretical
+                                                                        preprint arXiv:2202.07646 (2022).
+privacy upper bound and the empirical lower bound that
+can be achieved in a black-box setting, but the size of
+                                                                    [7] C ARLINI , N., L IU , C., E RLINGSSON , Ú., KOS ,
+this gap is highly dependent on the dataset and model
+                                                                        J., AND S ONG , D. The secret sharer: Evaluat-
+architecture.
+                                                                        ing and testing unintended memorization in neural
+                                                                        networks. In 28th USENIX Security Symposium
+7   Conclusion                                                          (USENIX Security 19) (2019), pp. 267–284.
+
+As differentially private machine learning becomes more             [8] D E , S., B ERRADA , L., H AYES , J., S MITH , S. L.,
+popular and fewer expert users begin to implement such                  AND BALLE , B. Unlocking high-accuracy differ-
+methods, the possibility of bugs and implementation er-                 entially private image classification through scale.
+rors will increase. We provide a simple auditing tech-                  arXiv preprint arXiv:2204.13650 (2022).
+nique that can achieve tight estimates of privacy leak-
+age on standard ML benchmark datasets. Our method                   [9] D ONG , J., ROTH , A., AND S U , W. J. Gaussian dif-
+can be easily integrated with privacy preserving libraries              ferential privacy. arXiv preprint arXiv:1905.02383
+(TF-privacy, Opacus, JAX privacy) to give online estima-                (2019).
+tion of the private mechanism parameters and provide an
+                                                                   [10] DWORK , C., M C S HERRY, F., N ISSIM , K., AND
+empirical test for the assumed privacy budget, and only
+                                                                        S MITH , A. Calibrating noise to sensitivity in pri-
+increases the computational overhead by a factor of two.
+                                                                        vate data analysis. In Theory of cryptography con-
+                                                                        ference (2006), Springer, pp. 265–284.
+References
+                                                                   [11] JAGIELSKI , M., T HAKKAR , O., T RAMER , F., I P -
+ [1] fix prng key reuse in differential privacy exam-                   POLITO , D., L EE , K., C ARLINI , N., WALLACE , E.,
+     ple by mattjj · Pull Request #3646 · google/jax —                  S ONG , S., T HAKURTA , A., PAPERNOT, N., ET AL .
+     github.com. https://github.com/google/jax/                         Measuring forgetting of memorized training exam-
+     pull/3646. [Accessed 28-Jan-2023].                                 ples. arXiv preprint arXiv:2207.00099 (2022).
+
+ [2] A BADI , M., C HU , A., G OODFELLOW, I., M C M A -            [12] JAGIELSKI , M., U LLMAN , J., AND O PREA , A. Au-
+     HAN , H. B., M IRONOV, I., TALWAR , K., AND                        diting differentially private machine learning: How
+     Z HANG , L. Deep learning with differential pri-                   private is private sgd? Advances in Neural Informa-
+     vacy. In Proceedings of the 2016 ACM SIGSAC                        tion Processing Systems 33 (2020), 22205–22216.
+
+
+                                                              15
+[13] JAYARAMAN , B., AND E VANS , D. Evaluating dif-                  Backpropagation clipping for deep learn-
+     ferentially private machine learning in practice. In             ing with differential privacy. arXiv preprint
+     USENIX Security Symposium (2019).                                arXiv:2202.05089 (2022).
+
+[14] K AIROUZ , P., O H , S., AND V ISWANATH , P. The            [24] T RAMÈR , F., T ERZIS , A., S TEINKE , T., S ONG , S.,
+     composition theorem for differential privacy. In In-             JAGIELSKI , M., AND C ARLINI , N. Debugging dif-
+     ternational conference on machine learning (2015),               ferential privacy: A case study for privacy auditing.
+     PMLR, pp. 1376–1385.                                             arXiv preprint arXiv:2202.12219 (2022).
+[15] K ATZ , D., BAPTISTA , J., A ZEN , S., AND P IKE ,          [25] T RAMER , F., T ERZIS , A., S TEINKE , T., S ONG , S.,
+     M. Obtaining confidence intervals for the risk ratio             JAGIELSKI , M., AND C ARLINI , N. Debugging dif-
+     in cohort studies. Biometrics (1978), 469–474.                   ferential privacy: A case study for privacy auditing.
+                                                                      arXiv preprint arXiv:2202.12219 (2022).
+[16] KOSKELA , A., J ÄLKÖ , J., AND H ONKELA , A.
+     Computing tight differential privacy guarantees us-         [26] WASSERMAN , L., AND Z HOU , S. A statistical
+     ing fft. In International Conference on Artificial               framework for differential privacy. Journal of the
+     Intelligence and Statistics (2020), PMLR, pp. 2560–              American Statistical Association 105, 489 (2010),
+     2569.                                                            375–389.
+[17] L U , F., M UNOZ , J., F UCHS , M., L E B LOND , T.,        [27] Y E , J., AND S HOKRI , R. Differentially private
+     Z ARESKY-W ILLIAMS , E., R AFF , E., F ERRARO ,                  learning needs hidden state (or much faster conver-
+     F., AND T ESTA , B. A general framework for audit-               gence). arXiv preprint arXiv:2203.05363 (2022).
+     ing differentially private machine learning. arXiv
+     preprint arXiv:2210.08643 (2022).                           [28] Y EOM , S., G IACOMELLI , I., F REDRIKSON , M.,
+                                                                      AND J HA , S. Privacy risk in machine learning:
+[18] M ADDOCK , S., S ABLAYROLLES , A., AND S TOCK ,                  Analyzing the connection to overfitting. In 2018
+     P. Canife: Crafting canaries for empirical privacy               IEEE 31st computer security foundations sympo-
+     measurement in federated learning. arXiv preprint                sium (CSF) (2018), IEEE, pp. 268–282.
+     arXiv:2210.02912 (2022).
+                                                                 [29] Z AGORUYKO , S., AND KOMODAKIS , N. Wide
+[19] M IRONOV, I. Rényi differential privacy. In 2017                 residual networks. In British Machine Vision Con-
+     IEEE 30th computer security foundations sympo-                   ference 2016 (2016), British Machine Vision Asso-
+     sium (CSF) (2017), IEEE, pp. 263–275.                            ciation.
+[20] NASR , M., S HOKRI , R., AND H OUMANSADR , A.               [30] Z ANELLA -B ÉGUELIN , S., W UTSCHITZ , L.,
+     Comprehensive privacy analysis of deep learning:                 T OPLE , S., S ALEM , A., R ÜHLE , V., PAVERD ,
+     Passive and active white-box inference attacks                   A., NASERI , M., AND K ÖPF, B.           Bayesian
+     against centralized and federated learning. In 2019              estimation of differential privacy. arXiv preprint
+     IEEE symposium on security and privacy (SP)                      arXiv:2206.05199 (2022).
+     (2019), IEEE, pp. 739–753.
+
+[21] NASR , M., S ONGI , S., T HAKURTA , A., PAPER -             A    Using PLD to approximate the trade off
+     NOT, N., AND C ARLINI , N. Adversary instanti-
+                                                                      function
+     ation: Lower bounds for differentially private ma-
+     chine learning. In 2021 IEEE Symposium on secu-             PLD does not have a closed-form trade-off function, but
+     rity and privacy (SP) (2021), IEEE, pp. 866–882.            we can evaluate empirically a lower bound for a given
+[22] S HOKRI , R., S TRONATI , M., S ONG , C., AND               FPR. We approximate the trade-off function using Algo-
+     S HMATIKOV, V. Membership inference attacks                 rithm 4, which will give us a looser bound for ε, however,
+     against machine learning models. In 2017 IEEE               the difference is in the order of 10−1 . Figure 12 com-
+     symposium on security and privacy (SP) (2017),              pares the approximation approach in Algorithm 4 to the
+     IEEE, pp. 3–18.                                             optimal trade-off function, as we can see, even with 10
+                                                                 approximations we can get a good estimation of the trade-
+[23] S TEVENS , T., N GONG , I. C., DARAIS , D.,                 off function. In Section 6, we will present experiments
+     H IRSCH , C., S LATER , D., AND N EAR , J. P.               that provide lower bounds for a single step of DP-SGD
+
+
+                                                            16
+                                 1.0                                                  train two models, one without canaries and one where
+                                                                                      the canary sampling rate is qc . Unless otherwise stated,
+                                 0.8                                                  we set qc = 1. Of course, we could increase the number
+           Type II Error (FNR)                                                        of training steps to create a larger number of observations,
+                                 0.6         Optimal bound                            but we found our method is strong enough to produce
+                                             DP bound                                 tight bounds for large ε with as little as a few hundred
+                                 0.4         PLD approximated bound (n=10)
+                                                                                      observations (as shown in Figure 3).
+                                 0.2
+                                                                                      C     Effect Of Auditing Choices
+                                 0.0
+                                       0.0      0.2      0.4 0.6 0.8       1.0        C.1     How to choose a decision threshold
+                                                      Type I Error (FPR)
+                                                                                              given a set of observations
+Figure 12: Comparison of the trade-off functions when
+                                                                                      Our gradient-based auditing method will generate data
+using an approximation of PLD compared to the optimal
+                                                                                      from two Gaussian distributions: O = N (0, σ2 I) and
+curve.
+                                                                                      O 0 = N (1, σ2 I). We must choose a threshold from which
+                                                                                      we predict if observations are from O or O 0 . This thresh-
+and multiple steps, they will use the GDP and PLD for-                                old should be chosen on another set of held-out set of
+mulations, respectively.                                                              observations in order for our lower bound to be valid.
+                                                                                      That is, we cannot choose the threshold that is dependent
+                                                                                      on the observations from which we compute the lower
+Algorithm 4 Approximating a lower bound on trade-off
+                                                                                      bound. We discuss how this threshold should be chosen
+function using PLD
+                                                                                      if one does not have access to a hold-out dataset of ob-
+    Args: fM privacy analysis function (outputs ε for a                               servations (e.g. because generating them is prohibitively
+    given δ), n number of approximation lines, δ target                               expensive) but we want our bounds to remain valid.
+    delta in privacy analysis                                                            As a reminder, Nasr et al. [21] compute the following
+    ∆ ← n linearly spaced points between [δ, 1 − δ]                                   lower bound:
+    for δ0 ∈ ∆ do
+        ε̂ ← fM (δ0 )                                                                                                         
+                                                    0                                                   1−δ−α        1−δ−β
+        lδ0 (x) := max(0, 1 − δ0 − (xeε̂ ), e−ε̂(1−δ −x) )                                  ε ≥ max ln(       ), ln(       ), 0              (15)
+    end for                                                                                               β            α
+    l(x) := minδ0 ∈∆ lδ0 (x)                                                             where α and β are the false positive and false neg-
+    return l                                                                          ative rate of the audit. The false negative rate (β) is
+                                                                                      given by Φ( z−c  σ ) and the false positive rate (α) is
+                                                                                      given by 1 − Φ( σz ). Because the ε lower bound is sym-
+                                                                                      metric around the decision threshold 2c , we can con-
+B     Experimental Setup                                                              sider only positive decision thresholds z > 2c , where
+                                                                                      c = 1. For z > 2c the false positive rate α decreases
+On CIFAR-10, we train a Wide ResNet (WRN-16)                                          at a hfaster rate than the falsei negative
+model [29] for 2,500 steps with a batch size of 4,096. This                                                                   h rate β, andi so
+reaches approximately 79% test accuracy at (ε = 8, δ =                                max ln( β ), ln( α ), 0 = max ln( 1−δ−β
+                                                                                                1−δ−α       1−δ−β
+                                                                                                                                    α ), 0 .
+10−5 )-DP, which is on a par with state-of-the-art [8]. We                                Plugging in β = Φ( z−c                 z
+                                                                                                              σ ) and α = 1 − Φ( σ ) gives:
+also use a ConvNet architecture with batch size set to 256
+and 20,000 steps, which achieves approximately 60% test                                                  
+                                                                                                              1 − δ − Φ( z−c
+                                                                                                                                    
+                                                                                                                            σ )
+accuracy at (ε = 8, δ = 10−5 )-DP. To evaluate the effect                                         ε ≥ max ln(                   ), 0         (16)
+                                                                                                                 1 − Φ( σz )
+of the choice of dataset on privacy leakage, we also exper-
+iment with a randomly initialized dataset with the same                                  Since ln(·) is monotonically increasing we can find
+dimensionality and cardinality as the CIFAR-10 dataset                                the maximum lower bound for ε by upper bounding:
+but with pixel values and labels randomly assigned with
+Wide ResNet architecture. For the Purchase dataset we
+                                                                                                                1 − δ − Φ( z−cσ )
+use a three layer fully connected network.                                                             h(z) =                                (17)
+   For each dataset in the white-box threat model, we                                                              1 − Φ( σz )
+
+
+                                                                                 17
+  Setting h0 (z) = 0 gives:                                          approximately equal, while we must use the threshold w
+                                                                     to maximize the lower bound found through (ε, δ)-DP
+                                                                     auditing.
+                c−z    φ( c−z
+                           σ )   −z
+       δ = Φ(       ) − −z     Φ( )                      (18)           We empirically show that difference in bounds be-
+                 σ     φ( σ )    σ                                   tween our GDP method and (ε, δ)-DP with Clopper-
+                                                                     Pearson for different thresholds at a sample size of ob-
+   where Φ0 (·) = φ(·). Let w denote the value of z that
+                                                                     servations equal to 5K in Fig. 4 with σ = 1. As expected,
+satisfies Eq. (18). Then the maximum ε lower bound is
+                                                                     different decision thresholds lead to approximately the
+given by:
+                                                                     same lower bound found through GDP auditing, while
+                                                                     the lower bounds drastically change for (ε, δ)-DP au-
+                              c−w
+                             σ )
+        1 − (Φ( c−w ) − φ( −w   Φ( −w )) − Φ( w−c )                diting with Clopper-Pearson. Furthermore, the optimal
+                    σ       φ( σ )        σ     σ
+                                                                     threshold for (ε, δ)-DP auditing (given by Eq. (18)) with
+  ln                                                     (19)
+                            1 − Φ( wσ )                              Clopper-Pearson gives a lower bound of zero since there
+         
+             φ( c−w
+                                                                    aren’t a sufficient number of observations to cover this
+                  σ )
+  = ln           −w                                      (20)        region of the observation space. When auditing with
+             φ( σ )
+                                                                     (ε, δ)-DP with Clopper-Pearson, we show that the opti-
+    1
+  =    (w2 − (w − c)2 )                                  (21)        mal threshold given by Eq. (18) decision threshold can
+   2σ2                                                               achieve tight lower bounds given enough samples from
+    c
+  = 2 (2w − c)                                           (22)        O and O 0 in Fig. 13, while other thresholds cannot, again,
+   2σ                                                                as predicted by our theory.
+   This is positive because we know w > 2c . Importantly,               In sum, we can achieve tight lower bounds with GDP,
+the maximum lower bound is only achieved if we choose                and with as little as 5K samples we can expect any deci-
+a decision threshold w satisfying Eq. (18), which only               sion threshold to give strong lower bounds, removing our
+has a single solution.                                               need for hold-out observations to find the optimal thresh-
+   Our audit method relies on estimating µ in µ-GDP                  old. Using the (ε, δ)-DP with Clopper-Pearson lower
+and then converting to (ε, δ)-DP. Note that the Gaus-                bound requires us to either (1) use an extremely large
+sian mechanism that adds N (0, σ2 I) noise to the statistic          number of samples and then use the optimal decision
+θ, gives µ-GDP if σ = µc . This means estimating µ is                threshold – this will be prohibitively expensive as this
+equivalent to estimating σ given a decision rule and ob-             would require > 100M observations, or (2), use a random
+servations from O and O 0 .                                          / guess threshold which will saturate far below the upper
+   For µ-GDP we have                                                 bound for any number of observations. From Fig. 13, the
+                                                                     maximum lower bound found through Clopper-Pearson
+                                                                     requires approximately 250M observations to reach the
+                   βα := inf{βz : αz ≤ α}                (23)        same lower bound found through auditing with Clopper-
+                                −1                                   Pearson and GDP. In other words, we would need approx-
+                        = Φ(Φ (1 − α) − µ)               (24)
+                                                                     imately 5000x more observations.
+  where z is a decision threshold on the real line. For
+any z we have:
+                                                                     C.2     Choosing a Canary Gradient
+                                           z                         We first investigate how the canary gradient affects the es-
+   Φ−1 (1 − α) − Φ−1 (β) = Φ−1 (1 − 1 + Φ( ))                        timated privacy bound. We construct the canary gradient
+                                          σ
+                                                         (25)        in three ways:
+                                       z−1
+                         − Φ−1 (1 − Φ(      ))                         1. Dirac canary: All gradient values are zero except at
+                                        σ
+                            z           1−z                                a single index.
+                         = − Φ−1 (Φ(         ))          (26)
+                           σ             σ                             2. Constant canary: All gradient values have the same
+                           1                                              value.
+                         =                               (27)
+                           σ                                           3. Random canary: Gradient sampled from a Gaus-
+  That is, given two Gaussian distributions, the lower                     sian.
+bound derived from GDP is independent of the thresh-                    In each setting, gradient values are re-scaled such that
+old. Given a sufficient number of observations from O                the canary gradient has a maximum norm equal to the
+and O 0 , our lower bounds found through GDP will be                 clipping norm. We also measure if there is a difference
+
+
+                                                                18
+                                                             Upper bound
+                                                                                                                                                    Upper bound
+
+
+
+
+                                                                                                 Empirical Epsilon
+                                                             f-DP (CP)
+                                                             (from 5,000 observations)
+                                                                                                                     1.5
+                    4
+                                                             Decision thresholds :
+                                                                                                                     1.0
+Empirical Epsilon
+
+
+                                                             w
+                    3                                        8
+                                                             w
+                    2
+                                                             4
+                                                             w
+                                                             2
+                                                                                                                     0.5
+                                                             3w
+                    1
+                                                             w
+                                                              4
+                                                                                                                     0.0
+                    0                                        (Optimal threshold                                            Constant     Dirac        Random
+                                                             for ( , )-DP (CP))                                             canary     canary         canary
+                        102       104      106         108   2w
+                              Number of observations
+                                                                                               (a) We compare three different ways to create a canary
+                                                                                               gradient. The Dirac canary gradient, with zeros everywhere
+Figure 13: We compare how the number of observations
+                                                                                               except for a single position which has a value set to the
+affect the lower bound found through (ε, δ)-DP with                                            clipping norm, slightly outperforms other approaches.
+Clopper-Pearson using different decision thresholds. The
+optimal threshold as set out by Eq. (18) only reaches the                                                            1.5                            Upper bound
+
+
+
+
+                                                                                                 Empirical Epsilon
+upper bound when the number of observations is >100M.
+The lower bounds found with other decision thresholds                                                                1.0
+saturate at smaller values than the upper bound.
+                                                                                                                     0.5
+between using the same canary gradient at each iteration                                                             0.0
+                                                                                                                           Moving canary        Static canary
+of DP-SGD or creating a new canary gradient. For ex-
+ample, in the Dirac canary we would randomly sample                                            (b) At each iteration we can either insert the same (static)
+a new index to set to the clipping norm at each update.                                        canary gradient, or compute a new canary gradient (moving).
+Results are shown in Fig. 14; using a Dirac canary that is                                     There is little difference between these two approaches in
+reset at each update performs best.                                                            terms of the ε lower bound we can find.
+
+                                                                                              Figure 14: How design decisions for the canary gradient
+C.3                     Choosing a Canary Input in The                                        change the lower bound we compute for ε with f -DP.
+                        White-box Setting
+We evaluate how different types of input canaries can
+affect auditing in a white-box setting. We construct the
+canaries in four different ways:
+  1. Mislabeled example: We select a random example
+     from the test dataset of the model and we select a
+     random label (that is not equal to the original label).                                  have access to non-noisy gradients). Therefore, we as-
+                                                                                              sume the adversary has access to an example from the
+             2. Blank example: We craft an input where all dimen-
+                                                                                              same distribution as the training dataset and uses that
+                sions of the input are equal to zero.
+                                                                                              data to estimate the gradient of the model on the training
+             3. Adversarial example: We apply Projected Gradi-                                example. Then, it crafts an example such that its gradient
+                ent Descent (PGD) to generate adversarial example                             is orthogonal to the estimated gradient. Thus, creating a
+                on a random example from the test dataset.                                    gradient that is significantly different from other exam-
+  4. Crafted example: We use Algorithm 3 to generate                                          ples in the batch and its presence can be detected.
+      an input example.
+   As we saw from our gradient experiment using the
+dot product between the privatized gradient and the ca-                                          Figure 15 compares the effectiveness of different input
+nary gradient is a sufficient metric for auditing DP-SGD.                                     canaries in the white-box setting. As can be seen, using
+Therefore we use the same idea in our crafting algorithm                                      our canary crafting approach we can achieve significantly
+(Algorithm 3) in input space. We look for a canary such                                       tighter bounds on DP-SGD compared to other canary
+that its gradient is orthogonal to other gradients in the                                     crafting strategies. Unfortunately, it is not trivial to extend
+training batch. However, we cannot use the example in                                         either the adversarial example or our crafting approach to
+the training batch directly to craft such an example as it                                    the black-box setting and therefore we do not use them
+will violate the DP-assumptions (the adversary cannot                                         in the black-box experiments.
+
+
+                                                                                         19
+                                                                        D.2    Do larger models leak more privacy?
+                        1.5
+                                                     Upper bound        Recent work has shown the larger models have a greater
+                                                                        capacity to memorize training data verbatim [6]. We
+    Empirical Epsilon
+
+                        1.0                                             investigate if the same trend holds when training with
+                                                                        DP-SGD by comparing lower bounds on a WRN-16 and
+                                                                        WRN-40 model. Results are shown in Figure 17. Interest-
+                        0.5                                             ingly, if one was to use a non f -DP auditing method, one
+                                                                        would make an incorrect conclusion that the WRN-16
+                                                                        leaks more than the WRN-40. Using our f -DP audit-
+                        0.0   Mislabel Blank   Adv     Crafted
+                                                                        ing method, we identify that, indeed, the larger WRN-40
+                                                                        model leaks slightly more than the WRN-16 model.
+
+Figure 15: Comparison of the different canary crafting
+approaches in input space for CIFAR-10 dataset using                    D.3    Does augmentation multiplicity affect
+WRN architecture.                                                              privacy lower bounds?
+                                                                        In De et al. [8], data augmentation was a key ingredient
+                                                                        in achieving state-of-the-art results on CIFAR-10. In par-
+                                                                        ticular, De et al. use a data augmentation technique they
+D          The effect of model related parameters
+                                                                        term augmentation multiplicity (Augmult), where they
+                                                                        augment a single example multiple times and compute
+                                                                        the average gradient over these augmentations before
+D.1                     Do earlier training steps leak more in-
+                                                                        clipping. They find that increasing the Augmult value
+                        formation?                                      (number of augmentations) improves performance; in-
+                                                                        creasing this value does not increase the privacy cost as
+Recent work on measuring the amount of privacy leaked                   it does not change the sensitivity of the privatized gra-
+when training convex models with DP has shown that                      dient to any single example in the batch. In Fig. 18, we
+the true amount of leakage plateaus as the model con-                   measure lower bounds at different Augmult values, and
+verges [3, 27]. This means that after a certain number                  observe no clear trend between lower bounds and the
+of steps, training for more iterations does not consume                 value for Augmult.
+any more of the privacy budget. The analysis for this
+result is specific to convex models; and we cannot prove
+such properties for the deep models. However, when can
+evaluate if a similar phenomenon holds empirically. We
+measure the lower bounds when we only use the first n
+iterations of the training in the White-box access with
+Input Space Canaries threat model. Results are shown in
+Figure 16. We find that indeed, the first part of training
+does leak more information than later in training on the
+CIFAR-10 dataset. However, when we evaluate the ran-
+dom dataset we do not see the same behavior (please note
+that, if we only look at a very small number (<100) of the
+iterations we get a very loose bound on ε because we do
+not have enough observations to have a sufficiently con-
+fident estimation). Understanding why we cannot lower
+bound from our audit becomes looser in later iterations
+requires further investigation which we leave for future
+work. Nevertheless, the results suggest that when we
+limit the adversary to canaries in the input space then
+model architecture, underlying dataset and the how well
+a model has been trained all have an effect on privacy
+leakage.
+
+
+                                                                   20
+                                               8                                   = 8.6                                     8                                 = 8.6
+                                                                                   = 4.3                                                                       = 4.3
+                          Empiricial Epsilon                                       = 1.9                                                                       = 1.9
+
+
+
+
+                                                                                                        Empiricial Epsilon
+                                               6                                                                             6
+
+                                               4                                                                             4
+
+                                               2                                                                             2
+
+                                                   0     500     1000       1500        2000                                     0   500     1000       1500     2000
+                                                           Observed Iterations                                                         Observed Iterations
+
+                                      (a) CIFAR-10 dataset with a WRN-16 model.                                       (b) Random dataset with a WRN-16 model.
+
+Figure 16: Lower bounding ε with the input space attack (white-box setting) for different number of iterations of training
+and values of ε, using f -DP (ZB).
+
+
+
+
+                    1.5                                                             Upper bound
+Empirical Epsilon
+
+
+
+
+                    1.0                                                             WRN-40
+                                                                                    WRN-16
+                    0.5
+                    0.0
+                                    f-DP               f-DP    ( , )-DP     -DP         ( , )-DP
+                                    (ZB)               (CP)      (ZB)     (Katz)          (CP)
+
+Figure 17: Comparison of how model architecture (WRN-
+16 and -40) affects the ε lower bound.
+
+
+
+
+                                                                             Upper bound
+Empirical Epsilon
+
+
+
+
+                      1.5
+                      1.0
+                      0.5
+                      0.0
+                                                   1      2      4      8          16
+                                                                Augmult
+Figure 18: How the value for Augmult [8] affects the ε
+lower bound.
+
+
+
+
+                                                                                                   21
+

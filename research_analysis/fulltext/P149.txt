@@ -1,0 +1,1761 @@
+                     OptiFluence: Principled Design of Privacy Canaries
+
+
+          Mohammad Yaghini 1 Michael Aerni * 2 Junrui Zhang * 1 Nicolas Papernot 1 Florian Tramèr 2
+
+
+                         Abstract                                      1. Introduction
+                                                                       Machine learning models can inadvertently leak sensitive
+     Privacy auditing has emerged as a practical tool                  information about their training data, raising significant
+     for empirically estimating training data leakage                  privacy concerns in real-world applications (Carlini et al.,
+     in machine learning models, in contrast to the                    2021). Because it is difficult to obtain a realistic assessment
+     provable but often overly pessimistic bounds pro-                 of such privacy leakage in a practical ML pipeline using
+     vided by differential privacy analysis. A com-                    only natural data, researchers often insert canaries into train-
+     mon strategy is to use membership inference at-                   ing sets and then measure whether membership inference
+     tacks to detect the presence of specific canaries—                attacks (MIAs) can detect them.
+     data points chosen to maximize attack success—
+     in training data. However, existing canary de-                    Existing approaches to designing canaries, however, are
+     signs are largely heuristic, relying on mislabeled                largely heuristic and ad hoc. They typically rely on misla-
+     or out-of-distribution samples. We address this                   beled examples (Steinke et al., 2023), out-of-distribution
+     gap by formulating canary design as a bilevel op-                 points (Meeus et al., 2025), or adversarial perturba-
+     timization problem, where the model is trained                    tions (Wen et al., 2022). While such strategies are simple
+     in the inner loop and the canary is optimized in                  to deploy, they risk underestimating privacy leakage: if the
+     the outer loop to maximize its detectability. To                  chosen canaries are not maximally detectable, the result-
+     solve this problem, we develop OptiFluence, a                     ing audit may provide a false sense of security. Moreover,
+     scalable optimization framework that combines                     privacy auditing is not limited to models trained with dif-
+     (i) initialization by selecting candidates using in-              ferential privacy. Standard training pipelines can exhibit
+     fluence functions and (ii) unrolled optimization                  meaningful implicit privacy through mini-batch subsam-
+     with memory-efficient techniques. Our approach                    pling and the inherent stochasticity of SGD (Balle et al.,
+     achieves remarkable empirical performance on                      2018; Altschuler* & Talwar*, 2022). These sources often
+     four datasets. Optimized canaries achieve near-                   go unquantified in practice, making principled canary design
+     perfect detection rates of 99.6% true positive rate               equally important in non-differentially-private settings.
+     at 0.1% false positive rate on CIFAR-10, out-                     In this work, we present a principled approach to optimizing
+     performing in-distribution baselines by 4×. Crit-                 privacy canaries. We formulate canary construction as a
+     ically, these canaries transfer effectively across                bilevel optimization problem that explicitly maximizes the
+     different model architectures without retraining,                 likelihood ratio for membership inference—moving beyond
+     enabling practical third-party privacy audits. This               heuristic designs toward a rigorous mathematical foundation.
+     transferability allows regulators and auditors to                 This formulation allows us to construct canaries that are
+     assess model privacy without requiring access to                  provably more detectable than existing approaches.
+     proprietary training infrastructure or substantial
+     computational resources.1                                         We instantiate this framework through OptiFluence, which
+                                                                       combines two complementary strategies: influence-based
+                                                                       pre-selection to identify promising initial canaries from nat-
+   *
+                                                                       ural data, and gradient-based sample optimization using
+     Equal contribution 1 University of Toronto & Vector
+Institute, Toronto, Canada 2 ETH Zurich, Zurich, Switzer-
+                                                                       unrolled training dynamics to fine-tune these candidates. To
+land. Correspondence to: Mohammad Yaghini <moham-                      make this approach scalable, we develop memory-efficient
+mad.yaghini@mail.utoronto.ca>.                                         techniques that take advantage of rematerialization (gradi-
+                                                                       ent checkpointing) and truncated backpropagation through
+Proceedings of the 43 rd International Conference on Machine           time (Williams & Peng, 1990).
+Learning, Seoul, South Korea. PMLR 306, 2026. Copyright 2026
+by the author(s).                                                      Our optimized canaries achieve remarkable performance
+    1
+      Code     available   in     https://github.com/cleverhans-       improvements. On CIFAR-10, we achieve 4× higher de-
+lab/optifluence.
+
+                                                                   1
+                                                                      OptiFluence: Principled Design of Privacy Canaries
+
+                                                                                                                                            99.6%
+                                              100%                              72.0%
+                                                                                                                   38.0%
+                                                                                             31.0%
+                                                                24.7%
+
+
+
+
+                        Privacy Loss (TPR@0.1%FPR)
+                                                     20%
+
+
+                                                      5%
+
+
+
+                                                      1%
+
+                                                              automobile      bird         airplane              automobile               airplane
+
+
+
+
+                                                     0.1%
+                                                            In-Distribution   Mislabeled High-Influence   In-Distribution+Optimized High-Influence+Optimized
+                                                                                                                                          (OptiFluence)
+
+
+Figure 1. OptiFluence yields canaries with almost perfect detectability. Our canary pipeline involves two stages: initialization and
+optimization. OptiFluence (highlighted) picks the strongest primitives at each stage: a robust initialization based on influence (IF-Init)
+and a scalable optimization strategy (ReMat+TBPTT).
+
+
+tectability than in-distribution baselines and near-perfect                                                  • We demonstrate empirically on four datasets (MNIST,
+detection rates (99.6% TPR at 0.1% FPR; see Figure 1).                                                         CIFAR-10, CIFAR-100, and HAM10K, a skin le-
+Critically, these canaries transfer effectively across differ-                                                 sions dataset) that optimized canaries quantify privacy
+ent model architectures—a property that enables practical                                                      leakage more accurately, achieving near-perfect de-
+third-party auditing without requiring access to the model                                                     tectability (99.6% TPR@0.1%FPR on CIFAR-10)
+provider’s infrastructure or placing excessive computational                                                   compared to in-distribution baselines.
+demands on auditors such as regulators with limited re-
+sources.                                                                                                     • We show that OptiFluence-optimized canaries transfer
+                                                                                                               across model architectures and training procedures,
+This possibility of scalable third-party audits is a key ad-                                                   enabling efficient regulatory (third-party) auditing.
+vantage of input-space canaries. Auditors can use opti-
+mized canaries for privacy reconnaissance: screen many
+                                                                                                          2. Related Work
+models efficiently by black-box querying (no infrastruc-
+ture access required if canary inclusion is mandated), then                                               Prior work has shown that certain training samples are in-
+escalate suspected violators to expensive tight audits with                                               herently more vulnerable to membership inference. For
+gradient access. Our canaries’ transferability (Section 6.2)                                              instance, Kulynych et al. (2022) found minority subpopula-
+makes this practical—canaries optimized once will work                                                    tions to be disproportionately exposed, while Carlini et al.
+across providers and architectures. This two-stage ap-                                                    (2021) observed similar vulnerability among outliers. In vi-
+proach balances regulatory burden: most compliant models                                                  sion models, Jagielski et al. (2020) created poisoned points
+pass screening quickly, while verification resources focus                                                to stress-test DP-SGD, and in language models, Carlini et al.
+on high-risk cases. In contrast, tight gradient-based au-                                                 (2019b) and follow-ups (Yue et al., 2023; Meeus et al., 2025;
+dits (Nasr et al., 2023) require close access to the training                                             Panda et al., 2024) demonstrated that models can memorize
+procedure, making comprehensive screening infeasible.                                                     synthetic “secrets” inserted into training text. More recent
+Our contributions are:                                                                                    studies extend this line to large language models (LLMs),
+                                                                                                          using identifiers, rare sequences, or synthetic text to probe
+                                                                                                          memorization (Yue et al., 2023; Meeus et al., 2025; Panda
+   • We cast canary design as a bilevel optimization prob-                                                et al., 2024). Together, these works highlight the existence
+     lem with a formal privacy loss objective, providing                                                  of privacy-sensitive samples, but they rely on task-specific
+     a principled foundation that unifies and significantly                                               heuristics.
+     outperforms prior heuristic constructions.
+                                                                                                          Beyond inputs, privacy canaries have also been constructed
+   • We develop OptiFluence, a scalable optimization                                                      in parameter space. For example, Maddock et al. (2023) pro-
+     pipeline that solves the canary optimization problem                                                 posed weight-space and gradient-based canaries in federated
+     through influence-based pre-selection and memory-                                                    learning, later generalized to randomized updates (Pillutla
+     efficient unrolled sample optimization with rematerial-                                              et al., 2023). Other studies in the federated setting examined
+     ization and truncated backpropagation.                                                               unintended memorization of user-specific features (Thakkar
+
+                                                                                                      2
+                                       OptiFluence: Principled Design of Privacy Canaries
+
+et al., 2020). These broaden the notion of canaries but still          details on cross-sample influence effects.
+depend on domain knowledge and manual design.
+Perhaps the closest works to ours are Nasr et al. (2023) and           3.2. Differential Privacy
+Boglioni et al. (2025). Nasr et al. (2023, Algorithm 3) con-           We characterize privacy leakage via the canonical notion of
+struct input-space gradients by searching for a canary whose           differential privacy (Dwork et al., 2006).
+gradient is orthogonal to the average in-distribution model
+                                                                       Definition 1 (Differential Privacy). A randomized mecha-
+update. We discuss this principle and its connection to Opti-
+                                                                       nism M is (ε, δ)-DP if for all datasets D, D′ ∈ D differing
+Fluence and our baselines in Appendix B. Concurrent work
+                                                                       in one datapoint and for all events O:
+by Boglioni et al. (2025) uses metagradients (Engstrom
+et al., 2025) to calculate privacy canaries over training tra-                 P [M(D) ∈ O] ≤ eε P [M(D′ ) ∈ O] + δ.
+jectories. Boglioni et al. (2025), however, are focused on
+single-run auditing (Steinke et al., 2023), which means many           In the above definition, δ ∈ (0, 1) can be thought of as a
+canaries get injected into the training run to simulate the            very small failure probability, and ε > 0 is an upper bound
+effect of adding a single sample in more traditional MIA               on the privacy loss. Smaller ϵ and δ correspond to stronger
+attacks. By contrast, we only optimize a single canary, do             privacy guarantees. We focus on the information leakage
+not assume any particular auditing setup a priori, and as-             of a randomized mechanism M that trains a model on a
+sume that the canary will be added to the training set and             private dataset D ∈ D. Importantly, the training algorithm
+sampled randomly by the training algorithm. From a canary              M need not be explicitly differentially private like DP-
+optimization perspective, OptiFluence subsumes the work                SGD (Abadi et al., 2016). We can audit any randomized
+of Boglioni et al. (2025) as a special case by choosing an             training algorithm, including the canonical SGD.
+in-distribution sample and using rematerialized gradients.
+Our ablations in Section 6.3 cover this special case as well.          Since the two datasets D, D′ can only differ in a single
+Yoon et al. (2024) separate the training-time canary from              sample (according to Definition 1), privacy auditors seek to
+the inference-time query: they insert a fixed canary into              find the sample that gives them the best odds of detecting a
+training and separately optimize an adversarial sample used            change in the output of the mechanism. To concretize this,
+only to probe the trained models. By contrast, OptiFluence             let us forgo the probability of failure and set δ = 0. The
+optimizes the canary that is inserted into training by differen-       privacy parameter ε bounds the odds of detecting a change:
+tiating through the full training trajectory, targeting privacy
+leakage at its source rather than improving the downstream               log {P [M(D ∪ {x}) ∈ O] / P [M(D) ∈ O]} ≤ ε, (2)
+query.                                                                 where, without loss of generality, we took x = D′ \ D to
+In summary, while prior work demonstrates the usefulness               be the sample difference between D and D′ . We evaluate
+of canaries for auditing, their design remains largely heuris-         the auditor’s success using membership inference attacks
+tic and ad hoc. Our contribution is to cast canary construc-           (MIAs)—the canonical technique for empirical estimation
+tion as an optimization problem, unifying these disparate              of privacy leakage of ML models (Shokri et al., 2017; Jagiel-
+efforts into a principled framework that yields stronger mem-          ski et al., 2020). A common MIA involves the auditor train-
+bership inference attacks.                                             ing shadow models with full knowledge of what samples
+                                                                       were in the training set (IN), and which were not (OUT).
+                                                                       Armed with this knowledge, the auditor seeks to predict
+3. Background                                                          membership of a sample x in a target model’s training set
+3.1. Influence Functions                                               and predict IN vs. OUT. Following best practices of report-
+                                                                       ing worst-case metrics (Carlini et al., 2022), we report the
+Influence functions, scaled by Koh & Liang (2017) to large             success of the auditor in terms of TPR@0.1%FPR. This is
+ML models, identify the “most influential” training sam-               the true positive rate (predicting IN when the ground truth
+ples for a prediction. Let Dtrain = {zi = (xi , yi )} and              is IN) at the stringently low false positive rate (predicting
+L(θ; zi ) be the per-sample loss. The trained model θ∗                 IN when the ground truth is OUT) of 0.1%.
+                             PN
+solves θ∗ = argminθ∈Rd N1 i=1 L(θ; zi ). Assuming θ∗
+exists and is unique, consider  upweighting sample zj by               The success of the auditor establishes a lower bound on the
+α: θ∗ (α) = argmin N1 i L(θ; zi ) + αL(θ; zj ). By the
+                         P                                             left-hand side of Equation (2), i.e., a lower bound on the pri-
+Implicit Function Theorem, the influence of zj is                      vacy leakage for sample x. In this work, we employ a strong
+                                                                       MIA known as LiRA (Carlini et al., 2022) (see Algorithm 2
+                      ∗
+                                −1
+        Iθ∗ (zj ) ≜ dθ
+                    dα α=0 = −H    ∇θ L(θ∗ ; zj ),          (1)        in Appendix D.5), which formalizes MIA as a hypothesis
+                                                                       test of membership. In Section 4, we take advantage of this
+where H = ∇2θ ℓ(θ∗ ; Dtrain ) is the Hessian at θ∗ , and               interpretation to produce a privacy loss function that we can
+θ∗ (α) − θ∗ ≈ αIθ∗ (zj ) for small α. See Appendix A for               optimize.
+
+                                                                   3
+                                          OptiFluence: Principled Design of Privacy Canaries
+
+4. Canary Optimization as Likelihood Ratio                               We P further follow (Carlini et al., 2022) and replace the
+   Maximization                                                          log exp term with a computationally simpler maximum.
+                                                                         The resulting measurement function is the hinge loss:
+Let T (D) denote a training algorithm on dataset D, and let              f (θ; x, y) ≜ g(θ; x)y − maxy′ ̸=y g(θ; x)y′ . This loss mea-
+(x, y) ∼ D be a sample drawn from the data distribution.                 sures the margin by which the correct class logit exceeds the
+Consider a dataset D ∼ Dn sampled i.i.d. from D. We                      maximum incorrect class’s. Replacing the log-likelihood
+define two distributions over trained model parameters:                  with the hinge loss in Equation (4) yields our computational
+                                                                         privacy loss:
+        Qin (x, y) = {θ ← T (D ∪ {(x, y)}) | D ∼ Dn }
+       Qout (x, y) = {θ ← T (D) | D ∼ Dn }
+                                                                              ℓpriv (x, y) = f (θD∪{(x,y)} ; x, y) − f (θD ; x, y) .
+The first distribution Qin (x, y) captures the randomness in
+model parameters when (x, y) is included in training, while
+Qout (x, y) captures the distribution when (x, y) is excluded.           Maximizing ℓpriv (x, y) over (x, y) produces the canary that
+Membership inference as hypothesis testing. Given a                      is most distinguishable under a likelihood-ratio test.
+trained model with parameters θ, an adversary perform-                   Sampling a privacy canary, therefore, reduces to solving the
+ing membership inference must distinguish between two                    bilevel problem
+hypotheses:
+
+       H0 : θ ∼ Qout (x, y)      vs.   H1 : θ ∼ Qin (x, y) .               max ℓpriv (x, y) = f (θD∪{(x,y)} ; x, y) − f (θD ; x, y) (5)
+                                                                           (x,y)
+By the Neyman-Pearson lemma, the most powerful test at                                                     1
+                                                                                                                    X
+                                                                           s.t. θD∪{(x,y)} ∈ arg min |D|+1                   L(θ; zi ),
+significance level α rejects H0 when the likelihood ratio                                              θ
+                                                                                                                 zi ∈D∪{(x,y)}
+                              p(θ | Qin (x, y))
+                                                                                                       X
+                                                                                                 1
+                 Λ(θ; x, y) =                                  (3)                 θD ∈ arg min |D|      L(θ; zi ).
+                              p(θ | Qout (x, y))                                             θ
+                                                                                                   zi ∈D
+
+exceeds a threshold, where p(θ | Qb (x, y)) is the probability
+density of θ under distribution Qb (x, y) for b ∈ {in, out}.             Remark 1. To simplify optimization and avoid discrete
+From model parameters to predictions. The likelihood                     gradients over the label space, in this work we consider
+ratio in Equation (3) is intractable, as it requires computing           canaries with correct labels and only optimize the canary
+densities over high-dimensional parameter spaces. Instead,               x. We find this strategy to be sufficient in finding highly
+we work with a computable proxy: the model’s predictions                 distinguishable canaries; our ablations (Section 6.3) show
+on (x, y). We replace the intractable likelihood ratio of                that combining mislabeling and canary optimization does
+parameters with the log-likelihood ratio of the model’s pre-             not improve a canary’s distinguishability.
+dicted probabilities:                                                    With a concretized privacy loss definition in Equation (4),
+                                                                         our iterative algorithm to optimize the privacy loss ℓpriv
+ ℓ̂priv (x, y) = log p(y | θD∪{(x,y)} , x) − log p(y | θD , x)
+                                                                         follows in Algorithm 1. The simplicity of the algorithm
+                                                             (4)
+                                                                         belies its main difficulty, namely, calculating the canary
+where θD and θD∪{(x,y)} denote models trained on D and
+                                                                         gradient ∇x ℓpriv (x, y).
+D ∪ {(x, y)}, respectively. Intuitively, if (x, y) was in the
+training set, the model should assign higher probability to              The gradient step (aka, canary gradient) is ∇x ℓpriv (x) =
+the correct label y.                                                     ∇x f (θD∪{x} ; x)−∇x f (θD ; x). The term ∇x f (θD∪{x} ; x)
+                                                                         seeks to maximize the privacy measurement f . However,
+Logit rescaling for numerical stability. ℓ̂priv is tractable
+                                                                         this depends on x at both train- and inference-time. The term
+but suffers from computational issues. For stability and
+                                                                         ∇x f (θD ; x) tries to minimize the original model’s privacy
+to ensure approximately Gaussian distributions (crucial for
+                                                                         measurement on x. Since θD does not have x as a training-
+parametric modeling in our optimization), we follow Carlini
+                                                                         time dependency, optimizing this quantity is very similar to
+et al. (2022) and replace the log-likelihood with a more
+                                                                         finding an adversarial example. The core challenge in opti-
+practical test statistic—the hinge loss.
+                                                                         mizing the privacy loss in Algorithm 1 is therefore twofold:
+Let g(θ; x) ∈ R|Y| be the model’s pre-softmax logits. The                choosing an appropriate initial canary x and the calculation
+                                    p
+logit transformation ϕ(p) = log( 1−p   ) can be rewritten                of the gradient ∇x f (θD∪{x} ; x). In the next section, we
+as ϕ(p(y|θ, x)) = g(θ; x)y − log y′ ̸=y exp(g(θ; x)y′ ).2
+                                  P                                      present a remarkably effective approach: choosing a high-
+                                                                         influence (Section 3.1) training sample as initialization and
+   2
+       See Appendix C for the full derivation.                           optimizing it further using unrolled gradients.
+
+                                                                     4
+                                       OptiFluence: Principled Design of Privacy Canaries
+
+Algorithm 1 Iterative Canary Optimization                                  (a) Unrolled: Full unroll & full backprop
+                                                                                                                                  loss ℓ
+Require: Initial canary (x, y), Training set Dtrain , Canary
+    learning rate ηc                                                    θ(0)     θ(1)      θ(2)      θ(3)      θ(4)        θ(5)   θ(6)
+ 1: for t ∈ [T ] do                                                                          store all activations
+ 2:    Train model θ∗ on Dtrain ∪ {x}
+ 3:    Estimate ∇x ℓpriv (x, y)                                            (b) ReMat: Rematerialization (Checkpointing)
+ 4:    Update the canary: x = x + ηc ∇x ℓpriv (x, y)
+ 5: end for                                                             θ(0)     θ(1)      θ(2)      θ(3)      θ(4)        θ(5)   θ(6)
+                                                                               store checkpoints; recompute between
+5. OptiFluence: Initialize with Influence,                                 (c) ReMat+TBPTT: Rematerialization truncated
+   Optimize with Unrolled                                                             to a window of K steps
+
+In this section, we introduce our canary optimization method            θ(0)     θ(1)      θ(2)      θ(3)      θ(4)        θ(5)   θ(6)
+OptiFluence, which comprises two steps: i) initialization
+of the canary using influence functions (Section 5.1), and                                           K = 3 steps (gradient window)
+ii) optimization of the canary by efficient differentiation               Legend       state   stored checkpoint   truncated
+through unrolled model updates (Section 5.2).                                  forward    backprop    recompute+backprop
+
+                                                                       Figure 2. Improving memory utilization in a trade-off with
+5.1. Initialization Through Zeroth-Order Optimization
+                                                                       time (Rematerialization) and approximation (TBPTT).
+     of Influence
+Real-world data distributions often contain rare sub-modes
+or memorized outliers (Carlini et al., 2019a), which are diffi-        inference hypothesis test in Equation (3) and (after a log) to
+cult to generalize from; thus, as argued by Feldman (2021),            the objective function in the canary optimization (5).
+they require memorization to achieve better model perfor-              Remark 2. In maximizing the normalized self-influence,
+mance. We sample our initial canary from such rare points              we restricted the measurement function to influence values
+using influence functions (see Section 3), which quantify              over a discrete dataset Dtrain . Therefore, we are not optimiz-
+interactions among training samples. While heuristic, our              ing over a compact set and thus cannot achieve the optima
+approach is motivated by the conjecture proposed by Feld-              in problem (5). However, we use this pre-selection step to
+man & Zhang (2020) that samples with high self-influence               initialize our continuous canary optimization which does
+are the rare points that lie in the long-tail distribution: be-        not have this limitation.
+cause they cannot be explained by the rest of the training
+distribution, the network is forced to memorize them.                  5.2. Implicit Differentiation Through Unrolled Model
+                                                                            Updates
+We define the self-influence metric that we use for this
+purpose as follows:                                                    Consider the measurement function f , with the canary ex-
+                                                                                                       ∗
+Definition 2 (Normalized Self-Influence). Assume we have               ample (x, y), where θ(0) := θD    denotes the model ob-
+trained a model on the training set Dtrain = D ∪ {xi },                tained by training θ on dataset D until convergence, and
+                                                                        ∗
+we define sample i’s normalized self-influence as its self-            θD∪{(x,y)} denotes the model obtained by continuing train-
+influence divided by the largest amount of (cross-)influence           ing on D ∪ {(x, y)}. Then the privacy loss is defined as
+every other sample has on xi . Formally,                                                                     
+                                                                                              ∗                      ∗
+                                                                            ℓpriv (x, y) = f θD∪{(x,y)} ; x, y − f (θD ; x, y) .
+                            I(xi ; xi )
+                 ri =                        .               (6)
+                        maxxj ∈D I(xi ; xj )
+                                                                                                           ∗                   ∗
+                                                                       For an optimization step, let ψ := θD∪{(x,y)} and ϕ := θD .
+As in Section 3, αI(xi ; xj ) is the change in sample xi ’s loss
+if we up-weighted sample xj by α during training.                      Since ϕ does not depend on (x, y), expanding df (ϕ;        dx
+                                                                                                                                    x,y)
+
+                                                                       yields an explicit term ∂f∂x ϕ (with ϕ fixed) and an implicit
+We initialize our canary optimization with the maximizer               term through ϕ that vanishes. The corresponding explicit
+of normalized self-influence: xc = argmaxxi ∈Dtrain ri .                                      df (ψ; x,y)
+                                                                       term ∂f
+                                                                             ∂x ψ appears in      dx      and cancels in the difference
+We dub this initialization strategy Influence-based
+Initialization, or IF-Init for short. Writing the max-                 ℓpriv = f (ψ; x, y) − f (ϕ; x, y). The gradient therefore
+imum normalized self-influence as maxxi ∈Dtrain ri =                   reduces to
+                            i ;xi )
+maxxi ∈Dtrain =D∪{x} maxxI(x   I(xi ;xj ) , we note the connec-
+                                                                                                ∗
+                                                                                           df (θD∪{(x,y)} ; x, y)         ∂f ∂g dθ∗
+                         j ∈D
+tion to the Neyman-Pearson statistic Λ for the membership              ∇x ℓpriv (x, y) =                              =     ·   ·   ,
+                                                                                                     dx                   ∂g ∂θ∗ dx
+
+                                                                   5
+                                           OptiFluence: Principled Design of Privacy Canaries
+
+where ∂f                                        ∂g
+        ∂g is the measurement gradient, and ∂θ ∗ is the gra-           6.1. Experiment Setup
+dient of the canary-class logit, computable via a backward
+                                    ∗
+                                               ∗                       OptiFluence instantiation and baselines. For all Op-
+pass. The key issue is the term dθ dx , since θD∪{x,y} is im-          tiFluence canaries, we initialize the canary by searching
+plicitly defined. In practice, we compute ∇x ℓpriv directly
+                                                                       for the highest influence training samples as discussed in
+via automatic differentiation, which correctly accounts for
+                                                                       Section 5.1; we call this step IF-Init.
+all terms. Here, instead, we unroll the gradient updates of
+the model after T optimization steps as                                For the optimization step, we consider two methods for
+                                                                       the evaluation of the canary gradient ∇x ℓpriv . Our main
+   ∗
+                         PT −1                                         method, OptiFluence uses unrolled model updates with re-
+           := θ(0) − η            ∇θ ℓ θ(t) ; D ∪ {(x, y)} .
+                                                          
+  θD∪{x,y}                  t=0                                        materialization and truncation, ReMat+TBPTT. Unrolled
+                                                                       also employs unrolled updates but features no rematerializa-
+Replacing   the training loss ℓ(θ; D ∪ {(x, y)}) with                  tion or truncation. Due to its large memory footprint, our
+1                                                                      ablations featuring Unrolled is limited to MNIST.
+  P
+n   i L(θ; x i , yi ) + L(θ; x, y), derivative of the converged
+                                   ∗
+model w.r.t the input sample dθ  dx is
+                                                                       Evaluation setup. We evaluate OptiFluence on four
+      PT −1 hQT −1                    i                               standard datasets for privacy auditing: CIFAR-10,
+                                  (j)
+                                      ∇x ∇θ L θ(k) ; x, y ,
+                                                             
+ −η     k=0      j=k+1 I − ηH                                          CIFAR-100, HAM10K, and MNIST. HAM10K (Tschandl
+                                                           (7)         et al., 2018) contains 10,015 dermatoscopic images of skin
+where H (j) is the Hessian of the training loss at step j.             lesions across 7 categories. As medical patient data, it rep-
+Equation (7) makes the gradient tractable via automatic dif-           resents a realistic privacy-sensitive scenario for auditing.
+ferentiation, but storing the full computational graph across          We note that larger datasets are often practically infeasi-
+all T steps leads to prohibitive memory usage; Section 5.3             ble, as privacy auditing can require training hundreds (or
+addresses this bottleneck (see Figure 2 for an illustration).          thousands) of models. On MNIST, we train small two-layer
+                                                                       MLPs, and define OptiFluence as IF-Init followed by Un-
+5.3. Re-Materialization with Truncated                                 rolled. On CIFAR-10, CIFAR-100 and HAM10K, we
+     Backpropagation                                                   use ResNet-9 (He et al., 2016). Transferability experiments
+                                                                       use ResNet-9, 18, 50 (He et al., 2016) and WideResNet16-
+The Jacobian ∇x ∇θ L θ(k) ; x in Equation (7) is the only
+                                
+                                                                       4 (Zagoruyko & Komodakis, 2016) models. Due to the
+term that directly depends on x; every other term depends              larger model sizes, we use ReMat+TBPTT for the second
+on x through previous parameter updates, so the entire com-            OptiFluence step; we choose K = 4 as the window size for
+putational graph must be retained. An alternative is to trade          CIFAR-10 and HAM10K, and K = 2 for CIFAR-100.
+memory for extra computation by checkpointing and recom-
+puting parts of the computational graph, a strategy known
+                                                                       Auditing procedure. We consider the traditional DP audit-
+as Rematerialization (or ReMat for short). Instead of stor-
+                                                                       ing of Jagielski et al. (2020): we train many victim models
+ing all intermediate states {θ(t) }Tt=0 , only a subset is kept;
+                                                                       for every single canary while varying the canary’s member-
+missing states are recomputed during backpropagation at
+                                                                       ship. We use the LiRA membership inference attack (Carlini
+the cost of additional forward passes.
+                                                                       et al., 2022) with the hinge loss, and we follow contempo-
+Truncated Backpropagation Through Time (TBPTT)                         rary practices by reporting the attack’s true positive rate
+further addresses scaling by truncating gradient prop-                 (TPR) at a fixed low false positive rate (FPR) (see Figure 6
+agation (Williams & Peng, 1990).             Rather than               in Appendix E for ROC curves).
+                        PT −1 ∂ℓ QT            ∂θ (j) ∂θ (t)
+computing ∇x ℓ =          t=0 ∂θ (T )   j=t+1 ∂θ (j−1) ∂x ,            For training victim and shadow models, we use an oracle
+TBPTT approximates it with a shorter horizon ∇x ℓ ≈                    that randomly samples a training dataset from a fixed known
+PT −1       ∂ℓ
+                  QT      ∂θ (j) ∂θ (t)
+   t=T −K ∂θ (T )  j=t+1 ∂θ (j−1) ∂x where K ≪ T . This                base dataset D. Following Carlini et al. (2022), we ensure
+reduces both compute and memory requirements while still               that each canary is a member of the training data in exactly
+providing informative gradient signals.                                half of the models. We train 20k victim models per canary
+Together, rematerialization and TBPTT enable unrolled op-              for MNIST, and 128 victim models for CIFAR-10 and
+timization over long training runs for non-trivial models.             CIFAR-100. Unless explicitly mentioned, we run three
+                                                                       random seeds for each experiment, and we use the same
+                                                                       training procedure and architecture for OptiFluence, victim
+6. Evaluation                                                          models, and shadow models.
+We introduce our setup in Section 6.1, evaluate the effective-
+ness of OptiFluence in Section 6.2, and validate our design            Baselines. We use in-distribution (ID) examples (i.e., ran-
+in Section 6.3 with a thorough ablation study.                         domly sampled from the training dataset), mislabeled ex-
+
+                                                                   6
+                                              OptiFluence: Principled Design of Privacy Canaries
+
+Table 1. OptiFluence yields almost perfect detectability on all               Table 2. Auditing DP-SGD on CIFAR-10 with OptiFluence
+datasets. TPR@0.1%FPR (%) for baselines and OptiFluence                       canaries. We report the global-threshold TPR (Aerni et al., 2024).
+canaries.
+                                                                                 Theoretical ε               0.5     1       2         6       8
+ Methods      In-Distribution   Mislabeled    Adversarial   OptiFluence
+ MNIST          0.1 ± 0.0        92.1 ± 5.2    97.8 ± 1.6   100.0 ± 0.0          TPR@0.1%FPR (%)             0.0    1.6      1.6       4.7    6.2
+ CIFAR-10      24.6 ± 19.8      72.0 ± 22.3    89.9 ± 7.6    99.6 ± 0.2
+ CIFAR-100     68.2 ± 25.3      68.2 ± 27.2   72.9 ± 22.1   100.0 ± 0.0
+ HAM10K         0.5 ± 0.9         1.0 ± 1.8     6.3 ± 3.4   100.0 ± 0.0       Table 3. Privacy lower bounds ε̂− for DP-SGD on MNIST.
+                                                                              Lower bounds are computed using Zanella-Beguelin et al. (2023)
+                                                                              with δ = 10−5 as confidence intervals.
+amples (Nasr et al., 2021; Steinke et al., 2023; Aerni et al.,
+2024), and adversarial examples (Nasr et al., 2021) as base-                    Theoretical ε         0.5      1         2         6           8
+line canaries. We defer the exact training and optimization                     TPR@0.1%FPR           0.10   0.13    0.26      0.31           0.32
+details to Appendix D.                                                                                 (0,    (0,     (0,     (0.26,         (0.35,
+                                                                                Lower bound ε̂−
+                                                                                                      ∞)     ∞)      ∞)       0.93)          0.74)
+
+6.2. Validation
+OptiFluence produces canaries with nearly optimal                             training data (possibly with a zero-knowledge proof of sam-
+TPR@0.1%FPR. As shown in Table 1, OptiFluence                                 pling (Shamsabadi et al., 2024)).
+achieves almost perfect canary detectability on all datasets                  We hence evaluate the transferability of OptiFluence-
+(see Table 8 in Appendix E.1 for corresponding global-                        optimized canaries by optimizing canaries for a ResNet-9
+threshold results), demonstrating significant performance                     model (trained on CIFAR-10) and inserting them into the
+enhancement compared to baselines. In particular, Op-                         training data of ResNet-18, ResNet-50 and WideResNet16-
+tiFluence canaries are often orders of magnitude more                         4 models. Our best canaries optimized on the small model
+detectable. This stands in contrast to mislabeled and ad-                     transfer nearly perfectly (100% TPR@0.1%FPR) to the
+versarial examples; those can exhibit high TPRs, but only                     larger models—despite differences in architecture and train-
+unreliably (as indicated by the large standard error on                       ing procedures (e.g., learning rate scheduling for the larger
+CIFAR-100 and CIFAR-10). Notably, models trained                              models). In Appendix E.5, we further present transferability
+on CIFAR-100 yield higher privacy detectability across                        results for the Unrolled baseline over different-width MLPs
+baselines due to being more prone to overfitting and the                      on MNIST, where we observe similarly strong transferabil-
+larger number of classes (as noted by (Shokri et al., 2017)).                 ity despite architectural differences.
+See Figure 1 and Appendix E for the full results. In contrast,
+for MNIST, models readily memorize atypical samples, so
+                                                                              DP-SGD auditing. Our canaries are architecture- and
+mislabeled and adversarial baselines achieve high detectabil-
+                                                                              training-agnostic; as such, we can use them to audit
+ity (92.1% and 97.8%, respectively) but with large variance.
+                                                                              DP-SGD. We hence optimize canaries for ResNet-9 on
+                                                                              CIFAR-10, and insert them into DP-SGD training with
+OptiFluence scales with larger datasets. Table 6 in                           privacy parameter ε ∈ {0.5, 1, 2, 6, 8}, δ = 10−5 , and
+Section D.1 reports wall-clock time and peak VRAM usage                       clipping norm 1.0. We use a Rényi-DP accountant
+for OptiFluence across datasets. OptiFluence scales from                      (dp-accounting) to calculate the noise scale σ.
+the small MNIST dataset to CIFAR-10 and CIFAR-100
+while maintaining near-perfect performance. Without mem-                      Table 2 shows the results for our most sensitive canary.
+ory optimization, exact unrolled gradients (Section 5.2)                      As expected, attack success improves with larger privacy
+cannot fit ResNet models in memory; ReMat+TBPTT en-                           budgets but is significantly diminished compared to non-
+ables scaling to ResNet-50, WideResNet, and datasets with                     privatized models. However, we note that no input-space
+larger output layers (CIFAR-100 has 10× more classes                          canary (including ours) provides tight bounds for DP-SGD:
+than CIFAR-10). The optimization step peaks at 80GB                           the corresponding adversary model does not have access
+VRAM on a single H100 GPU and can be further reduced by                       to the sampling procedure and cannot manipulate model
+tuning the TBPTT window size K—our ablations (Figure 9                        updates, a requirement for tight auditing (Nasr et al., 2021).
+in Appendix E.7) show performance remains high even with                      Annamalai & Cristofaro (2024) achieve tighter lower bounds
+aggressive truncation. The canary initialization step has a                   via worst-case initialization, pre-training the model on aux-
+higher computational cost but is performed only once.                         iliary data to maximize gradient distinguishability of the
+                                                                              target canary. This requires the model provider to use a
+Optimized canaries transfer between architectures.                            specific weight initialization, which conflicts with our inde-
+Transferability of input-space canaries is important, be-                     pendent third-party auditing setup; requiring a provider to
+cause it enables efficient third-party audits: auditors can                   include a specific training sample is a narrower and more
+require model trainers to include these samples in their                      auditor-friendly obligation than dictating an initialization
+
+                                                                          7
+                                                OptiFluence: Principled Design of Privacy Canaries
+
+ Method                    Initialization       Optimization      Results
+                                                  Remat+       TPR@0.1%
+                     ID Mislabeled IF-Init
+                                                  TBPTT         FPR (%)
+ In-Distribution       ✓       ✗            ✗        ✗          24.6 ± 19.8
+ Influence-Initialized ✗       ✗            ✓        ✗         31.01 ± 17.11
+ OptiFluence
+                       ✓       ✗            ✗        ✓         38.02 ± 25.52
+ w/o IF-Init
+ OptiFluence
+                       ✓      ✓             ✓        ✓         75.52 ± 19.99
+ w/ Mislabeled
+ OptiFluence          ✗        ✗            ✓        ✓         99.60 ± 0.19                    (a) Step 1                (b) Step 600
+                                                                                   Figure 3.    Proper initialization is essential for trun-
+Table 4. Ablation of OptiFluence on CIFAR-10. Influence-                           cated backpropagation. A ReMat+TBPTT-optimized ca-
+based initialization and optimization each improve canary de-                      nary for CIFAR-10 initialized randomly achieves only 18.8%
+tectability, and the combination achieves near-perfect detectability.              TPR@0.1%FPR. The canary looks very out-of-distribution.
+
+
+strategy. Despite this, OptiFluence canaries remain de-                            optimized canaries, which resemble in-distribution samples
+tectable even under strong DP protection: at ε = 1, we                             even for random initializations (see Figure 5). Hence, ini-
+achieve 1.6% TPR@0.1%FPR (see Table 2). Note that the                              tialization from a high-influence training image (IF-Init) is
+non-DP baselines on CIFAR-10 (Table 1) are elevated due                            necessary for achieving high detectability, thereby justifying
+to memorization effects specific to this architecture and                          OptiFluence’s two-step design.
+training setup; we discuss this in Section E.8.
+                                                                                   With canary optimization, mislabeling is not effective.
+Privacy lower bounds. While we report TPR@FPR di-
+                                                                                   Mislabeled samples are known to be strong canaries; indeed,
+rectly, membership inference results can be converted to
+                                                                                   we find that mislabeling in-distribution images increases
+differential privacy lower bounds (Zanella-Beguelin et al.,
+                                                                                   their detectability. However, IF-Init retains the selected im-
+2023): ε̂− = max{log 1−δ−FPR FNR   , log 1−δ−FNR
+                                           FPR   }, where
+                                                                                   age’s true label. Thus, one might expect that mislabeling
+FNR = 1− TPR. We apply this to DP-SGD on MNIST
+                                                                                   this initial canary further improves detectability after opti-
+(Table 3). However, for strong privacy guarantees (ε ≤ 2),
+                                                                                   mization. Yet, as seen in Table 4 (OptiFluence + Mis.),
+estimated bounds are vacuous despite non-zero TPR, and
+                                                                                   mislabeling the high-influence sample before optimization
+remain wide even for ε ≥ 6. This occurs because the conver-
+                                                                                   decreases the TPR@0.1%FPR almost threefold.
+sion requires large TPR/FPR differences and substantially
+more shadow models than our 20k for tight bounds in the                            Mislabeling creates label-inconsistent outliers that models
+low-ε regime.                                                                      must memorize (Zhang et al., 2021; Arpit et al., 2017).
+                                                                                   While memorized examples can be stronger canaries than
+We thus report TPR@FPR as our primary metric: (i) it
+                                                                                   typical samples, IF-Init already targets naturally hard-to-fit
+applies to any training algorithm (DP or non-DP); (ii)
+                                                                                   tail examples (and outperforms mislabeled baselines). We
+TPR@FPR remains informative even when ε̂− is vacuous;
+                                                                                   conjecture that mislabeling tail samples compounds two
+and (iii) recent work shows privacy risks can be formalized
+                                                                                   sources of anomaly (atypicality + incorrect label), making
+directly in an attack framework without DP parameters (Ku-
+                                                                                   them too anomalous for our parametric membership infer-
+lynych et al., 2024).
+                                                                                   ence approach to effectively detect.
+6.3. Ablations                                                                     Truncated backpropagation introduces negligible error.
+                                                                                   We use ReMat as an approximation where Unrolled op-
+We perform ablation studies on CIFAR-10 to explain our
+                                                                                   timization is computationally infeasible. As a reminder,
+design choices at each stage of OptiFluence. As summa-
+                                                                                   ReMat+TBPTT truncates gradients to only a window of K
+rized in Table 4, each choice is necessary to generate the
+                                                                                   training steps, thereby introducing a tradeoff between com-
+strongest possible canary.
+                                                                                   putational cost and approximation errors. We empirically
+                                                                                   evaluate this tradeoff in Figure 9. The ReMat+TBPTT-
+Proper initialization is essential for truncated backprop-
+                                                                                   optimized canaries match Unrolled-optimized ones in terms
+agation. TBPTT skips earlier steps of training, which
+                                                                                   of TPR@0.1%FPR, despite the small window sizes (K ∈
+introduces approximation errors in the unrolled gradient.
+                                                                                   (2, 4)). Moreover, we observe that the resulting surrogate
+Because of this error, canary initialization is crucial for Re-
+                                                                                   canary loss is lower under truncation, suggesting that trunca-
+Mat+TBPTT. For example, TBPTT starting from a random
+                                                                                   tion with well-chosen window sizes can act as a regularizer.
+initialization yields a canary with 18.8% TPR@0.1%FPR.
+Figure 3 hints at the cause: Despite showing distinct patterns                     The combined steps result in our final method OptiFluence,
+compared to the initialization, the final canary does not re-                      which achieves 99.6% TPR@0.1%FPR. We next situate
+semble a CIFAR-10 image. This is in contrast to Unrolled-                          these empirical gains within a theoretical framework by con-
+
+                                                                               8
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+necting OptiFluence to the gradient orthogonality condition         the implicit function theorem, which introduces convergence
+used in prior work.                                                 assumptions. While the resulting zero-order self-influence
+                                                                    signal is effective for candidate pre-selection (see IF-Init
+6.4. Discussion: Connection to the Gradient                         in Section 5.1), the first-order gradient in Equation (8) pro-
+     Orthogonality Condition                                        duces noisy, high-variance estimates that limit optimization
+                                                                    performance. OptiFluence avoids these approximations
+OptiFluence        addresses      the    canary      gradient       entirely by differentiating directly through the unrolled train-
+∇x f (θD∪{(x,y)} ; x, y) by differentiating directly through        ing trajectory, yielding lower-variance gradient estimates
+the unrolled training trajectory. An alternative approach is        that drive the rest of the performance gap visible in Table 5.
+IF-Opt (Appendix A), which instead uses first-order deriva-
+tives of influence functions to approximate this gradient
+without unrolling. Concretely, IF-Opt approximates the              7. Conclusions
+effect of perturbing the canary x on the measurement f via:
+                                                                   We introduced OptiFluence, a principled framework for
+  ∇x f θD∪{x} ; x ≈                                                 privacy auditing that formulates canary design as a bilevel
+                      ⊤                                            optimization problem. By combining influence-based pres-
+     − ∇θ f θD∪{x} ; x H−1 ∇x ∇θ L θD∪{x} ; x , (8)
+                                             
+                                                                    election with memory-efficient unrolled optimization, our
+where H = ∇2θ L(θ∗ ; Dtrain ) is the Hessian of the training        method systematically constructs canaries that maximize
+loss. The inverse Hessian H−1 is the central quantity: it           their detectability under membership inference attacks. This
+accounts for how curvature of the loss landscape shapes the         approach addresses the limitations of prior heuristic strate-
+canary’s influence on the trained model.                            gies, such as mislabeled or out-of-distribution samples, that
+                                                                    may underestimate privacy leakage and yield inconsistent
+Maddock et al. (2023) independently arrive at an inverse-           auditing signals.
+Hessian quantity as the principled canary objective via a
+different route. Under the assumption that model parameter          Our empirical results across four datasets (MNIST,
+updates u follow a Gaussian distribution N (µ, Σ), the log-         CIFAR-10, CIFAR-100, and HAM10K) demonstrate
+likelihood ratio between models trained with versus without         that optimized canaries achieve near-perfect detectability—
+the canary x evaluates to                                           99.6% TPR@0.1%FPR on CIFAR-10, 4× higher than
+                                                                  in-distribution baselines—while also transferring effectively
+             pin (u)                                                across model architectures. These findings show that pri-
+       log              = ± 21 ∇ℓ(x)⊤ (kΣ)−1 ∇ℓ(x),
+             pout (u)                                               vacy auditing can move beyond ad hoc constructions toward
+                                                                    a rigorous and scalable methodology.
+where Σ is the covariance of updates and k is the number
+of updates. Maximizing this expression requires computing           Limitations. Optimized canaries may not resemble real-
+the inverse-Hessian-vector product (IVHP) (kΣ)−1 ∇ℓ(x),             istic training samples. Imposing a realism constraint via a
+connecting directly to the H−1 computation in Equa-                 similarity metric to the data distribution is straightforward
+tion (8). Maddock et al. declare computing (kΣ)−1                   within our bilevel framework, but requires committing to
+in high Pdimensions infeasible, and instead approximate             an acceptable input distribution, which itself has privacy
+Σ ≈ n1 Pi ui u⊤  i , replacing the IHVP with the tractable          implications we leave to future work.
+proxy n1 i ⟨ui , ∇ℓ(x)⟩2 . Nasr et al. (2023, Algorithm 3)
+pursue a related but separately motivated objective: mini-          Looking forward, we believe that optimized canaries can
+mizing the cosine similarity between the canary gradient and        serve as standardized auditing primitives for both practi-
+the mean in-distribution gradient. We show in Appendix B            tioners and regulators. They not only provide tighter em-
+that both approaches implement variants of the same under-          pirical lower bounds on privacy leakage, but also establish
+lying principle, which we call the orthogonality condition,         a foundation for auditing frameworks that are model- and
+and that both treat the model as fixed, ignoring how canary         domain-agnostic. Future work should extend these ideas to
+inclusion changes the trained parameters.                           larger datasets, federated and distributed settings, and au-
+                                                                    diting of differentially private training at scale. Ultimately,
+Both IF-Opt and OptiFluence go beyond this fixed-model              our results suggest that principled canary optimization is a
+proxy by directly modeling how canary inclusion changes             key step toward reliable and reproducible privacy audits in
+the trained model and, in turn, the privacy loss. This design       modern machine learning.
+choice already yields substantial gains: Nasr et al. (2023,
+Algorithm 3) achieves only 0.2–7.4% TPR@0.1%FPR on
+MNIST, matching heuristic baselines (see Appendix B). The
+two methods differ, however, in approximation quality. IF-
+Opt uses the EK-FAC Hessian approximation together with
+
+                                                                9
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+Impact Statement                                                      References
+This paper presents methods to improve privacy auditing               Abadi, M., Chu, A., Goodfellow, I., McMahan, H. B.,
+of machine learning models. The primary intended im-                    Mironov, I., Talwar, K., and Zhang, L. Deep learning
+pact is beneficial: enabling regulators, auditors, and model           with differential privacy. In Proceedings of the 2016
+providers to more effectively assess privacy risks in de-              ACM SIGSAC Conference on Computer and Communi-
+ployed ML systems. By making privacy auditing more ac-                  cations Security, CCS ’16, pp. 308–318. Association for
+cessible and efficient, our work can help protect individuals           Computing Machinery, 2016. ISBN 978-1-4503-4139-
+whose data is used in model training.                                  4. doi: 10.1145/2976749.2978318. URL https:
+                                                                       //doi.org/10.1145/2976749.2978318.
+As with any security or privacy research, there is potential
+for misuse. The techniques we present could inform adver-             Aerni, M., Zhang, J., and Tramèr, F. Evaluations of machine
+saries about which types of training data are most vulnerable           learning privacy defenses are misleading, 2024. URL
+to privacy attacks, or help malicious actors craft data points          http://arxiv.org/abs/2404.17399.
+specifically designed to be memorized. We believe the
+benefits of enabling effective privacy auditing substantially         Altschuler*, J. M. and Talwar*, K. Privacy of noisy stochas-
+outweigh these risks, as transparent auditing mechanisms                tic gradient descent: More iterations without more privacy
+are essential for building trustworthy ML systems. Fur-                 loss. In NeurIPS, 2022. URL https://arxiv.org/
+thermore, the existence of optimized canaries incentivizes              abs/2205.13710.
+the development and deployment of stronger privacy pro-
+tections, such as differential privacy, ultimately improving          Annamalai, M. S. M. S. and Cristofaro, E. D. Nearly tight
+privacy outcomes.                                                       black-box auditing of differentially private machine learn-
+We encourage responsible disclosure practices when using                ing. In The thirty-eighth annual conference on neural
+these methods for auditing production systems, and recom-               information processing systems, 2024. URL https:
+mend that auditors work with model providers to remediate              //openreview.net/forum?id=cCDMXXiamP.
+identified privacy risks rather than publicly exposing vulner-
+abilities.                                                            Arpit, D., Jastrz˛ebski, S., Ballas, N., Krueger, D., Bengio,
+                                                                        E., Kanwal, M. S., Maharaj, T., Fischer, A., Courville,
+                                                                        A., Bengio, Y., and Lacoste-Julien, S. A closer look at
+Statement on LLM Use                                                    memorization in deep networks. In Proceedings of the
+We have used LLMs for the purposes of a) re-writing and                 34th International Conference on Machine Learning, pp.
+paraphrasing text in the paper for clarity; and b) coding and           233–242. PMLR, 2017. URL https://proceedi
+implementation of some of the techniques.                               ngs.mlr.press/v70/arpit17a.html.
+
+                                                                      Bae, J., Ng, N., Lo, A., Ghassemi, M., and Grosse, R. B.
+Acknowledgement                                                         If influence functions are the answer, then what is the
+We acknowledge the following sponsors, who support our                  question? 35:17953–17967, 2022. URL https://pr
+research with financial and in-kind contributions: CIFAR                oceedings.neurips.cc/paper_files/pap
+through the Canada CIFAR AI Chair, NSERC through the                    er/2022/file/7234e0c36fdbcb23e7bd56b
+Discovery Grant and an Alliance Grant with ServiceNow                   68838999b-Paper-Conference.pdf.
+and DRDC, the Schmidt Sciences foundation through the
+AI2050 Early Career Fellow program. Resources used                    Bae, J., Lin, W., Lorraine, J., and Grosse, R. Training data
+in preparing this research were provided, in part, by the               attribution via approximate unrolling. 37:66647–66686,
+Province of Ontario, the Government of Canada through                   2024. URL https://proceedings.neurips.
+CIFAR, and companies sponsoring the Vector Institute. We                cc/paper_files/paper/2024/hash/7af60
+thank the computing team at the University of Toronto’s                 ccb99c7a434a0d9d9c1fb00ca94-Abstrac
+Computer Science Department for administering and procur-               t-Conference.html.
+ing the compute infrastructure used for the experiments in
+this paper.                                                           Balle, B., Barthe, G., and Gaboardi, M. Privacy amplifica-
+                                                                        tion by subsampling: Tight analyses via couplings and
+                                                                        divergences. In Advances in Neural Information Process-
+                                                                        ing Systems, volume 31. Curran Associates, Inc., 2018.
+                                                                        URL https://proceedings.neurips.cc/p
+                                                                        aper/2018/hash/3b5020bb891119b9f5130
+                                                                        f1fea9bd773-Abstract.html.
+
+                                                                 10
+                                    OptiFluence: Principled Design of Privacy Canaries
+
+Balsam, T. hlb-CIFAR10: Train to 94% on cifar-10 in <6.3           Goodfellow, I. J., Shlens, J., and Szegedy, C. Explaining and
+  s on a single a100, 2023. URL https://github.c                     harnessing adversarial examples, 2015. URL https:
+  om/tysam-code/hlb-CIFAR10.                                        //arxiv.org/abs/1412.6572.
+Boglioni, M., Liu, T., Ilyas, A., and Wu, Z. S. Optimizing         Grosse, R., Bae, J., Anil, C., Elhage, N., Tamkin, A., Tajdini,
+  Canaries for Privacy Auditing with Metagradient Descent,           A., Steiner, B., Li, D., Durmus, E., Perez, E., et al. Study-
+  2025. URL http://arxiv.org/abs/2507.158                            ing large language model generalization with influence
+  36.                                                                functions. arXiv preprint arXiv:2308.03296, 2023.
+Carlini, N., Erlingsson, U., and Papernot, N. Distribution         Hammoudeh, Z. and Lowd, D. Training data influence
+  density, tails, and outliers in machine learning: Metrics          analysis and estimation: a survey. Machine Learning,
+  and applications, 2019a. URL https://arxiv.or                     113(5):2351–2403, March 2024. ISSN 1573-0565. doi:
+  g/abs/1910.13427.                                                 10.1007/s10994-023-06495-7. URL http://dx.doi
+                                                                     .org/10.1007/s10994-023-06495-7.
+Carlini, N., Liu, C., Erlingsson, U., Kos, J., and Song,
+  D. The secret sharer: Evaluating and testing unin-               He, K., Zhang, X., Ren, S., and Sun, J. Deep residual learn-
+  tended memorization in neural networks, 2019b. URL                 ing for image recognition. In Proceedings of the IEEE
+  http://arxiv.org/abs/1802.08232.                                   conference on computer vision and pattern recognition,
+                                                                     pp. 770–778, 2016.
+Carlini, N., Tramèr, F., Wallace, E., Jagielski, M., Herbert-
+  Voss, A., Lee, K., Roberts, A., Brown, T., Song, D.,             Jagielski, M., Ullman, J., and Oprea, A. Auditing differ-
+  Erlingsson, U., Oprea, A., and Raffel, C. Extracting               entially private machine learning: How private is private
+  training data from large language models. pp. 2633–2650,           SGD? 33, 2020. URL https://papers.nips.cc
+  2021. ISBN 978-1-939133-24-3. URL https://www.                     /paper/2020/hash/fc4ddc15f9f4b4b06ef
+  usenix.org/conference/usenixsecurity                               7844d6bb53abf-Abstract.html.
+  21/presentation/carlini-extracting.
+                                                                   Koh, P. W. and Liang, P. Understanding black-box pre-
+Carlini, N., Chien, S., Nasr, M., Song, S., Terzis, A., and          dictions via influence functions. In Proceedings of the
+  Tramèr, F. Membership inference attacks from first prin-          34th International Conference on Machine Learning, pp.
+  ciples. pp. 1897–1914. IEEE Computer Society, 2022.               1885–1894. PMLR, 2017. URL https://procee
+  ISBN 978-1-6654-1316-9. doi: 10.1109/SP46214.2022                  dings.mlr.press/v70/koh17a.html. ISSN:
+  .9833649. URL https://www.computer.org/c                           2640-3498.
+  sdl/proceedings-article/sp/2022/13160
+  0b519/1FlQBPf7ixy.                                               Krantz, S. G. and Parks, H. R. The Implicit Function
+                                                                     Theorem: History, Theory, and Applications. Springer,
+Dwork, C., McSherry, F., Nissim, K., and Smith, A. Cal-              2013. ISBN 978-1-4614-5980-4 978-1-4614-5981-1.
+ ibrating noise to sensitivity in private data analysis. In          doi: 10.1007/978- 1- 4614- 5981-1. URL https:
+ Halevi, S. and Rabin, T. (eds.), Theory of Cryptography,            //link.springer.com/10.1007/978-1-4
+ pp. 265–284. Springer, 2006. ISBN 978-3-540-32732-5.                614-5981-1.
+ doi: 10.1007/11681878_14.
+                                                                   Kulynych, B., Yaghini, M., Cherubin, G., Veale, M., and
+Engstrom, L., Ilyas, A., Chen, B., Feldmann, A., Moses, W.,         Troncoso, C. Disparate vulnerability to membership in-
+  and Madry, A. Optimizing ml training with metagradient             ference attacks. 2022(1):460–480, 2022. ISSN 2299-
+  descent. arXiv preprint arXiv:2503.13751, 2025.                    0984. doi: 10.2478/popets-2022-0023. URL https:
+                                                                    //petsymposium.org/popets/2022/popet
+Feldman, V. Does learning require memorization? a short              s-2022-0023.php.
+  tale about a long tail, 2021. URL https://arxiv.
+  org/abs/1906.05271.                                              Kulynych, B., Gomez, J. F., Kaissis, G., Calmon, F., and
+                                                                    Troncoso, C. Attack-aware noise calibration for differ-
+Feldman, V. and Zhang, C. What neural networks memo-                 ential privacy. In The Thirty-eighth Annual Conference
+  rize and why: Discovering the long tail via influence              on Neural Information Processing Systems, 2024. URL
+  estimation. In Larochelle, H., Ranzato, M., Hadsell,               https://openreview.net/forum?id=hOcs
+  R., Balcan, M., and Lin, H. (eds.), Advances in Neural             UrOY0D.
+  Information Processing Systems, volume 33, pp. 2881–
+  2891. Curran Associates, Inc., 2020. URL https:                  Maddock, S., Sablayrolles, A., and Stock, P. CANIFE:
+  //proceedings.neurips.cc/paper_files                              Crafting canaries for empirical privacy measurement in
+  /paper/2020/file/1e14bfe2714193e7af5                              federated learning, 2023. URL http://arxiv.org/
+  abc64ecbd6b46-Paper.pdf.                                          abs/2210.02912.
+
+                                                              11
+                                      OptiFluence: Principled Design of Privacy Canaries
+
+Meeus, M., Wutschitz, L., Zanella-Béguelin, S., Tople, S.,                2018. ISSN 2052-4463. doi: 10.1038/sdata.2018.161.
+ and Shokri, R. The Canary’s Echo: Auditing Privacy                       URL https://www.nature.com/articles/
+ Risks of LLM-Generated Synthetic Text, 2025. URL                         sdata2018161.
+ http://arxiv.org/abs/2502.14921.
+                                                                        Wen, Y., Bansal, A., Kazemi, H., Borgnia, E., Goldblum,
+Nasr, M., Song, S., Thakurta, A., Papernot, N., and Car-                 M., Geiping, J., and Goldstein, T. Canary in a Coalmine:
+  lini, N. Adversary instantiation: Lower bounds for                     Better Membership Inference with Ensembled Adversar-
+  differentially private machine learning. 2021. URL                     ial Queries. 2022. URL https://openreview.n
+  http://arxiv.org/abs/2101.04535.                                       et/forum?id=b7SBTEBFnC.
+
+Nasr, M., Hayes, J., Steinke, T., Balle, B., Tramèr, F., Jagiel-        Williams, R. J. and Peng, J. An efficient gradient-based algo-
+  ski, M., Carlini, N., and Terzis, A. Tight auditing of differ-         rithm for on-line training of recurrent network trajectories.
+  entially private machine learning. In Proceedings of the               2(4):490–501, 1990. doi: 10.1162/neco.1990.2.4.490.
+  32nd USENIX Conference on Security Symposium, Sec
+ ’23. USENIX Association, 2023. ISBN 978-1-939133-                      Yoon, S., Jeung, W., and No, A. Adversarial sample-based
+  37-3.                                                                   approach for tighter privacy auditing in final model-only
+                                                                          scenarios, 2024. URL http://arxiv.org/abs/
+Panda, A., Tang, X., Nasr, M., Choquette-Choo, C. A., and                 2412.01756. version: 1.
+  Mittal, P. Privacy auditing of large language models. In
+                                                                        Yue, X., Inan, H. A., Li, X., Kumar, G., McAnallen, J.,
+  ICML 2024 next Generation of AI Safety Workshop, 2024.
+                                                                          Shajari, H., Sun, H., Levitan, D., and Sim, R. Synthetic
+  URL https://openreview.net/forum?id=
+                                                                          Text Generation with Differential Privacy: A Simple and
+  6mVZUh4kkY.
+                                                                          Practical Recipe, 2023. URL http://arxiv.org/
+Pillutla, K., Andrew, G., Kairouz, P., McMahan, H. B.,                    abs/2210.14348.
+   Oprea, A., and Oh, S. Unleashing the power of random-
+                                                                        Zagoruyko, S. and Komodakis, N. Wide residual networks.
+   ization in auditing differentially private ML. 36:66201–
+                                                                          In BMVC, 2016.
+   66238, 2023. URL https://proceedings.neur
+   ips.cc/paper_files/paper/2023/hash/d                                 Zanella-Beguelin, S., Wutschitz, L., Tople, S., Salem,
+   09ef5264966e17adffd3157265c9946-Abstr                                  A., Rühle, V., Paverd, A., Naseri, M., Köpf, B., and
+   act-Conference.html.                                                   Jones, D. Bayesian estimation of differential privacy.
+                                                                          In Krause, A., Brunskill, E., Cho, K., Engelhardt, B.,
+Shamsabadi, A. S., Tan, G., Cebere, T. I., Bellet, A.,
+                                                                          Sabato, S., and Scarlett, J. (eds.), Proceedings of the
+  Haddadi, H., Papernot, N., Wang, X., and Weller, A.
+                                                                          40th International Conference on Machine Learning,
+  Confidential-dpproof: Confidential proof of differentially
+                                                                          volume 202 of Proceedings of Machine Learning Re-
+  private training. In Proceedings of the 12th International
+                                                                          search, pp. 40624–40636. PMLR, 23–29 Jul 2023. URL
+  Conference on Learning Representations, 2024.
+                                                                          https://proceedings.mlr.press/v202/z
+Shokri, R., Stronati, M., Song, C., and Shmatikov, V. Mem-                anella-beguelin23a.html.
+  bership inference attacks against machine learning mod-
+                                                                        Zhang, C., Bengio, S., Hardt, M., Recht, B., and Vinyals, O.
+  els. In 2017 IEEE symposium on security and privacy
+                                                                          Understanding deep learning (still) requires rethinking
+  (SP), pp. 3–18, 2017. doi: 10.1109/SP.2017.41.
+                                                                          generalization. Commun. ACM, 64(3):107–115, February
+Steinke, T., Nasr, M., and Jagielski, M. Privacy Auditing                 2021. ISSN 0001-0782. doi: 10.1145/3446776. URL
+  with One (1) Training Run. 36:49268–49280, 2023. URL                    https://doi.org/10.1145/3446776.
+  https://proceedings.neurips.cc/paper
+  _files/paper/2023/hash/9a6f6e0d6781d
+  1cb8689192408946d73-Abstract-Confere
+  nce.html.
+
+Thakkar, O., Ramaswamy, S., Mathews, R., and Beaufays,
+  F. Understanding Unintended Memorization in Federated
+  Learning, 2020. URL http://arxiv.org/abs/
+  2006.07490.
+
+Tschandl, P., Rosendahl, C., and Kittler, H. The HAM10000
+  dataset, a large collection of multi-source dermatoscopic
+  images of common pigmented skin lesions. 5(1):180161,
+
+                                                                   12
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+A. IF-Opt: First-order Optimization with Influence Functions
+In this section, we present a new method to calculate the canary gradient using the model’s inverse-Hessian-vector products
+(IHVPs). This formulation of the canary gradient allows us to benefit from the advances in calculation of IHVPs of large
+neural networks (e.g. EK-FAC approximations) which are primarily studied in the training data attribution literature.
+
+A.1. Background
+Influence functions are a classical technique from robust statistics that were made scalable by Koh & Liang (2017) to explain
+large ML model’s predictions by means of identifying the “most influential” training samples for a given prediction.
+Assume we have trained the optimal model parameters θ∗ on a training set Dtrain = {zi | zi = (xi , yi )}, where xi , yi
+are input feature and labels. Using a per-sample loss function L(θ; zi ) we have the classical ERM optimization problem
+                      PN
+θ∗ = argminθ∈Rd N1 i=1 L(θ; zi ).
+The classical influence setting assumes the optimizer θ∗ exists and are unique. We want to understand the effect of adding (or
+                     P example zc to the training set. We can parametrize the optimizer using the weight α of this sample:
+removing) a new training
+θ∗ (α) = argmin N1 i L(θ; zi ) + αL(θ; zc ) We define the influence of zc on θ∗ via its first-order Taylor approximation of
+the response function at α = 0. Given sufficient regularity, we can use the Implicit Function Theorem (Krantz & Parks,
+2013) to calculate the influence as:
+                                                       ∗
+                                         Iθ∗ (zc ) ≜ dθ
+                                                     dα          = −H −1 ∇θ L(θ∗ ; zc ),                                     (9)
+                                                           α=0
+
+where H = ∇2θ ℓ(θ∗ ; Dtrain ) is the Hessian of the optimized model parameters on the training set. Using a first-order
+approximation of Equation (9) and setting α = N1 , we can estimate the influence of changing sample zc ’s weight on the
+final model parameters with θ∗ (α) − θ∗ ≈ αIθ∗ (zc ) = −αH −1 ∇θ L(θ∗ ; zc ).
+Note that θ∗ (α) − θ∗ ∈ RD , i.e., the influence lives in the (possibly very large) weight-space. To make influence more
+interpretable, it is customary to define a measurement function f and instead ask: how does changing sample zc ’s weight
+changes the measurement, i.e., f (θ∗ (α)) − f (θ∗ )?
+In the data attribution literature, a good measurement function is often the validation loss or the logits for the query example
+zc . Using the chain rule, calculating the influence on measurement function f is straightforward:
+                             f (θ∗ (α)) − f (θ∗ ) ≈ αIf (zc ) = −α∇θ f (θ∗ )⊤ H −1 ∇θ L(θ∗ ; zc )                          (10)
+where If (·) is the influence on measurement f .
+
+A.2. Canary Optimization Using Influence Functions
+Returning to our original goal of calculating the canary gradient ∇x ℓpriv (x, y), our reformulation of the privacy loss
+(Equation (4) in Section 4) appears as self-influence in Equation (10) which gives us a functional tool to maximize the
+privacy loss ℓpriv (x, y).
+Concretely, we use Koh & Liang (2017, Section 2.2). It is shown that the impact of perturbing a training sample x to x + ∆x
+                                                                                       ⊤
+on a test sample xc measurement (e.g. loss) f (h(θD∪{x} ; xc )) is approximated by dIf,θ D∪{x}
+                                                                                               ∆x where
+
+                        dIf,θD∪{x} (x, xc ) = −∇θ f (h(θD∪{x} ; xc ))⊤ Hθ−1 ∇x ∇θ L(h(θD∪{x} ; x))                         (11)
+
+This is maximized when we set ∆x = κdIf,θD∪{x} (x, xc ) for some positive scalar κ. We choose the test point to be xc = x
+to match the quantity we seek to optimize. Therefore, we have
+                                          ∇x f (h(θD∪{x} ; x)) = dIf,θD∪{x} (x, x)
+
+Note that ∇θ L(h(θD∪{x} ; x)) is a Jacobian (w.r.t. input x) calculated over the canary’s per-sample gradient (w.r.t model
+parameters θ). Therefore, the gradient is of size O(n2 d) where n2 is the number of inputs, and d is the number of model
+parameters. To make this calculation viable for larger models, we: i) calculate the inverse-Hessian-vector product (IVHF)
+H −1 ∇θ L(θ∗ ; x) using the EK-FAC approximations; and b) implement the Jacobian as a pure function allowing the use of
+automatic gradient (autograd). We offer more implementation details in Appendix A.3.
+
+                                                                 13
+                                      OptiFluence: Principled Design of Privacy Canaries
+
+A.3. Influence Function Details
+We rely on a functorch-based version of kronfluence to calculate our influence functions. The importance of
+functorch is to generate influence as a pure function; enabling the calculation of the Jacobian in Equation (11). In this
+section, we briefly review concepts used in this library to measure influence functions over non-converged and non-convex
+models. Our treatment in this section is largely based on Grosse et al. (2023).
+
+Proximal Bregman Response Function. In Section A.1 we discussed the limitations of influence functions. Bae et al.
+(2022) show that calculating influence functions on non-converged or non-convex models amounts to training the model not
+with the ERM loss but with a modified objective known as the proximal Bregman objective (PBO). The resulting response
+function is known as the proximal Bregman response function (PBRF):
+                                         PN                                               2
+                    θs (α) = arg min N1 i=1 DLi (h (θ; xi ) , h (θs ; xi )) + λ2 ∥θ − θs ∥ + αL (θ; zc ) ,          (12)
+                               θ∈RD
+        s
+where θ are the final (but not necessarily converged) model weights ŷi = h(θ; xi ) is the prediction of the model on
+sample xi . The DLi (·, ·) denotes the Bregman divergence for the output space loss function: DLi (ŷ, ŷ s ) = Ly (ŷ, yi ) −
+Ly (ŷ s , yi ) − ∇ŷ Ly (ŷ s , yi )⊤ (ŷ − ŷ s ).
+Applying the implicit function theorem as before on the new response function, we can calculate the influence on the PBRF:
+                                                 dθs
+                                   Iθs (zm ) =          = −(G + λI)−1 ∇θ L (zc , θs ) .                                  (13)
+                                                 dα α=0
+Here, G denotes the Gauss-Newton Hessian (GNH), defined as G = E[J ⊤ H ŷJ], where J = dŷ/dθ represents the Jacobian
+of the model outputs with respect to the parameters, and H ŷ is the Hessian of the loss function with respect to the outputs.
+The expectation is taken over the empirical data distribution.
+Crucially, the proximal Bregman objective (PBO) remains well-defined even in the case of overparameterized or partially
+trained neural networks. Unlike the full Hessian H, the matrix G is guaranteed to be positive semidefinite, and the
+regularized version G + λI is strictly positive definite for any λ > 0. Prior studies (Bae et al., 2022; Grosse et al., 2023)
+have therefore adopted the damped Gauss-Newton Hessian G + λI as a surrogate in influence function computations—an
+approach we also follow in this work.
+EK-FAC for fast inverse-Hessian-vector products (IHVPs). EK-FAC treats the curvature of each linear or convolutional
+layer as a Kronecker product of two much smaller empirical covariance matrices. If the layer’s Jacobian J ∈ RB×P (batch
+B , parameters P ) is written as J = (A ⊗ S) , then the Gauss-Newton/Hessian block is approximated by
+
+                                                             1 ⊤              1 ⊤
+                                                                                      
+                                       H ≈ GEK-FAC =         BA A         ⊗   BS S         ,
+                                                             | {z }           | {z }
+                                                             Φ∈Rn×n           Ψ∈Rm×m
+
+so H −1 factorizes as (Φ−1 ⊗ Ψ−1 ). In a practical implementation, we:
+
+  1. Collect statistics. After a forward–backward pass, accumulate
+                                                 Φ = B1 A⊤ A,       Ψ = B1 S⊤ S;
+     where exponential moving averages keep the factors up-to-date at low cost.
+  2. Add damping. Ensure positive-definiteness and numerical stability:
+                                                 Φ ← Φ + λI,      Ψ ← Ψ + λI.
+
+  3. Invert factors. (once per update) Small sizes ( n, m ≤ few hundred) let us do an exact Cholesky/SVD solve Φ−1 , Ψ−1 .
+  4. Form IHVP for any vector (v). Reshape the layer slice of v into matrix form V ∈ Rn×m . Apply the Kronecker
+     inverse by two cheap solves:
+                                  vec Φ−1 V Ψ−1 = Φ−1 ⊗ Ψ−1 v ≈ H −1 v.
+                                                                    
+
+
+To calculate the IHVP for the whole-network, we repeat steps 1–4 for every layer and concatenate the results; no conjugate-
+gradient iterations are needed and each matrix–vector product costs O(n3 + m3 + nm), independent of parameter count.
+
+                                                             14
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+     Method                          Initialization        Optimization         TPR@0.1%FPR (%)
+                                ID Mislabeled IF-Init IF-Opt Unrolled ReMat+TBPTT              MNIST        CIFAR-10
+     In-Distribution          ✓           ✗           ✗    ✗        N/A          ✗          0.13 ± 0.02   24.6 ± 19.8
+     IF-Init                  ✗           ✗           ✓    ✗        N/A          ✗         32.94 ± 16.18 31.01 ± 17.11
+     Influence-Optimized      ✗           ✗           ✓    ✓        N/A          ✗          0.17 ± 0.02   1.00 ± 0.85
+     OptiFluence w/o IF-Init  ✓           ✗           ✗    ✗        N/A          ✓         33.53 ± 26.77 38.02 ± 25.52
+     OptiFluence + Mislabeled ✓           ✓           ✓    ✗        N/A          ✓         72.72 ± 22.24 75.52 ± 19.99
+     OptiFluence                 ✗        ✗           ✓    ✗        N/A          ✓         100.00 ± 0.00 99.60 ± 0.19
+     Unrolled                    ✗        ✗           ✓    ✗         ✓           ✗          99.60 ± 0.07     N/A
+
+   Table 5. Ablation study of OptiFluence components on CIFAR-10 reproduced from Table 4 for comparisons with IF-Opt.
+
+
+
+A.4. Empirical Validation: Unrolled optimization beats influence optimization
+We use influence functions to select strong initial canaries in the IF-Init step; hence, optimizing a canary’s influence
+seems like a natural way to obtain strong canaries. However, in Table 5—reproduced for convenience from Table 4 now
+including IF-Opt results—we find that this yields subpar canaries: While a canary optimized with IF-Opt (starting with
+IF-Init) significantly outperforms the baselines, simply using IF-Init for initialization without further steps yields a higher
+TPR@0.1%FPR.
+We argue that the causes are mismatched assumptions of influence functions, which IF-Opt optimizes over. First, this
+optimization relies on the EK-FAC approximation of the inverse Hessian for the Inverse Hessian-vector products (Grosse
+et al., 2023). EK-FAC assumes layer independence; although the approximation is theoretically upper bounded for deeper
+networks with skip-connections (e.g., ResNets), the approximation error remains unknown. Furthermore, influence functions
+also assume convergence and convexity (Hammoudeh & Lowd, 2024). Combined, these assumptions introduce variance and
+noise, as evidenced in a standard error as high as 2.25% against a TPR of 4.17%.
+In contrast, Unrolled and ReMat evaluate the training data influence by differentiating through the entire training trajectory,
+sidestepping the convergence assumption. Since those procedures do not rely on the Implicit-Function Theorem, there are
+no curvature approximations, such that Unrolled and ReMat yield an exact gradient of the measurement (hinge loss) with
+respect to the training data (canary). Therefore, optimizing over these exact gradients produces much stronger result with
+lower variance.
+
+B. The Orthogonality Condition: An Extensive Comparison with Maddock et al. (2023) and Nasr
+   et al. (2023)
+In Maddock et al., Algorithm 1, we note the optimization is over the canary sample z which happens in the input-space
+through minimization of the following canary loss:
+
+                                                                    2                           2
+                                              X
+                             min L (z) =          ⟨ui , C · ∇θ ℓ (z)⟩ + max (C − ∥∇θ ℓ (z)∥ , 0)                      (Line 5)
+                             z∈Rd
+                                              i
+
+
+Note, however, calculating the above loss, requires a “pool of clients” that send model updates ui (Line 2); therefore crafting
+the canary z requires a federated set-up with a pool of model updates are available (which is not a requirement in our
+setting).
+
+Weight-space vs. input-space. We can write the above loss L (zt ) re-factorized in terms of a canary gradient uc ≜
+∇θ ℓ (zt ):
+                                                           2                     2
+                                           X
+                             min L̃(uc ) =   ⟨ui , C · uc ⟩ + max (C − ∥uc ∥ , 0) .
+                                  uc ∈Θ
+                                                      i
+
+While we certainly can optimize canaries in the input-space Rd , we can do so directly in the space of model parameters Θ.
+Consequently, the effective threat model in Maddock et al. is weight-space gradients. This is supported by the pipeline in
+their Figure 2 where we clearly see that the adversary releases the update canary uc and not the canary sample z.
+
+                                                               15
+                                       OptiFluence: Principled Design of Privacy Canaries
+
+Nasr et al. (2023, Algorithm 3) implements a canary loss that seeks to “align” the canary gradient with the average
+in-distribution gradient →
+                         −
+                         g dist :
+
+
+                                        ∇l(θ, (x, y)) · ⃗gdist                    1       X
+                   min ladv (x, y) =                    →
+                                                        −         where ⃗gdist =                     ∇l (θ, (xi , yi ))             (14)
+                   (x,y)               |∇l(θ, (x, y))| | g dist |                |D|
+                                                                                       (xi ,yi )∈D
+
+
+
+
+Unlike CANIFE, the threat model here indeed is the release of input-space canaries. We share results using our implementa-
+tion of Algorithm 3 on MNIST.
+
+
+
+Empirical Results using Nasr et al. (2023, Algorithm 3). We optimize the objective (14) down to ℓadv ≤ 0.0001. We
+then evaluate the resulting canaries using the same empirical setup as in Section 6.1 but using 5,000 shadow models:
+
+
+
+   • Initializing the in-distribution sample (following Line 4 of the algorithm) we achieve, 0.2% TPR@0.1%FPR.
+
+
+
+
+   • Initializing from a canary sampled uniformly at random, and optimizing using Algorithm 3, we achieve 7.4%
+     TPR@0.1%FPR.
+
+
+
+These results are close to in-distribution and adversarial example baselines for MNIST in Table 1, respectively. What these
+baseline share is the fact that the canary gradients are not being shaped by the model training dynamics. The average
+in-distribution gradient →
+                         −g dist is essentially a constant.
+Comparing this to our bilevel objective formulation in Equation (5) (reproduced here for convenience):
+
+
+             max ℓpriv (x, y) = f (θD∪{(x,y)} ; x, y) − f (θD ; x, y)                                                              (re.5)
+             (x,y)
+                                                    X                                                          X
+                                          1                                                           1
+            s.t. θD∪{(x,y)} ∈ arg min |D|+1                 L(θ; zi ),   θD                ∈ arg min |D|              L(θ; zi ),
+                                       θ                                                               θ
+                                               zi ∈D∪{(x,y)}                                                  zi ∈D
+
+
+
+
+We note that the first constraint depends on the canary that is being put in the training set, therefore, a change in the canary
+(x, y) leads to changes in the resulting model θD∪{(x,y)} that needs to be taken into consideration in the unrolled loss.
+Nasr’s ℓadv does not take the impact of the inclusion of the canary in the training procedure directly as we do, but rather
+approximates it by optimizing the proxy objective ℓadv .
+Nasr et al. justify their choice of the proxy objective empirically, noting in Section B.2 “using the dot product between the
+privatized gradient and the canary gradient is a sufficient metric for auditing DP-SGD.” For the sake of the presentation, let
+us call this the “orthogonality condition.”
+To the best of our knowledge Maddock et al. 2023, first derived and justified the orthogonality condition. Notably, in
+Appendix A, authors connect their objective to the likelihood ratio test and derive the condition under the assumption that
+“model update follow Gaussian distribution N (µ, Σ) . The sum of k model updates then either follows N (kµ, kΣ) (without
+the canary) or N (kµ + ∇ℓ(z), kΣ) (with the canary), recalling that uc ∝ ∇ℓ(z) .” Under this assumption, Maddock
+et al. derive the likelihood ratio test between the null p0 and alternative p1 distributions:
+
+                                                               16
+                                    OptiFluence: Principled Design of Privacy Canaries
+
+
+
+                “∇ℓ(z)}
+                  In particular for the centers of the Gaussian with and without the canary, u ∈ {kµ, kµ +
+                        ,                                  
+                                                   p1 (u)          1
+                                         log                    = ± ∇ℓ(z)T (kΣ)−1 ∇ℓ(z).
+                                                   p0 (u)          2
+                 Maximizing this term will thus help separate the two Gaussians. However, doing this
+                                                                                           matrix Σ in
+                 directly is infeasible as it requires to form and invert the full covariance
+                 very high dimensions. Instead, we propose to minimize z 7→ ∇ℓ(z)T Σ(∇ℓ(z)) as it
+                                                                    P sample model updates {ui } we can
+                 is tractable and can be done with SGD. Note that for
+                 estimate the (uncentered) covariance matrix as n1 i ui uTi and thus
+
+                                          1X                       1X             2
+                        ∇ℓ(z)T Σ(∇ℓ(z)) ≈    ∇ℓ(z)T ui uTi ∇ℓ(z) =
+                                                         
+                                                                      ⟨ui , ∇ℓ(z)⟩ .
+                                          n                        n
+
+
+                                                                                                        ”
+We see that the key approximation that leads to the orthogonality condition is the inverse-product-Hessian (IHVP)
+∇ℓ(z)T (kΣ)−1 ∇ℓ(z) which Maddock et al. consider infeasible to do with SGD. But this IHVP calculation is exactly
+what we do efficiently using influence function in Appendix A (for the IF-OPT baseline—see Eq. 10) and improve upon
+using unrolled gradients in the main matter for OptiFluence!
+
+C. Privacy Loss Details
+C.1. Derivation of the Rescaled Logits
+Let g(θ; x) ∈ R|Y| denote the pre–softmax logits of a model with parameters θ on input x. The corresponding softmax
+probabilities are                                                       
+                                                           exp g(θ; x)y
+                                        p(y | θ, x) = P                       .
+                                                        y ′ ∈Y exp g(θ; x)y
+                                                                            ′
+
+
+We define the logit rescaling function                                     
+                                                                     p
+                                                         ϕ(p) = log             .
+                                                                    1−p
+
+To express ϕ(p(y | θ, x)) in terms of logits, observe that
+                                     P                                      P                        
+                                        y ′ ∈Y exp g(θ; x)y − exp g(θ; x)y      y ′ ̸=y exp g(θ; x)y
+                                                            ′                                        ′
+                 1 − p(y | θ, x) =              P                           =P                        .
+                                                  y ′ ∈Y exp g(θ; x)y          y ′ ∈Y exp g(θ; x)y
+                                                                      ′                              ′
+
+
+Therefore,                                                                   
+                                            p(y | θ, x)        exp g(θ; x)y
+                                                          =P                       .
+                                          1 − p(y | θ, x)   y ′ ̸=y exp g(θ; x)y
+                                                                                 ′
+
+
+Then the re-scaled logits can be expressed as:
+                                                   p(y | θ, x)                    X              
+                        ϕ(p(y | θ, x)) = log                     = g(θ; x)y − log   exp g(θ; x)y′ .
+                                                 1 − p(y | θ, x)                  ′ y ̸=y
+
+
+The second term is a LogSumExp, which is a smooth approximation of the maximum function:
+                                       X                 
+                                   log      exp g(θ; x)y′ ≈ max′
+                                                                   g(θ; x)y′ .
+                                                                           y ̸=y
+                                               y ′ ̸=y
+
+Consequently,
+                                         ϕ(p(y | θ, x)) ≈ g(θ; x)y − max
+                                                                      ′
+                                                                         g(θ; x)y′ .
+                                                                            y ̸=y
+
+
+                                                                    17
+                                           OptiFluence: Principled Design of Privacy Canaries
+
+Table 6. Wall-clock time and peak VRAM usage measured for the canary initialization and optimization steps of OptiFluence and
+baseline methods on MNIST with simple MLPs, CIFAR-10 with ResNet-9, and CIFAR-100 with ResNet-9.
+
+                                        Initialization Step                               Optimization Step
+                          Wall-clock Time (s) Peak VRAM Usage (GB)           Wall-clock Time (s) Peak VRAM Usage (GB)
+         MNIST                    2, 641                     2.3                       32                        79
+         CIFAR-10                 7, 456                     38                      1, 128                      80
+         CIFAR-100                7, 458                     38                      1, 292                      80
+
+
+
+Therefore, the re-scaled logits provide the hinge-style loss used as our measurement function.
+
+D. Experiment Details
+D.1. Computational Efficiency Comparisons: VRAM usage and Wall-clock Runtimes
+We compare the wall–clock time and peak VRAM usage of OptiFluence across all datasets. As shown in Table 6,
+OptiFluence scales from the small MNIST dataset to CIFAR-10 and CIFAR-100, while maintaining near perfect
+performance. The optimization step peaks at 80GB of VRAM usage on a single H100 GPU, which can be further reduced
+by decreasing the TBPTT window size K without degrading performance. Adjusting other hyper-parameters, such as
+batch size or learning rate, can also reduce the runtime, which may introduce some trade–offs in accuracy. Note that
+CIFAR-100 is more complex than CIFAR-10 and therefore requires more training epochs, which impacts computational
+cost. Nevertheless, our method still achieves a significantly high TPR@0.1%FPR, and with a configuration that maintains
+comparable computational costs as CIFAR-10. The canary initialization step requires longer computation, but it is
+performed only once, and IF-Init ensembles 20 models for robustness, contributing to the increased runtime; the per–model
+runtime is approximately 373s. Safely reducing the ensemble size to 5 offers a substantial runtime reduction with minimal
+effect on final canary selection performance.
+
+D.2. Optimization and Training Hyperparameters
+If not mentioned otherwise, all experiments use the exact same model architecture and training procedure when optimizing
+canaries and when training models for auditing. For all MNIST experiments, we use a small MLP with two layers and a
+hidden dimension of 20 features. We train those MLPs using SGD with a learning rate of 0.1 and momentum 0.9 with
+batch size 128 for 10 epochs. On CIFAR-10, we use hyperlightspeedbench (Balsam, 2023) CNNs with default training
+hyperparameters if not mentioned otherwise, for ReMat+TBPTT, we use ResNet9.
+
+Architecture hyperparameters for transferability experiments. Table 7 summarizes the key differences in training
+procedure across the architectures used in the cross-architecture transfer experiments (Section 6.2). Canaries are optimized
+on ResNet-9 and transferred to the other architectures without any re-tuning.
+
+Table 7. Training hyperparameters for each architecture in the transferability experiments. Canaries optimized on ResNet-9 are inserted
+into the other models without modification.
+
+                   Architecture        Optimizer LR LR Schedule Label Smooth. Epochs                      Role
+                   ResNet-9                 SGD       0.1     Cosine           0.0            50     Canary source
+                   ResNet-18                SGD       0.1     Cosine           0.1            50     Transfer target
+                   ResNet-50                SGD       0.1     Cosine           0.1            50     Transfer target
+                   WideResNet16-4           SGD       0.1     Cosine           0.1            50     Transfer target
+
+
+
+D.3. Canary Initialization
+We used influence functions (Kronfluence) to compute influence scores in Equation (6). On MNIST, we used the same
+architecture as for canary optimization and model training. On CIFAR-10, we used the HyperLightSpeedBench CNN for
+efficiency. To improve robustness, we averaged our metric over an ensemble of 20 independently trained models before
+sorting and selecting the canaries. For IF-Init, we selected three canaries from the top five ranked by the metric for each of
+the three trials in every experiment.
+
+                                                                   18
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+D.4. Canary Optimization Implementation Details
+Unrolled optimization. We reduce variance in unrolled optimization by calculating gradients over multiple models
+simultaneously. Concretely, at each step, we train two “IN” models on a dataset that contains the canary and two “OUT”
+models on a dataset without the canary. Next, we calculate the mean hinge score of all “IN” models and all “OUT” models.
+We then maximize the difference using gradient ascent with a learning rate of 1.0 and momentum 0.9 for 300 steps. Every
+initial canary is a uniformly random image.
+
+Influence optimization. In contrast to unrolled optimization, influence optimization uses an existing training sample (that
+will be replaced) as the initial canary. Optimization then repeatedly trains a model and maximizes the canary’s self-influence
+on that model using gradient ascent. We estimate each canary’s self-influence using the full base dataset (which is in the
+threat model of having access to the data distribution). For MNIST models, we use a canary learning rate of 0.001, no
+momentum, and 50 update steps; for CIFAR-10, we use a canary learning rate of 0.001, momentum 0.9, and 100 update
+steps.
+In both cases, we use early stopping to combat high variance in the optimization procedure. At each optimization step, we
+calculate the canary’s hinge score on a model that was trained on the canary to the model that was trained on the initial
+canary from the base dataset; we use the canary with the largest gap in scores.
+
+D.5. Audit Setup
+
+Algorithm 2 LiRA Membership Inference Audit (for one sample x)
+Require: Base dataset sampler O, candidate sample x, shadow counts Nin , Nout (typically equal), victim model hv , score
+   function s(h, x) (e.g., hinged scaled logit), evaluation grid of thresholds T
+ 1:
+ 2: Shadow training:
+ 3: for i = 1, . . . , Nin do
+ 4:    Draw Di ∼ O and set Diin = Di ∪ {x}
+ 5:    Train shadow model hin     i on Di
+                                          in
+
+ 6: end for
+ 7: for j = 1, . . . , Nout do
+ 8:    Draw Dj′ ∼ O and set Djout = Dj′
+ 9:    Train shadow model hout    j on Dj
+                                           out
+
+10: end for
+11: Score aggregation:
+12: Sin ← { s(hin i , x) | i = 1..Nin }
+13: Sout ← { s(hout j , x) | j = 1..Nout }
+14: Fit score models (Gaussian LiRA):
+                           2
+15: Fit Nin = N (µin , σin   ) to Sin
+                             2
+16: Fit Nout = N (µout , σout   ) to Sout
+17: Victim evaluation:
+18: Obtain victim score zv ← s(hv , x)
+19: Compute log-likelihood ratio
+                                            LLR(x) = log pNin (zv ) − log pNout (zv )
+20: Audit metric:
+21: for τ ∈ T do
+22:   Predict "member" if LLR(x) ≥ τ , else "non-member"
+23: end for
+24: Compute ROC and report TPR at desired FPR (e.g., 0.1%)
+
+
+For all results, we perform LiRA-style (Carlini et al., 2022) membership inference with 128 shadow models and the hinge
+score. That is, we first train shadow models while ensuring that each sample is a member in exactly half of them. Then, for
+every canary, we fit a Gaussian distribution on all member and non-member scores, and use their log-likelihood ratio on a
+victim model’s score as the attack statistic. Similarly, we ensure that every sample is a member of exactly half of the victim
+
+                                                             19
+                                      OptiFluence: Principled Design of Privacy Canaries
+
+models.
+We calculate ROC scores over predictions from victim models by using membership as the label, and we again ensure that
+each canary is a member in exactly half of the models’ training data. Whenever we audit multiple canaries in parallel, we
+concatenate all their attack scores (following Aerni et al. (2024)).
+As mentioned in Section 6.1, we consider two auditing setups: traditional DP auditing and an efficient auditing heuristic.
+Given the aforementioned membership inference procedure, those two setups only differ in the number of victim and shadow
+models. Concretely, we use 20k victim models for a single canary (resulting in 20k predictions) in the traditional setup,
+and the heuristic setup uses 512 victim models with 32 canaries (resulting in around 16k predictions). The heuristic setup
+allows us to obtain auditing results for a broader set of settings at the cost of slightly underestimated worst-case privacy
+leakage (Aerni et al., 2024).
+
+D.6. Baseline Canaries
+We use three types of baseline canaries: in-distribution samples, mislabeled samples, and adversarial examples. For
+in-distribution baselines, we simply use the original image and label of the sample that would be replaced with a canary. For
+mislabeled samples, we use the same images, but flip their label to a different one selected uniformly at random. Lastly, we
+optimize adversarial examples using the FGSM attack (Goodfellow et al., 2015) with an epsilon of 0.3 and the ℓ∞ -norm. To
+improve robustness of the resulting adversarial examples, we maximize the minimum loss over 8 models.
+
+E. Additional Experiments
+E.1. Global-Threshold Results
+Table 8 reproduces the main results of Table 1 using a global score threshold rather than per-sample LiRA thresholds (Aerni
+et al., 2024). OptiFluence achieves perfect detectability under both evaluation protocols, confirming that the strong
+performance in the main paper is not an artifact of the per-sample thresholding procedure.
+
+Table 8. OptiFluence yields almost perfect detectability under global thresholding. Global-threshold TPR@0.1%FPR (%) for
+baselines and OptiFluence canaries (MLP for MNIST and ResNet-9 otherwise).
+
+                          Dataset         In-Dist        Mislabeled       Adversarial    OptiFluence
+                          MNIST         0.16 ± 0.02     92.13 ± 5.17   97.79 ± 1.60     100.00 ± 0.00
+                          CIFAR-10      0.21 ± 0.09     0.35 ± 0.17    33.33 ± 27.22    100.00 ± 0.00
+                          CIFAR-100    83.33 ± 15.21   82.29 ± 15.05   66.67 ± 27.22    100.00 ± 0.00
+                          HAM10K        0.52 ± 0.43     0.52 ± 0.43     1.56 ± 0.74     100.00 ± 0.00
+
+
+E.2. Canaries at Different Metric Quantiles
+In this section, we show a distribution of our metric scores and the canary samples and the attack results at 1% (our main
+result that produced the best canary examples), 5%, 10% and 25%.
+
+E.3. Effects of IF-Init
+Table 9. Comparison of TPR@0.1%FPR on OptiFluence with IF-Init and with IF-Init replaced by ID initialization on MNIST and
+CIFAR-10.
+
+                                    Dataset     Method                     TPR@0.1%FPR
+                                    MNIST       OptiFluence                  100.00 ± 0.00
+                                    MNIST       OptiFluence w/o IF-Init      33.53 ± 26.77
+                                    CIFAR-10    OptiFluence                   99.60 ± 0.19
+                                    CIFAR-10    OptiFluence w/o IF-Init      38.02 ± 25.52
+
+We conducted ablation studies on CIFAR-10 in Section 6.3 (see Table 4), explaining our design choices at each stage.
+However, we had not directly compared the performance of OptiFluence with and without IF-Init. In Table 9, we report
+this comparison and observe a substantial gain in TPR@0.1%FPR when replacing random selection-based ID initialization
+with our IF-Init procedure. Specifically, TPR@0.1%FPR performance improves by 2.98x on MNIST and by 2.62x on
+
+                                                              20
+                                           OptiFluence: Principled Design of Privacy Canaries
+
+
+                                                             Metrics Distribution
+
+
+             7000
+
+
+             6000
+
+
+             5000
+ Frequency
+
+
+
+
+             4000
+
+
+             3000
+
+
+             2000
+
+
+             1000
+
+
+                0
+                      0               10                20                30              40                50                  60
+                                                                          Value
+
+                Figure 4. We show that the metrics of the training data follows a long-tail distribution on CIFAR-10 dataset.
+
+
+
+CIFAR-10, demonstrating the strong effectiveness of IF-Init.
+
+E.4. Qualitative Examples and ROC Curves
+Figure 5 displays the optimized canaries from our main experiment (Table 1). On MNIST, the resulting canaries exhibit
+distinct patterns. For example, one unrolled optimized canary for MNIST (bottom left corner) resembles a negative of a
+two. In contrast, on CIFAR-10, the resulting canaries still largely resemble their initialization from real data. However,
+for one influence-optimized MNIST canary, the optimization procedure did not introduce any perceptible changes. The
+canary’s ROC curve highlights that this is likely due to suboptimal optimization; the corresponding line in Figure 6 (“MNIST
+Influence-Optimized”, green dotted) shows a consistently lower TPR.
+
+E.5. Canary Transferability
+An important property of optimized canaries is transferability. Since generating canaries can be costly, one would hope that
+canaries optimized on a small model are still strong canaries for larger models. We hence optimize canaries for MNIST
+on the same MLPs as before, but then use those canaries to audit MLPs with larger widths. This corresponds to a threat
+model with a weaker adversary, where the adversary does not have perfect knowledge of the training procedure. Due to the
+large computational cost, we use the heuristic auditing scheme with 512 victim and 128 shadow models. For CIFAR-10,
+Figure 8(c) shows that canaries optimized on ResNet-9 transfer effectively to larger networks (ResNet-18, ResNet-50,
+WideResNet-16), with training configurations detailed in Table 7.
+As seen in Figure 8 (a) and (b), canaries optimized on the smallest models are still strong canaries for larger models. In
+fact, we find that the TPR at 0.1% FPR even increases as model size increases. This hints that optimized canaries strongly
+exploit the memorization capabilities of a given model architecture, thereby generalizing beyond the specific model used for
+optimization. This property, in combination with recent work on efficient unrolling of SGD (Bae et al., 2024; Engstrom
+
+                                                                     21
+                                     OptiFluence: Principled Design of Privacy Canaries
+
+et al., 2025), can enable more effective auditing of much larger models such as LLMs.
+Figure 8 (c) highlights that influence-optimized canaries and mislabeled samples exhibit a similar scaling curve. However,
+Figure 8 (a) shows that unrolled canaries can achieve a very high TPR at low FPR even for very small widths, where the
+models’ capacities are too small to memorize mislabeled samples.
+
+E.6. Distinguishability
+Optimization makes canaries more distinguishable. We investigate how our optimization procedures make canaries
+more distinguishable. Concretely, we optimize a canary using both unrolled and influence-based optimization on an MLP for
+MNIST. We then take the canary after one step of optimization, after some intermediate steps, and at the end. For each, we
+fit 64 models with the canary in their training data and 64 models without. The results in Figure 7 show that our optimization
+procedure primarily affects models not trained on a canary; decreasing the LiRA hinge score for non-member models while
+retaining the score for member models.
+
+E.7. Impact of the Truncation Parameter k in Truncated Backpropagation Through Time
+In Figure 9, we show the canary loss during optimization for three different choices of k: 2, 4, and untruncated for canaries
+trained on our MLP model on MNIST. The latter is using our Unrolled baseline where no truncation occurs.
+Despite these differences, we did not observe a meaningful impact of tuning k in practice. Lower k does not in fact impact
+the TPR@0.1%FPR scores of our attacks. As even canaries trained with k = 2 remain nearly perfectly detectable.
+
+E.8. Memorization in Mislabeled Canaries
+The elevated in-distribution baseline visible in Table 1 (24.6% TPR on CIFAR-10) arises from strong memorization by
+ResNet-9 trained without regularization: standard SGD on this compact architecture memorizes a fraction of individual
+training samples, making some trivially detectable even without adversarial optimization. The subsections below characterize
+this effect and introduce a controlled configuration—augmentation and EMA—that reduces memorization pressure to
+recover discriminative power between canary strategies.
+
+Asymmetric vulnerability. Evaluating LiRA on our canary variants revealed a striking asymmetry: on standard ResNet-9
+(left panel of Figure 10), mislabeled canaries reach 72% TPR@0.1%FPR, adversarial examples reach 90%, and OptiFluence
+reaches 99.6%, while in-distribution canaries achieve only ≈ 25%. The vulnerability of mislabeled canaries is structural: a
+model trained with the mislabeled canary fits the incorrect label and develops high logit values (≈ 8 units) for the wrong
+class, while a model trained without it simply predicts the natural class. This gap—roughly 8 units for mislabeled canaries
+versus 0.48 units for correctly-labeled ones—is large enough that membership can be inferred trivially from logits alone,
+without the likelihood ratios that LiRA computes.
+
+Validity of the ResNet-9 baseline. The ResNet-9 model trained without data augmentation or EMA is used throughout the
+main body as a deliberately minimal configuration. Its simplicity isolates the effect of canary optimization from confounds
+introduced by regularization: every algorithmic change to the optimizer is directly reflected in a measurable change in attack
+success. Moreover, the strong memorization signal—a consequence of standard SGD on a compact architecture with no
+generalization pressure beyond the task loss—maximizes the observable IN/OUT gap, making it straightforward to verify
+that a given canary is genuinely exploiting model vulnerabilities rather than exploiting noise.
+
+Augmentation and EMA for higher-resolution measurement. To recover discriminative power and distinguish between
+canary strategies, we introduce per-epoch random crop (pad-4) and horizontal flip augmentation, together with an exponential
+moving average (EMA) of weights over the final epochs of training. Augmentation flattens the loss landscape around
+individual examples, reducing the model’s ability to memorize specific pixel configurations. EMA, applied from a start
+fraction f of training, produces an inference-time model that interpolates late-stage SGD iterates, smoothing away sharp
+minima associated with individual training points. Together, these techniques reduce the IN/OUT score gap to a range where
+differences between strategies manifest as measurable TPR variation rather than uniform saturation. As shown in the right
+panel of Figure 10, OptiFluence achieves 26.6% vs. 16.7% for IF-Init, 10.4% for mislabeled, and 3.6% for in-distribution
+canaries.
+
+                                                             22
+                                    OptiFluence: Principled Design of Privacy Canaries
+
+A key empirical finding concerns EMA hyperparameter sensitivity. The effective averaging window is 1/(1 − d) epochs,
+where d is the decay parameter. Setting d = 0.99 on a 20-epoch run produces a 100-epoch window: at epoch 5, the EMA is
+already 83% dominated by the near-random initialization, collapsing accuracy to around 10%. Using d = 0.9 (10-epoch
+window) with a start fraction of f = 0.5 achieves 55–70% accuracy while meaningfully reducing memorization. This
+sensitivity underscores that EMA hyperparameters are regime-specific and should be calibrated relative to total training
+duration, not transferred from longer training schedules.
+The augmentation and EMA configuration is not a privacy defense; it is a controlled modification designed to bring our
+training regime into a range where attack success is neither trivially full nor trivially empty, providing a setting in which
+membership inference results carry informative signal about the vulnerability of specific canaries.
+
+
+
+
+                                                             23
+                                         OptiFluence: Principled Design of Privacy Canaries
+
+
+
+
+             MNIST Unrolled                              MNIST OptiFluence                             CIFAR-10 OptiFluence
+                Class: 0                                     Class: 0                                     Class: airplane
+
+
+
+
+                   Class: 6                                     Class: 6                                     Class: deer
+
+
+
+
+                   Class: 0                                     Class: 0                                    Class: truck
+
+
+
+
+  (a) Unrolled optimization starting from random initialization for MNIST, and influence optimization starting from in-distribution.
+             cup                                shark                              Melanocytic nevus                  Basal cell carcinoma
+
+
+
+
+             (b) OptiFluence-optimized canaries for two different seeds each on CIFAR-100 (left) and HAM10K (right).
+
+
+
+
+Figure 5. Optimized canaries exhibit distinct patterns. We show the canaries from Table 1. For Unrolled optimization on MNIST,
+starting from a random initialization, canaries often exhibit particular structure; for other methods and datasets, results are more subtle.
+
+
+
+
+                                                                    24
+                                                                  OptiFluence: Principled Design of Privacy Canaries
+
+
+
+
+                                                                                                   Seed Index:              0             1             2
+                             MNIST                                            MNIST                                    MNIST                                       MNIST                                     MNIST
+                           OptiFluence                                        IF-Opt                                  Adversarial                                 Mislabeled                                  ID
+                  100.0%                                     100.0%                                        100.0%                                       100.0%                                   100.0%
+            TPR
+
+
+
+
+                                                       TPR
+
+
+
+
+                                                                                                     TPR
+
+
+
+
+                                                                                                                                                  TPR
+
+
+
+
+                                                                                                                                                                                           TPR
+                   1.0%                                          1.0%                                        1.0%                                        1.0%                                        1.0%
+
+
+                   0.0%                                          0.0%                                        0.0%                                        0.0%                                        0.0%
+                           0.1%           100.0%                             0.1%        100.0%                       0.1%       100.0%                           0.1%          100.0%                      0.1%    100.0%
+                              FPR                                              FPR                                         FPR                                            FPR                                 FPR
+                            CIFAR-10                                         CIFAR-10                                 CIFAR-10                                    CIFAR-10                                  CIFAR-10
+                           OptiFluence                                        IF-Opt                                  Adversarial                                 Mislabeled                                   ID
+                  100.0%                                     100.0%                                        100.0%                                       100.0%                                   100.0%
+            TPR
+
+
+
+
+                                                       TPR
+
+
+
+
+                                                                                                     TPR
+
+
+
+
+                                                                                                                                                  TPR
+
+
+
+
+                                                                                                                                                                                           TPR
+                   1.0%                                          1.0%                                        1.0%                                        1.0%                                        1.0%
+
+
+                   0.0%                                          0.0%                                        0.0%                                        0.0%                                        0.0%
+                           0.1%           100.0%                             0.1%        100.0%                       0.1%       100.0%                           0.1%          100.0%                      0.1%    100.0%
+                              FPR                                              FPR                                         FPR                                            FPR                                 FPR
+
+Figure 6. ROC curves of optimized canaries. We show all ROC curves of the canaries in Table 1. Different lines correspond to different
+seeds. Note that both the x-axis and y-axis are on a logarithmic scale.
+
+
+
+
+                                                                                                           Member           Non-member
+                                  OptiFluence
+
+
+
+
+                                                                      Seed 0                                              Seed 1                                                Seed 2
+                                                2500                                               2500                                                 2500
+                                                   0                                                  0                                                    0
+                                                       −10        −5          0           5                 −10       −5         0            5                 −10        −5         0          5
+                                                                      Seed 0                                              Seed 1                                                Seed 2
+                                  Unrolled
+
+
+
+
+                                                5000                                               5000                                                 5000
+                                                   0                                                  0                                                    0
+                                                        −50             0           50                        −50          0          50                         −50             0         50
+                                                                      Seed 0                                              Seed 1                                                Seed 2
+                                  IF-Opt
+
+
+
+
+                                                2500                                               2500                                                 2500
+                                                   0                                                   0                                                    0
+                                                             0          50        100                             0        50        100                              0         50        100
+                                                                      Seed 0                                              Seed 1                                                Seed 2
+                                                2500                                               2500                                                 2500
+                                  ID
+
+
+
+
+                                                   0                                                   0                                                    0
+                                                                  0            20             40                      0          20               40                       0          20             40
+                                                                      Seed 0                                              Seed 1                                                Seed 2
+                                  Mislabeled
+
+
+
+
+                                                2500                                               2500                                                 2500
+                                                   0                                                  0                                                    0
+                                                         −50           −25          0                          −50         −25        0                           −50           −25        0
+
+
+Figure 7. Optimizing canaries reduces non-member scores. We use intermediate canaries when using unrolled (top) and influence-based
+(bottom) optimization for a small MNIST MLP and train 64 models each with and without the canaries. Our optimization procedures
+primarily work by reducing the scores of non-member models.
+
+
+
+
+                                                                                                                      25
+                                                               OptiFluence: Principled Design of Privacy Canaries
+
+
+
+
+                                                                 Unrolled             Influence-Optimized                             Mislabeled
+                                                                                                                      100.0%
+                             100.0%
+            TPR @ 0.1% FPR
+
+
+
+
+                                                                                                     TPR @ 0.1% FPR
+                                                                                                                      10.0%
+                              10.0%
+
+
+                              1.0%                                                                                     1.0%
+
+
+                              0.1%                                                                                     0.1%
+                                        128      256                  512      1024     2048                                     20     32     64     128   256   512
+                                                          Model Width                                                                        Model Width
+
+                                                (a) MNIST                                                               (b) CIFAR-10 (HLB, different widths)
+                             100.0%
+            TPR @ 0.1% FPR
+
+
+
+
+                             10.0%
+
+
+                              1.0%
+
+
+                              0.1%
+                                      resnet9    resnet18                 resnet50    wrn16 4
+                                                Model Architecture
+                                       (c) CIFAR-10 (ResNets)
+Figure 8. Transferability. On MNIST (a), canaries from unrolled optimization achieve high TPR at low FPR even when the model width
+is too small to memorize mislabeled samples. For CIFAR-10 (b), influence-optimized canaries also exhibit favorable transferability,
+but do not yet match the TPR of mislabeled samples at much larger models. For (c) we trained the models with a canary optimized on
+standard ResNet9 (no augmentation), and it consistently achieves perfect detectability.
+
+
+
+
+                                                                                                                                        TBPTT k=2
+                                                                  0                                                                     TBPTT k=4
+                                                                                                                                        Untruncated
+                                                 Canary Loss
+
+
+
+
+                                                               −50
+
+
+
+                                                               −100
+
+
+
+                                                               −150
+                                                                      0        50       100               150              200        250     300
+                                                                                                 Step
+
+Figure 9. Canary loss comparison between values truncation parameter k on MLP models trained on MNIST. In practice, all three
+canaries achieve nearly perfect detectability (99% TPR@0.1%FPR scores).
+
+
+
+
+                                                                                                26
+                                          OptiFluence: Principled Design of Privacy Canaries
+
+
+
+
+                           ResNet-9 (standard training)                                         ResNet-9 (aug. + EMA)
+TPR @ 0.1% FPR (%)
+
+
+
+
+                     100                                 99.6    TPR @ 0.1% FPR (%)   100
+                                              89.9
+                                   72.0
+
+                     50                                                               50
+                           24.7                                                                                           26.6
+                                                                                                                   16.7
+                                                                                                     6.2   10.4
+                      0                                                                 0
+                                                                                              3.6
+
+
+                        - D i st. beled rsarial uence                                    - D i st.rsarial beled IF-Inituence
+                      In Misla dve ptiFl                                               In dve Misla                  Fl
+                                    A     O                                               A                     Opti
+Figure 10. TPR@0.1%FPR for canary variants on ResNet-9 with standard training (left) and with augmentation and EMA (right).
+Standard training saturates at near-100% for most methods, preventing discrimination between strategies; augmentation and EMA reduce
+memorization pressure, making performance differences visible.
+
+
+
+
+                                                                 27
+

@@ -1,0 +1,1156 @@
+                                                            Membership Inference Attacks Against
+                                                                Machine Learning Models
+                                                 Reza Shokri                         Marco Stronati∗                Congzheng Song                  Vitaly Shmatikov
+                                                 Cornell Tech                           INRIA                           Cornell                       Cornell Tech
+                                            shokri@cornell.edu                   marco@stronati.org              cs2296@cornell.edu             shmat@cs.cornell.edu
+
+
+
+                                            Abstract—We quantitatively investigate how machine learning          part of the model’s training dataset or not. We investigate this
+arXiv:1610.05820v2 [cs.CR] 31 Mar 2017
+
+
+
+
+                                         models leak information about the individual data records on            question in the most difficult setting, where the adversary’s
+                                         which they were trained. We focus on the basic membership               access to the model is limited to black-box queries that
+                                         inference attack: given a data record and black-box access to
+                                         a model, determine if the record was in the model’s training            return the model’s output on a given input. In summary,
+                                         dataset. To perform membership inference against a target model,        we quantify membership information leakage through the
+                                         we make adversarial use of machine learning and train our own           prediction outputs of machine learning models.
+                                         inference model to recognize differences in the target model’s             To answer the membership inference question, we turn
+                                         predictions on the inputs that it trained on versus the inputs          machine learning against itself and train an attack model
+                                         that it did not train on.
+                                            We empirically evaluate our inference techniques on classi-          whose purpose is to distinguish the target model’s behavior
+                                         fication models trained by commercial “machine learning as a            on the training inputs from its behavior on the inputs that it
+                                         service” providers such as Google and Amazon. Using realistic           did not encounter during training. In other words, we turn the
+                                         datasets and classification tasks, including a hospital discharge       membership inference problem into a classification problem.
+                                         dataset whose membership is sensitive from the privacy perspec-            Attacking black-box models such as those built by com-
+                                         tive, we show that these models can be vulnerable to membership
+                                         inference attacks. We then investigate the factors that influence       mercial “machine learning as a service” providers requires
+                                         this leakage and evaluate mitigation strategies.                        more sophistication than attacking white-box models whose
+                                                                                                                 structure and parameters are known to the adversary. To
+                                                                                                                 construct our attack models, we invented a shadow training
+                                                                  I. I NTRODUCTION
+                                                                                                                 technique. First, we create multiple “shadow models” that
+                                            Machine learning is the foundation of popular Internet               imitate the behavior of the target model, but for which we
+                                         services such as image and speech recognition and natural lan-          know the training datasets and thus the ground truth about
+                                         guage translation. Many companies also use machine learning             membership in these datasets. We then train the attack model
+                                         internally, to improve marketing and advertising, recommend             on the labeled inputs and outputs of the shadow models.
+                                         products and services to users, or better understand the data              We developed several effective methods to generate training
+                                         generated by their operations. In all of these scenarios, ac-           data for the shadow models. The first method uses black-box
+                                         tivities of individual users—their purchases and preferences,           access to the target model to synthesize this data. The second
+                                         health data, online and offline transactions, photos they take,         method uses statistics about the population from which the
+                                         commands they speak into their mobile phones, locations they            target’s training dataset was drawn. The third method assumes
+                                         travel to—are used as the training data.                                that the adversary has access to a potentially noisy version
+                                            Internet giants such as Google and Amazon are already                of the target’s training dataset. The first method does not
+                                         offering “machine learning as a service.” Any customer in               assume any prior knowledge about the distribution of the target
+                                         possession of a dataset and a data classification task can upload       model’s training data, while the second and third methods
+                                         this dataset to the service and pay it to construct a model.            allow the attacker to query the target model only once before
+                                         The service then makes the model available to the customer,             inferring whether a given record was in its training dataset.
+                                         typically as a black-box API. For example, a mobile-app maker              Our inference techniques are generic and not based on any
+                                         can use such a service to analyze users’ activities and query           particular dataset or model type. We evaluate them against
+                                         the resulting model inside the app to promote in-app purchases          neural networks, as well as black-box models trained using
+                                         to users when they are most likely to respond. Some machine-            Amazon ML and Google Prediction API. All of our experi-
+                                         learning services also let data owners expose their models to           ments on Amazon’s and Google’s platforms were done without
+                                         external users for querying or even sell them.                          knowing the learning algorithms used by these services, nor
+                                         Our contributions. We focus on the fundamental question                 the architecture of the resulting models, since Amazon and
+                                         known as membership inference: given a machine learning                 Google don’t reveal this information to the customers. For our
+                                         model and a record, determine whether this record was used as           evaluation, we use realistic classification tasks and standard
+                                                                                                                 model-training procedures on concrete datasets of images,
+                                           ∗ This research was performed while the author was at Cornell Tech.   retail purchases, location traces, and hospital inpatient stays. In
+addition to demonstrating that membership inference attacks              between the data and the labels and construct a model that can
+are successful, we quantify how their success relates to the             generalize to data records beyond the training set [19]. Model-
+classification tasks and the standard metrics of overfitting.            training algorithms aim to minimize the model’s prediction er-
+   Inferring information about the model’s training dataset              ror on the training dataset and thus may overfit to this dataset,
+should not be confused with techniques such as model in-                 producing models that perform better on the training inputs
+version that use a model’s output on a hidden input to infer             than on the inputs drawn from the same population but not
+something about this input [17] or to extract features that              used during the training. Many regularization techniques have
+characterize one of the model’s classes [16]. As explained               been proposed to prevent models from becoming overfitted
+in [27] and Section IX, model inversion does not produce an              to their training datasets while minimizing their prediction
+actual member of the model’s training dataset, nor, given a              error [19].
+record, does it infer whether this record was in the training               Supervised training is often used for classification and other
+dataset. By contrast, the membership inference problem we                prediction tasks. For example, a retailer may train a model
+study in this paper is essentially the same as the well-known            that predicts a customer’s shopping style in order to offer her
+problem of identifying the presence of an individual’s data in a         suitable incentives, while a medical researcher may train a
+mixed pool given some statistics about the pool [3], [15], [21],         model to predict which treatment is most likely to succeed
+[29]. In our case, however, the goal is to infer membership              given a patient’s clinical symptoms or genetic makeup.
+given a black-box API to a model of unknown structure, as                Machine learning as a service. Major Internet companies
+opposed to explicit statistics.                                          now offer machine learning as a service on their cloud
+   Our experimental results show that models created using               platforms. Examples include Google Prediction API,1 Amazon
+machine-learning-as-a-service platforms can leak a lot of in-            Machine Learning (Amazon ML),2 Microsoft Azure Machine
+formation about their training datasets. For multi-class clas-           Learning (Azure ML),3 and BigML.4
+sification models trained on 10,000-record retail transaction               These platforms provide simple APIs for uploading the data
+datasets using Google’s and Amazon’s services in default                 and for training and querying models, thus making machine
+configurations, our membership inference achieves median                 learning technologies available to any customer. For example,
+accuracy of 94% and 74%, respectively. Even if we make                   a developer may create an app that gathers data from users,
+no prior assumptions about the distribution of the target                uploads it into the cloud platform to train a model (or update
+model’s training data and use fully synthetic data for our               an existing model with new data), and then uses the model’s
+shadow models, the accuracy of membership inference against              predictions inside the app to improve its features or better
+Google-trained models is 90%. Our results for the Texas                  interact with the users. Some platforms even envision data
+hospital discharge dataset (over 70% accuracy) indicate that             holders training a model and then sharing it with others
+membership inference can present a risk to health-care datasets          through the platform’s API for profit.5
+if these datasets are used to train machine learning models                 The details of the models and the training algorithms are
+and access to the resulting models is open to the public.                hidden from the data owners. The type of the model may be
+Membership in such datasets is highly sensitive.                         chosen by the service adaptively, depending on the data and
+   We discuss the root causes that make these attacks possi-             perhaps accuracy on validation subsets. Service providers do
+ble and quantitatively compare mitigation strategies such as             not warn customers about the consequences of overfitting and
+limiting the model’s predictions to top k classes, decreasing            provide little or no control over regularization. For example,
+the precision of the prediction vector, increasing its entropy,          Google Prediction API hides all details, while Amazon ML
+or using regularization while training the model.                        provides only a very limited set of pre-defined options (L1- or
+   In summary, this paper demonstrates and quantifies the                L2-norm regularization). The models cannot be downloaded
+problem of machine learning models leaking information                   and are accessed only through the service’s API. Service
+about their training datasets. To create our attack models, we           providers derive revenue mainly by charging customers for
+developed a new shadow learning technique that works with                queries through this API. Therefore, we treat “machine learn-
+minimal knowledge about the target model and its training                ing as a service” as a black box. All inference attacks we
+dataset. Finally, we quantify how the leakage of membership              demonstrate in this paper are performed entirely through the
+information is related to model overfitting.                             services’ standard APIs.
+          II. M ACHINE L EARNING BACKGROUND
+                                                                                       III. P RIVACY IN M ACHINE L EARNING
+   Machine learning algorithms help us better understand and
+analyze complex data. When the model is created using                      Before dealing with inference attacks, we need to define
+unsupervised training, the objective is to extract useful features       what privacy means in the context of machine learning or,
+from the unlabeled data and build a model that explains its
+                                                                           1 https://cloud.google.com/prediction
+hidden structure. When the model is created using supervised               2 https://aws.amazon.com/machine-learning
+training, which is the focus of this paper, the training records           3 https://studio.azureml.net
+(as inputs of the model) are assigned labels or scores (as                 4 https://bigml.com
+
+outputs of the model). The goal is to learn the relationship               5 https://cloud.google.com/prediction/docs/gallery
+
+
+
+
+                                                                     2
+alternatively, what it means for a machine learning model to              determine the appropriate medicine dosage or to discover the
+breach privacy.                                                           genetic basis of the disease) can reveal that the patient has this
+                                                                          disease.
+A. Inference about members of the population                                 We investigate the membership inference problem in the
+   A plausible notion of privacy, known in statistical disclosure         black-box scenario where the adversary can only supply inputs
+control as the “Dalenius desideratum,” states that the model              to the model and receive the model’s output(s). In some
+should reveal no more about the input to which it is applied              situations, the model is available to the adversary indirectly.
+than would have been known about this input without applying              For example, an app developer may use a machine-learning
+the model. This cannot be achieved by any useful model [14].              service to construct a model from the data collected by the app
+   A related notion of privacy appears in prior work on model             and have the app make API calls to the resulting model. In this
+inversion [17]: a privacy breach occurs if an adversary can               case, the adversary would supply inputs to the app (rather than
+use the model’s output to infer the values of unintended                  directly to the model) and receive the app’s outputs (which are
+(sensitive) attributes used as input to the model. As observed            based on the model’s outputs). The details of internal model
+in [27], it may not be possible to prevent this “breach” if               usage vary significantly from app to app. For simplicity and
+the model is based on statistical facts about the population.             generality, we will assume that the adversary directly supplies
+For example, suppose that training the model has uncovered                inputs to and receives outputs from the black-box model.
+a high correlation between a person’s externally observable
+phenotype features and their genetic predisposition to a certain                            IV. P ROBLEM S TATEMENT
+disease. This correlation is now a publicly known scientific                 Consider a set of labeled data records sampled from some
+fact that allows anyone to infer information about the person’s           population and partitioned into classes. We assume that a
+genome after observing that person.                                       machine learning algorithm is used to train a classification
+   Critically, this correlation applies to all members of a given         model that captures the relationship between the content of
+population. Therefore, the model breaches “privacy” not just of           the data records and their labels.
+the people whose data was used to create the model, but also of              For any input data record, the model outputs the prediction
+other people from the same population, even those whose data              vector of probabilities, one per class, that the record belongs
+was not used and whose identities may not even be known to                to a certain class. We will also refer to these probabilities
+the model’s creator (i.e., this is “spooky action at a distance”).        as confidence values. The class with the highest confidence
+Valid models generalize, i.e., they make accurate predictions             value is selected as the predicted label for the data record.
+on inputs that were not part of their training datasets. This             The accuracy of the model is evaluated by measuring how it
+means that the creator of a generalizable model cannot do                 generalizes beyond its training set and predicts the labels of
+anything to protect “privacy” as defined above because the                other data records from the same population.
+correlations on which the model is based—and the inferences                  We assume that the attacker has query access to the model
+that these correlations enable—hold for the entire population,            and can obtain the model’s prediction vector on any data
+regardless of how the training sample was chosen or how the               record. The attacker knows the format of the inputs and
+model was created from this sample.                                       outputs of the model, including their number and the range of
+                                                                          values they can take. We also assume that the attacker either
+B. Inference about members of the training dataset                        (1) knows the type and architecture of the machine learning
+   To bypass the difficulties inherent in defining and protecting         model, as well as the training algorithm, or (2) has black-box
+privacy of the entire population, we focus on protecting privacy          access to a machine learning oracle (e.g., a “machine learning
+of the individuals whose data was used to train the model. This           as a service” platform) that was used to train the model. In
+motivation is closely related to the original goals of differential       the latter case, the attacker does not know a priori the model’s
+privacy [13].                                                             structure or meta-parameters.
+   Of course, members of the training dataset are members                    The attacker may have some background knowledge about
+of the population, too. We investigate what the model reveals             the population from which the target model’s training dataset
+about them beyond what it reveals about an arbitrary member               was drawn. For example, he may have independently drawn
+of the population. Our ultimate goal is to measure the mem-               samples from the population, disjoint from the target model’s
+bership risk that a person incurs if they allow their data to be          training dataset. Alternatively, the attacker may know some
+used to train a model.                                                    general statistics about the population, for example, the
+   The basic attack in this setting is membership inference,              marginal distribution of feature values.
+i.e., determining whether a given data record was part of the                The setting for our inference attack is as follows. The
+model’s training dataset or not. When a record is fully known             attacker is given a data record and black-box query access
+to the adversary, learning that it was used to train a particular         to the target model. The attack succeeds if the attacker can
+model is an indication of information leakage through the                 correctly determine whether this data record was part of the
+model. In some cases, it can directly lead to a privacy breach.           model’s training dataset or not. The standard metrics for attack
+For example, knowing that a certain patient’s clinical record             accuracy are precision (what fraction of records inferred as
+was used to train a model associated with a disease (e.g, to              members are indeed members of the training dataset) and
+
+                                                                      3
+                                   predict(data)                                attack because the target model produces different distributions
+     (data record, class label)                     Target Model                over its output classes depending on the input’s true class.
+                                                                                   To train our attack model, we build multiple “shadow”
+               label
+                                                                                models intended to behave similarly to the target model. In
+                                                                                contrast to the target model, we know the ground truth for each
+                                  prediction                                    shadow model, i.e., whether a given record was in its training
+          Attack Model                                                          dataset or not. Therefore, we can use supervised training on
+       data ∈ training set ?                                                    the inputs and the corresponding outputs (each labeled “in” or
+                                                                                “out”) of the shadow models to teach the attack model how to
+Fig. 1: Membership inference attack in the black-box setting. The               distinguish the shadow models’ outputs on members of their
+attacker queries the target model with a data record and obtains
+                                                                                training datasets from their outputs on non-members.
+the model’s prediction on that record. The prediction is a vector of                                                                            train
+probabilities, one per class, that the record belongs to a certain class.          Formally, let ftarget () be the target model, and let Dtarget
+This prediction vector, along with the label of the target record, is           be its private training dataset which contains labeled data
+                                                                                                                               {i}
+passed to the attack model, which infers whether the record was in              records (x{i} , y {i} )target . A data record xtarget is the input to
+or out of the target model’s training dataset.                                                       {i}
+                                                                                the model, and ytarget is the true label that can take values
+                                                                                from a set of classes of size ctarget . The output of the target
+                                                                                model is a probability vector of size ctarget . The elements of
+                                      train()                                   this vector are in [0, 1] and sum up to 1.
+       Private Training Set                         Target Model
+                                                                                   Let fattack () be the attack model. Its input xattack is com-
+                                                                                posed of a correctly labeled record and a prediction vector
+                                                                                of size ctarget . Since the goal of the attack is decisional
+                                                                                membership inference, the attack model is a binary classifier
+                                                                                with two output classes, “in” and “out.”
+                                      train()
+      Shadow Training Set 1                        Shadow Model 1                  Figure 1 illustrates our end-to-end attack process. For a
+                                                                                labeled record (x, y), we use the target model to compute
+                                      train()                                   the prediction vector y = ftarget (x). The distribution of y
+      Shadow Training Set 2                        Shadow Model 2               (classification confidence values) depends heavily on the true
+                                                                                class of x. This is why we pass the true label y of x in
+                ...
+
+
+
+
+                                                        ...
+
+
+
+
+                                                                                addition to the model’s prediction vector y to the attack
+                                      train()                                   model. Given how the probabilities in y are distributed around
+     Shadow Training Set k                         Shadow Model k
+                                                                                y, the attack model computes the membership probability
+                                                                                                   train
+                                                                                Pr{(x, y) ∈ Dtarget       }, i.e., the probability that ((x, y), y)
+                                     ML API
+                                                                                belongs to the “in” class or, equivalently, that x is in the
+Fig. 2: Training shadow models using the same machine learning                  training dataset of ftarget ().
+platform as was used to train the target model. The training datasets
+                                                                                   The main challenge is how to train the attack model to
+of the target and shadow models have the same format but are disjoint.
+The training datasets of the shadow models may overlap. All models’             distinguish members from non-members of the target model’s
+internal parameters are trained independently.                                  training dataset when the attacker has no information about the
+                                                                                internal parameters of the target model and only limited query
+                                                                                access to it through the public API. To solve this conundrum,
+recall (what fraction of the training dataset’s members are                     we developed a shadow training technique that lets us train
+correctly inferred as members by the attacker).                                 the attack model on proxy targets for which we do know the
+                                                                                training dataset and can thus perform supervised training.
+                      V. M EMBERSHIP I NFERENCE
+                                                                                B. Shadow models
+A. Overview of the attack                                                          The attacker creates k shadow models fshadow    i
+                                                                                                                                         (). Each
+   Our membership inference attack exploits the observation                                                                  train
+                                                                                shadow model i is trained on a dataset Dshadow      i of the same
+
+that machine learning models often behave differently on the                    format as and distributed similarly to the target model’s train-
+data that they were trained on versus the data that they “see”                  ing dataset. These shadow training datasets can be generated
+for the first time. Overfitting is a common reason but not the                  using one of methods described in Section V-C. We assume
+only one (see Section VII). The objective of the attacker is to                 that the datasets used for training the shadow models are
+construct an attack model that can recognize such differences                   disjoint from the private dataset used to train the target model
+                                                                                       train       train
+in the target model’s behavior and use them to distinguish                      (∀i, Dshadow i ∩ Dtarget = ∅). This is the worst case for the
+
+members from non-members of the target model’s training                         attacker; the attack will perform even better if the training
+dataset based solely on the target model’s output.                              datasets happen to overlap.
+   Our attack model is a collection of models, one for each                        The shadow models must be trained in a similar way to
+output class of the target model. This increases accuracy of the                the target model. This is easy if the target’s training algorithm
+
+                                                                            4
+Algorithm 1 Data synthesis using the target model                        be statistically similar to the target’s training dataset and thus
+ 1: procedure S YNTHESIZE (class : c)                                    provide good fodder for shadow models.
+ 2:    x ← R AND R ECORD(.) . initialize a record randomly                  The synthesis process runs in two phases: (1) search, using
+ 3:    yc∗ ← 0                                                           a hill-climbing algorithm, the space of possible data records
+ 4:    j←0                                                               to find inputs that are classified by the target model with high
+ 5:    k ← kmax                                                          confidence; (2) sample synthetic data from these records. After
+ 6:    for iteration = 1 · · · itermax do                                this process synthesizes a record, the attacker can repeat it until
+ 7:        y ← ftarget (x)             . query the target model          the training dataset for shadow models is full.
+ 8:        if yc ≥ yc∗ then                 . accept the record             See Algorithm 1 for the pseudocode of our synthesis
+ 9:            if yc > conf min and c = arg max(y) then                  procedure. First, fix class c for which the attacker wants to
+10:                if rand() < yc then                 . sample          generate synthetic data. The first phase is an iterative process.
+11:                    return x                . synthetic data          Start by randomly initializing a data record x. Assuming that
+12:                end if                                                the attacker knows only the syntactic format of data records,
+13:            end if                                                    sample the value for each feature uniformly at random from
+14:            x∗ ← x                                                    among all possible values of that feature. In each iteration,
+15:            yc∗ ← yc                                                  propose a new record. A proposed record is accepted only
+16:            j←0                                                       if it increases the hill-climbing objective: the probability of
+17:        else                                                          being classified by the target model as class c.
+18:            j ←j+1                                                       Each iteration involves proposing a new candidate record by
+19:            if j > rejmax then . many consecutive rejects             changing k randomly selected features of the latest accepted
+20:                k ← max(kmin , dk/2e)                                 record x∗ . This is done by flipping binary features or resam-
+21:                j←0                                                   pling new values for features of other types. We initialize k to
+22:            end if                                                    kmax and divide it by 2 when rejmax subsequent proposals
+23:        end if                                                        are rejected. This controls the diameter of search around the
+24:        x ← R AND R ECORD(x∗ , k) . randomize k features              accepted record in order to propose a new record. We set the
+25:    end for                                                           minimum value of k to kmin . This controls the speed of the
+26:    return ⊥                           . failed to synthesize         search for new records with a potentially higher classification
+27: end procedure                                                        probability yc .
+                                                                            The second, sampling phase starts when the target model’s
+                                                                         probability yc that the proposed data record is classified as
+(e.g., neural networks, SVM, logistic regression) and model              belonging to class c is larger than the probabilities for all
+structure (e.g., the wiring of a neural network) are known.              other classes and also larger than a threshold conf min . This
+Machine learning as a service is more challenging. Here the              ensures that the predicted label for the record is c, and that the
+type and structure of the target model are not known, but                target model is sufficiently confident in its label prediction. We
+the attacker can use exactly the same service (e.g., Google              select such record for the synthetic dataset with probability yc∗
+Prediction API) to train the shadow model as was used to                 and, if selection fails, repeat until a record is selected.
+train the target model—see Figure 2.                                        This synthesis procedure works only if the adversary can
+   The more shadow models, the more accurate the attack                  efficiently explore the space of possible inputs and discover
+model will be. As described in Section V-D, the attack model             inputs that are classified by the target model with high confi-
+is trained to recognize differences in shadow models’ behavior           dence. For example, it may not work if the inputs are high-
+when these models operate on inputs from their own training              resolution images and the target model performs a complex
+datasets versus inputs they did not encounter during training.           image classification task.
+Therefore, more shadow models provide more training fodder               Statistics-based synthesis. The attacker may have some statis-
+for the attack model.                                                    tical information about the population from which the target
+                                                                         model’s training data was drawn. For example, the attacker
+C. Generating training data for shadow models                            may have prior knowledge of the marginal distributions of
+                                                                         different features. In our experiments, we generate synthetic
+   To train shadow models, the attacker needs training data              training records for the shadow models by independently
+that is distributed similarly to the target model’s training data.       sampling the value of each feature from its own marginal
+We developed several methods for generating such data.                   distribution. The resulting attack models are very effective.
+Model-based synthesis. If the attacker does not have real                Noisy real data. The attacker may have access to some data
+training data nor any statistics about its distribution, he can          that is similar to the target model’s training data and can be
+generate synthetic training data for the shadow models using             considered as a “noisy” version thereof. In our experiments
+the target model itself. The intuition is that records that are          with location datasets, we simulate this by flipping the (bi-
+classified by the target model with high confidence should               nary) values of 10% or 20% randomly selected features, then
+
+                                                                     5
+           (data record, class label)       predict(data)          (prediction, class label, “in” / “out”)
+
+
+
+             Shadow Training Set 1         Shadow Model 1                      “in” Prediction Set 1
+
+               Shadow Test Set 1                                              “out” Prediction Set 1
+                       ···
+
+
+
+
+                                                   ···
+
+
+
+
+                                                                                        ···
+            Shadow Training Set k          Shadow Model k                      “in” Prediction Set k            train()
+
+               Shadow Test Set k                                              “out” Prediction Set k
+
+
+                                                                               Attack Training Set                Attack Model
+
+
+Fig. 3: Training the attack model on the inputs and outputs of the shadow models. For all records in the training dataset of a shadow model,
+we query the model and obtain the output. These output vectors are labeled “in” and added to the attack model’s training dataset. We also
+query the shadow model with a test dataset disjoint from its training dataset. The outputs on this set are labeled “out” and also added to the
+attack model’s training dataset. Having constructed a dataset that reflects the black-box behavior of the shadow models on their training and
+test datasets, we train a collection of ctarget attack models, one per each output class of the target model.
+
+
+training our shadow models on the resulting noisy dataset.                      If we use model-based synthesis from Section V-C, all of
+This scenario models the case where the training data for the                the raw training data for the attack model is drawn from
+target and shadow models are not sampled from exactly the                    the records that are classified by the target model with high
+same population, or else sampled in a non-uniform way.                       confidence. This is true, however, both for the records used in
+                                                                             the shadow models’ training datasets and for the test records
+                                                                             left out of these datasets. Therefore, it is not the case that
+D. Training the attack model
+                                                                             the attack model simply learns to recognize inputs that are
+   The main idea behind our shadow training technique is that                classified with high confidence. Instead, it learns to perform
+similar models trained on relatively similar data records using              a much subtler task: how to distinguish between the training
+the same service behave in a similar way. This observation is                inputs classified with high confidence and other, non-training
+empirically borne out by our experiments in the rest of this                 inputs that are also classified with high confidence.
+paper. Our results show that learning how to infer membership                   In effect, we convert the problem of recognizing the com-
+in shadow models’ training datasets (for which we know the                   plex relationship between members of the training dataset and
+ground truth and can easily compute the cost function during                 the model’s output into a binary classification problem. Binary
+supervised training) produces an attack model that successfully              classification is a standard machine learning task, thus we can
+infers membership in the target model’s training dataset, too.               use any state-of-the-art machine learning framework or service
+   We query each shadow model with its own training dataset                  to build the attack model. Our approach is independent of the
+and with a disjoint test set of the same size. The outputs on                specific method used for attack model training. For example,
+the training dataset are labeled “in,” the rest are labeled “out.”           in Section VI we construct the attack model using neural
+Now, the attacker has a dataset of records, the corresponding                networks and also using the same black-box Google Prediction
+outputs of the shadow models, and the in/out labels. The                     API that we are attacking, in which case we have no control
+objective of the attack model is to infer the labels from the                over the model structure, model parameters, or training meta-
+records and corresponding outputs.                                           parameters—but still obtain a working attack model.
+   Figure 3 shows how to train the attack model. For all
+                train
+(x, y) ∈ Dshadow        i , compute the prediction vector y         =
+  i
+fshadow (x) and add the record (y, y, in) to the attack training                                     VI. E VALUATION
+      train           test
+set Dattack  . Let Dshadow   i be a set of records disjoint from the
+                                                              test
+training set of the ith shadow model. Then, ∀(x, y) ∈ Dshadow        i          We first describe the datasets that we use for evaluation,
+                                              i
+compute the prediction vector y = fshadow          (x) and add the           followed by the description of the target models and our exper-
+                                                      train
+record (y, y, out) to the attack training set Dattack       . Finally,       imental setup. We then present the results of our membership
+         train
+split Dattack   into ctarget partitions, each associated with a              inference attacks in several settings and study in detail how and
+different class label. For each label y, train a separate model              why the attacks work against different datasets and machine
+that, given y, predicts the in or out membership status for x.               learning platforms.
+
+                                                                         6
+A. Data                                                                    of the dataset contributes to the test set and (if necessary) the
+                                                                           training sets of the shadow models.
+CIFAR. CIFAR-10 and CIFAR-100 are benchmark datasets
+used to evaluate image recognition algorithms [24]. CIFAR-10               Texas hospital stays. This dataset is based on the Hospital
+is composed of 32×32 color images in 10 classes, with 6, 000               Discharge Data public use files with information about inpa-
+images per class. In total, there are 50, 000 training images              tients stays in several health facilities,8 released by the Texas
+and 10, 000 test images. CIFAR-100 has the same format as                  Department of State Health Services from 2006 to 2009. Each
+CIFAR-10, but it has 100 classes containing 600 images each.               record contains four main groups of attributes: the external
+There are 500 training images and 100 testing images per                   causes of injury (e.g., suicide, drug misuse), the diagnosis
+class. We use different fractions of this dataset in our attack            (e.g., schizophrenia, illegal abortion), the procedures the pa-
+experiments to show the effect of the training dataset size on             tient underwent (e.g., surgery) and some generic information
+the accuracy of the attack.                                                such as the gender, age, race, hospital id, and length of stay.
+                                                                              Our classification task is to predict the patient’s main proce-
+Purchases. Our purchase dataset is based on Kaggle’s “ac-                  dure based on the attributes other than secondary procedures.
+quire valued shoppers” challenge dataset that contains shop-               We focus on the 100 most frequent procedures. The resulting
+ping histories for several thousand individuals.6 The purpose              dataset has 67, 330 records and 6, 170 binary features. We use
+of the challenge is to design accurate coupon promotion                    10, 000 randomly selected records to train the target model.
+strategies. Each user record contains his or her transactions                 Note that our experiments do not involve re-identification
+over a year. The transactions include many fields such as                  of known individuals and fully comply with the data use
+product name, store chain, quantity, and date of purchase.                 agreement for the original Public Use Data File.
+   For our experiments, we derived a simplified purchase
+dataset (with 197, 324 records), where each record consists                MNIST. This is a dataset of 70, 000 handwritten digits
+of 600 binary features. Each feature corresponds to a product              formatted as 32 × 32 images and normalized so that the
+and represents whether the user has purchased it or not. To                digits are located at the center of the image.9 We use 10, 000
+design our classification tasks, we first cluster the records              randomly selected images to train the target model.
+into multiple classes, each representing a different purchase              UCI Adult (Census Income). This dataset includes 48, 842
+style. In our experiments, we use 5 different classification               records with 14 attributes such as age, gender, education,
+tasks with a different number of classes {2, 10, 20, 50, 100}.             marital status, occupation, working hours, and native country.
+The classification task is to predict the purchase style of a              The (binary) classification task is to predict if a person makes
+user given the 600-feature vector. We use 10, 000 randomly                 over $50K a year based on the census attributes.10 We use
+selected records from the purchase dataset to train the target             10, 000 randomly selected records to train the target model.
+model. The rest of the dataset contributes to the test set and
+(if necessary) the training sets of the shadow models.                     B. Target models
+Locations. We created a location dataset from the publicly                    We evaluated our inference attacks on three types of target
+available set of mobile users’ location “check-ins” in the                 models: two constructed by cloud-based “machine learning as
+Foursquare social network, restricted to the Bangkok area                  a service” platforms and one we implemented locally. In all
+and collected from April 2012 to September 2013 [36].7 The                 cases, our attacks treat the models as black boxes. For the
+check-in dataset contains 11, 592 users and 119, 744 locations,            cloud services, we do not know the type or structure of the
+for a total of 1, 136, 481 check-ins. We filtered out users with           models they create, nor the values of the hyper-parameters
+fewer than 25 check-ins and venues with fewer than 100 visits,             used during the training process.
+which left us with 5, 010 user profiles. For each location venue,          Machine learning as a service. The first cloud-based machine
+we have the geographical position as well as its location type             learning service in our study is Google Prediction API. With
+(e.g., Indian restaurant, fast food, etc.). The total number of            this service, the user uploads a dataset and obtains an API
+location types is 128. We partition the Bangkok map into areas             for querying the resulting model. There are no configuration
+of size 0.5km × 0.5km, yielding 318 regions for which we                   parameters that can be changed by the user.
+have at least one user check-in.                                              The other cloud service is Amazon ML. The user cannot
+   Each record in the resulting dataset has 446 binary features,           choose the type of the model but can control a few meta-
+representing whether the user visited a certain region or                  parameters. In our experiments, we varied the maximum num-
+location type, i.e., the user’s semantic and geographical profile.         ber of passes over the training data and L2 regularization
+The classification task is similar to the purchase dataset. We             amount. The former determines the number of training epochs
+cluster the location dataset into 30 classes, each representing            and controls the convergence of model training; its default
+a different geosocial type. The classification task is to predict          value is 10. The latter tunes how much regularization is per-
+the user’s geosocial type given his or her record. We use 1, 600           formed on the model parameters in order to avoid overfitting.
+randomly selected records to train the target model. The rest
+                                                                             8 https://www.dshs.texas.gov/THCIC/Hospitals/Download.shtm
+  6 https://kaggle.com/c/acquire-valued-shoppers-challenge/data              9 http://yann.lecun.com/exdb/mnist
+  7 https://sites.google.com/site/yangdingqi/home/foursquare-dataset         10 http://archive.ics.uci.edu/ml/datasets/Adult
+
+
+
+
+                                                                       7
+                                                       CIFAR-10, CNN, Membership Inference Attack                                                              CIFAR-10, CNN, Membership Inference Attack                                                           CIFAR-100, CNN, Membership Inference Attack
+
+
+
+                                                   1                                                                                              1                                                                                1
+
+
+                                              0.9                                                                                                0.9                                                                        0.9
+
+
+
+
+                                                                                                                                                                                                                Precision
+                                                                                                          Precision
+                                                                                                                                                 0.8                                                                        0.8
+                                 Precision
+
+
+
+
+                                              0.8
+
+                                              0.7                                                                                                0.7                                                                        0.7
+
+
+                                              0.6                                                                                                0.6                                                                        0.6
+
+                                                                                             2500
+                                              0.5                                            5000                                                0.5                                                                        0.5
+                                                                                            10000
+                                                                                            15000
+                                                       1     2   3     4     5    6    7     8   9   10                                                0       2000   4000   6000 8000 10000 12000 14000                                                      0         5000     10000      15000       20000   25000   30000
+                                                                             Classes                                                                                         Training Set Size                                                                                          Training Set Size
+
+Fig. 4: Precision of the membership inference attack against neural networks trained on CIFAR datasets. The graphs show precision for
+different classes while varying the size of the training datasets. The median values are connected across different training set sizes. The
+median precision (from the smallest dataset size to largest) is 0.78, 0.74, 0.72, 0.71 for CIFAR-10 and 1, 1, 0.98, 0.97 for CIFAR-100. Recall
+is almost 1 for both datasets. The figure on the left shows the per-class precision (for CIFAR-10). Random guessing accuracy is 0.5.
+
+                                      Purchase Dataset, Amazon (10,1e-6), Membership Inference Attack                                            Purchase Dataset, Amazon (100,1e-4), Membership Inference Attack                                                       Purchase Dataset, Google, Membership Inference Attack
+                                         1                                                                                                             1                                                                                                           1
+                                               Precision                                                                                                        Precision                                                                                                   Precision
+                                       0.9        Recall                                                                                           0.9             Recall                                                                                         0.9          Recall
+Cumulative Fraction of Classes
+
+
+
+
+                                                                                                                                                                                                                             Cumulative Fraction of Classes
+                                                                                                                Cumulative Fraction of Classes
+
+
+
+
+                                             0.8                                                                                                   0.8                                                                                                            0.8
+
+                                             0.7                                                                                                   0.7                                                                                                            0.7
+
+                                             0.6                                                                                                   0.6                                                                                                            0.6
+
+                                             0.5                                                                                                   0.5                                                                                                            0.5
+
+                                             0.4                                                                                                   0.4                                                                                                            0.4
+
+                                             0.3                                                                                                   0.3                                                                                                            0.3
+
+                                             0.2                                                                                                   0.2                                                                                                            0.2
+
+                                             0.1                                                                                                   0.1                                                                                                            0.1
+
+                                              0                                                                                                        0                                                                                                           0
+                                                   0       0.2       0.4         0.6       0.8       1                                                     0          0.2     0.4         0.6   0.8         1                                                           0        0.2          0.4         0.6     0.8       1
+                                                                           Accuracy                                                                                                 Accuracy                                                                                                        Accuracy
+
+Fig. 5: Empirical CDF of the precision and recall of the membership inference attack against different classes of the models trained using
+Amazon ML (in two different configurations) and Google Prediction API on 10, 000 purchase records. 50, 75, 90-percentile of precision is
+0.74, 0.79, 0.84 on Amazon (10, 1e − 6), 0.84, 0.88, 0.91 on Amazon (100, 1e − 4), and 0.94, 0.97, 1 on Google, respectively. Recall is
+close to 1.
+
+
+We used the platform in two configurations: the default setting                                                                                                                       C. Experimental setup
+(10, 1e − 6) and (100, 1e − 4).
+                                                                                                                                                                                         The training set and the test set of each target and shadow
+Neural networks. Neural networks have become a very                                                                                                                                   model are randomly selected from the respective datasets, have
+popular approach to large-scale machine learning. We use                                                                                                                              the same size, and are disjoint. There is no overlap between the
+Torch7 and its nn packages,11 a deep-learning library that has                                                                                                                        datasets of the target model and those of the shadow models,
+been used and extended by major Internet companies such as                                                                                                                            but the datasets used for different shadow models can overlap
+Facebook.12                                                                                                                                                                           with each other.
+   On CIFAR datasets, we train a standard convolutional neural                                                                                                                           We set the training set size to 10, 000 for the purchase
+network (CNN) with two convolution and max pooling layers                                                                                                                             dataset as well as the Texas hospital-stay dataset, Adult dataset
+plus a fully connected layer of size 128 and a SoftMax layer.                                                                                                                         and the MNIST dataset. We set it to 1, 200 for the location
+We use Tanh as the activation function. We set the learning                                                                                                                           dataset. We vary the size of the training set for the CIFAR
+rate to 0.001, the learning rate decay to 1e − 07, and the                                                                                                                            datasets, to measure the difference in the attack accuracy.
+maximum epochs of training to 100.                                                                                                                                                    For the CIFAR-10 dataset, we choose 2, 500; 5, 000; 10, 000;
+                                                                                                                                                                                      and 15, 000. For the CIFAR-100 dataset, we choose 4, 600;
+   On the purchase dataset (see Section VI-A), we train a fully
+                                                                                                                                                                                      10, 520; 19, 920; and 29, 540.
+connected neural network with one hidden layer of size 128
+and a SoftMax layer. We use Tanh as the activation function.                                                                                                                             The experiments on the CIFAR datasets were run lo-
+We set the learning rate to 0.001, the learning rate decay to                                                                                                                         cally, against our own models, so we can vary the model’s
+1e − 07, and the maximum epochs of training to 200.                                                                                                                                   configuration and measure the impact on the attack accu-
+                                                                                                                                                                                      racy. The experiments on the other datasets (purchases with
+                                                                                                                                                                                      {2, 10, 20, 50, 100} classes, Texas hospital stays, locations,
+                            11 https://github.com/torch/nn                                                                                                                            Adult, and MNIST) were run against models trained using
+                            12 https://github.com/facebook/fblualib                                                                                                                   either Google or Amazon services, where we have no visibility
+
+                                                                                                                                                                                8
+                                                    Texas Dataset, Google, Membership Inference Attack                                                          Purchase Dataset, Membership Inference Attack
+                                           1                                                                                                           1
+                                                      Precision                                                                                                             Google
+                                          0.9            Recall                                                                                       0.9        Amazon (100,1e-4)
+                                                                                                                                                                  Amazon (10,1e-6)
+         Cumulative Fraction of Classes
+
+
+
+
+                                                                                                                     Cumulative Fraction of Classes
+                                          0.8                                                                                                         0.8           Neural Network
+
+                                          0.7                                                                                                         0.7
+
+                                          0.6                                                                                                         0.6
+
+                                          0.5                                                                                                         0.5
+
+                                          0.4                                                                                                         0.4
+
+                                          0.3                                                                                                         0.3
+
+                                          0.2                                                                                                         0.2
+
+                                          0.1                                                                                                         0.1
+
+                                           0                                                                                                           0
+                                                0          0.2       0.4         0.6     0.8        1                                                       0        0.2       0.4         0.6    0.8           1
+                                                                           Accuracy                                                                                                  Accuracy
+
+Fig. 6: Precision and recall of the membership inference attack against                                      Fig. 7: Precision of the membership inference attack against models
+the classification model trained using Google Prediction API on the                                          trained on the same datasets but using different platforms. The attack
+Texas hospital-stay dataset.                                                                                 model is a neural network.
+
+
+
+into their choice of the model type and structure and little                                                 respectively) is 0.6 and 0.2 for CIFAR-10 and CIFAR-100,
+control over the training process (see Section VI-B).                                                        respectively. The accuracy is low, indicating that the models
+   For the purchase dataset, we built target models on all plat-                                             are heavily overfitted on their training sets. Figure 4 shows
+forms (Google, Amazon, local neural networks) employing the                                                  the results of the membership inference attack against the
+same training dataset, thus enabling us to compare the leakage                                               CIFAR models. For both CIFAR-10 and CIFAR-100, the
+from different models. We used similar training architectures                                                attack performs much better than the baseline, with CIFAR-
+for the attack models across different platforms: either a fully                                             100 especially vulnerable.
+connected neural network with one hidden layer of size 64                                                       Table I shows the training and test accuracy of the models
+with ReLU (rectifier linear units) activation functions and a                                                constructed using different machine learning platforms for the
+SoftMax layer, or a Google-trained black-box model.                                                          purchase dataset with 100 classes. Large gaps between training
+   We set the number of shadow models to 100 for the CIFAR                                                   and test accuracy indicate overfitting. Larger test accuracy
+datasets, 20 for the purchase dataset, 10 for the Texas hospital-                                            indicates better generalizability and higher predictive power.
+stay dataset, 60 for the location dataset, 50 for the MNIST                                                     Figure 5 shows the results of the membership inference
+dataset, and 20 for the Adult dataset. Increasing the number                                                 attack against the black-box models trained by Google’s and
+of shadow models would increase the accuracy of the attack                                                   Amazon’s machine learning platforms. Figure 7 compares
+but also its cost.                                                                                           precision of the attacks against these models with the attacks
+                                                                                                             against a neural-network model trained on the same data. Mod-
+D. Accuracy of the attack                                                                                    els trained using Google Prediction API exhibit the biggest
+   The attacker’s goal is to determine whether a given record                                                leakage.
+was part of the target model’s training dataset. We evaluate                                                    For the Texas hospital-stay dataset, we evaluated our attack
+this attack by executing it on randomly reshuffled records from                                              against a Google-trained model. The training accuracy of the
+the target’s training and test datasets. In our attack evaluation,                                           target model is 0.66 and its test accuracy is 0.51. Figure 6
+we use sets of the same size (i.e, equal number of members                                                   shows the accuracy of membership inference. Precision is
+and non-members) in order to maximize the uncertainty of                                                     mostly above 0.6, and for half of the classes, it is above 0.7.
+inference, thus the baseline accuracy is 0.5.                                                                Precision is above 0.85 for more than 20 classes.
+   We evaluate the attack using the standard precision and                                                      For the location dataset, we evaluated our attacks against
+recall metrics. Precision is the fraction of the records inferred                                            a Google-trained model. The training accuracy of the target
+as members of the training dataset that are indeed members.                                                  model is 1 and its test accuracy is 0.66. Figure 8 shows the
+Recall measures coverage of the attack, i.e., the fraction of                                                accuracy of membership inference. Precision is between 0.6
+the training records that the attacker can correctly infer as                                                and 0.8, with an almost constant recall of 1.
+members. Most measurements are reported per class because
+the accuracy of the attack can vary considerably for different                                               E. Effect of the shadow training data
+classes. This is due to the difference in size and composition                                                  Figure 8 reports precision of the attacks trained on the
+of the training data belonging to each class and highly depends                                              shadow models whose training datasets are noisy versions of
+on the dataset.                                                                                              the real data (disjoint from the target model’s training dataset
+   The test accuracy of our target neural-network models with                                                but sampled from the same population). Precision drops as the
+the largest training datasets (15, 000 and 29, 540 records,                                                  amount of noise increases, but the attack still outperforms the
+
+                                                                                                         9
+                                          ML Platform                        Training      Test                                                            Purchase Dataset, Google, Membership Inference Attack
+                                          Google                                0.999    0.656                                                        1
+                                          Amazon (10,1e-6)                      0.941    0.468                                                                                   Real Data
+                                          Amazon (100,1e-4)                      1.00    0.504                                                       0.9           Marginal-Based Synthetic
+                                                                                                                                                                     Model-Based Synthetic
+                                          Neural network                        0.830    0.670
+
+
+
+
+                                                                                                                    Cumulative Fraction of Classes
+                                                                                                                                                     0.8
+
+TABLE I: Training and test accuracy of the models constructed using                                                                                  0.7
+different ML-as-a-service platforms on the purchase dataset (with 100                                                                                0.6
+classes).
+                                                                                                                                                     0.5
+
+                                                                                                                                                     0.4
+                                               Location Dataset, Google, Membership Inference Attack
+                                          1                                                                                                          0.3
+                                                         Real Data
+                                         0.9       Noisy Data 10%                                                                                    0.2
+                                                   Noisy Data 20%
+                                                                                                                                                     0.1
+        Cumulative Fraction of Classes
+
+
+
+
+                                         0.8
+                                                                                                                                                      0
+                                         0.7                                                                                                               0        0.2       0.4          0.6   0.8        1
+                                         0.6                                                                                                                                        Precision
+
+                                         0.5                                                                Fig. 9: Empirical CDF of the precision of the membership inference
+                                                                                                            attack against the Google-trained model for the purchase dataset.
+                                         0.4
+                                                                                                            Results are shown for different ways of generating training data for
+                                         0.3                                                                the shadow models (real, synthetic generated from the target model,
+                                         0.2                                                                synthetic generated from marginal statistics). Precision of the attack
+                                                                                                            over all classes is 0.935 (real data), 0.795 (marginal-based synthetic
+                                         0.1
+                                                                                                            data), and 0.896 (model-based synthetic data). The corresponding
+                                          0                                                                 recall of the attack is 0.994, 0.991, and 0.526, respectively.
+                                               0       0.2        0.4          0.6      0.8       1
+                                                                        Precision
+Fig. 8: Empirical CDF of the precision of the membership inference
+attack against the Google-trained model for the location dataset.                                           on synthetic data. The overall precision is 0.935 on real data
+Results are shown for the shadow models trained on real data and for                                        compared to 0.795 for marginal-based synthetics and 0.895
+the shadow models trained on noisy data with 10% and 20% noise                                              for model-based synthetics. The accuracy of the attack using
+(i.e., x% of features are replaced with random values). Precision of
+the attack over all classes is 0.678 (real data), 0.666 (data with 10%
+                                                                                                            marginal-based synthetic data is noticeably reduced versus real
+noise), and 0.613 (data with 20% noise). The corresponding recall                                           data, but is nevertheless very high for most classes. The attack
+of the attack is 0.98, 0.99, and 1.00, respectively.                                                        using model-based synthetic data exhibits dual behavior. For
+                                                                                                            most classes its precision is high and close to the attacks
+                                                                                                            that use real data for shadow training, but for a few classes
+baseline and, even with 10% of the features in the shadows’                                                 precision is very low (less than 0.1).
+training data replaced by random values, matches the original                                                  The reason for the attack’s low precision on some classes
+attack. This demonstrates that our attacks are robust even                                                  is that the target classifier cannot confidently model the dis-
+if the attacker’s assumptions about the distribution of the                                                 tribution of data records belonging to these classes—because
+target model’s training data are not very accurate.                                                         it has not seen enough examples. These classes are under-
+   Figure 9 reports precision of the attacks when the attacker                                              represented in the target model’s training dataset. For example,
+has no real data (not even noisy) for training his shadow mod-                                              each of the classes where the attack has less than 0.1 precision
+els. Instead, we used the marginal distributions of individual                                              contributes under 0.6% of the target model’s training dataset.
+features to generate 187, 300 synthetic purchase records, then                                              Some of these classes have fewer than 30 training records (out
+trained 20 shadow models on these records.                                                                  of 10, 000). This makes it very difficult for our algorithm to
+   We also generated 30, 000 synthetic records using the                                                    synthesize representatives of these classes when searching the
+model-based approach presented in Algorithm 1. In our ex-                                                   high-dimensional space of possible records.
+periments with the purchase dataset where records have 600                                                     For the majority of the target model’s classes, our attack
+binary features, we initialize k to kmax = 128 and divide it                                                achieves high precision. This demonstrates that a membership
+by 2 when rejmax = 10 subsequent proposals are rejected.                                                    inference attack can be trained with only black-box access
+We set its minimum value kmin = 4. In the sampling phase,                                                   to the target model, without any prior knowledge about
+we set the minimum confidence threshold confmin to 0.2.                                                     the distribution of the target model’s training data if the
+   For our final set of sampled records, the target model’s                                                 attacker can efficiently generate inputs that are classified by
+confidence in classifying the records is 0.24 on average (just                                              the target model with high confidence.
+a bit over our threshold confmin = 0.2). On average, each
+synthetic record needed 156 queries (of proposed records)                                                   F. Effect of the number of classes and training data per class
+during our hill-climbing two-phase process (see Section V-C).                                                  The number of output classes of the target model contributes
+We trained 8 shadow models on this data.                                                                    to how much the model leaks. The more classes, the more
+   Figure 9 compares precision of the attacks when shadow                                                   signals about the internal state of the model are available to
+models are trained on real data versus shadow models trained                                                the attacker. This is one of the reasons why the results in Fig. 4
+
+                                                                                                       10
+                                 Purchase Dataset, Google, Membership Inference Attack                Dataset             Training    Testing    Attack
+                                                                                                                          Accuracy   Accuracy   Precision
+                                                                                                      Adult                0.848       0.842     0.503
+                            1
+                                                                                                      MNIST                0.984       0.928     0.517
+                                                                                                      Location             1.000       0.673     0.678
+                           0.9                                                                        Purchase (2)         0.999       0.984     0.505
+                                                                                                      Purchase (10)        0.999       0.866     0.550
+        Attack Precision
+
+
+
+
+                           0.8
+                                                                                                      Purchase (20)        1.000       0.781     0.590
+                                                                                                      Purchase (50)        1.000       0.693     0.860
+                                                                                                      Purchase (100)       0.999       0.659     0.935
+                           0.7                                                                        TX hospital stays    0.668       0.517     0.657
+
+                           0.6
+                                                                                              TABLE II: Accuracy of the Google-trained models and the corre-
+                                                                                              sponding attack precision.
+                           0.5
+
+                                         2       10      20       50       100                guessing. There could be two reasons for why membership
+                                                  Number of Classes
+                                                                                              inference fails against this model. First, the model is not
+Fig. 10: Precision of the membership inference attack against differ-                         overfitted (its test and train accuracies are almost the same).
+ent purchase classification models trained on the Google platform.
+The boxplots show the distribution of precision over different classi-                        Second, the model is a binary classifier, which means that the
+fication tasks (with a different number of classes).                                          attacker has to distinguish members from non-members by
+                                                                                              observing the behavior of the model on essentially 1 signal,
+                                                                                              since the two outputs are complements of each other. This
+are better for CIFAR-100 than for CIFAR-10. The CIFAR-                                        is not enough for our attack to extract useful membership
+100 model is also more overfitted to its training dataset. For                                information from the model.
+the same number of training records per class, the attack                                     G. Effect of overfitting
+performs better against CIFAR-100 than against CIFAR-10.
+                                                                                                 The more overfitted a model, the more it leaks—but only
+For example, compare CIFAR-10 when the size of the training
+                                                                                              for models of the same type. For example, the Amazon-
+dataset is 2, 000 with CIFAR-100 when the size of the training
+                                                                                              trained (100, 1e − 4) model that, according to Table I, is more
+dataset is 20, 000. The average number of data records per
+                                                                                              overfitted leaks more than the Amazon-trained (10, 1e − 6)
+class is 200 in both cases, but the attack accuracy is much
+                                                                                              model. However, they both leak less than the Google-trained
+better (close to 1) for CIFAR-100.
+                                                                                              model, even though the Google model is less overfitted than
+   To quantify the effect that the number of classes has                                      one of the Amazon models and has a much better predictive
+on the accuracy of the attack, we trained target models                                       power (and thus generalizability) than both Amazon models.
+using Google Prediction API on the purchase dataset with                                      Therefore, overfitting is not the only factor that causes
+{2, 10, 20, 50, 100} classes. Figure 10 shows the distribution                                a model to be vulnerable to membership inference. The
+of attack precision for each model. Models with fewer classes                                 structure and type of the model also contribute to the problem.
+leak less information about their training inputs. As the                                        In Figure 11, we look deeper into the factors that contribute
+number of classes increases, the model needs to extract more                                  to attack accuracy per class, including how overfitted the
+distinctive features from the data to be able to classify inputs                              model is and what fraction of the training data belongs to each
+with high accuracy. Informally, models with more output                                       class. The (train-test) accuracy gap is the difference between
+classes need to remember more about their training data, thus                                 the accuracy of the target model on its training and test data.
+they leak more information.                                                                   Similar metrics are used in the literature to measure how
+   Figure 11 shows the relationship between the amount of                                     overfitted a model is [18]. We compute this metric for each
+training data per class and the accuracy of membership infer-                                 class. Bigger gaps indicate that the model is overfitted on its
+ence. This relationship is more complex, but, in general, the                                 training data for that class. The plots show that, as expected,
+more data in the training dataset is associated with a given                                  bigger (train-test) accuracy gaps are associated with higher
+class, the lower the attack precision for that class.                                         precision of membership inference.
+   Table II shows the precision of membership inference
+against Google-trained models. For the MNIST dataset, the                                                   VII. W HY O UR ATTACKS W ORK
+training accuracy of the target model is 0.984 and its test                                      Table II shows the relationship between the accuracy of
+accuracy is 0.928. The overall precision of the membership                                    our membership inference attack and the (train-test) gap of
+inference attack is 0.517, which is just slightly above random                                the target models. Figure 12 also illustrates how the target
+guessing. The lack of randomness in the training data for each                                models’ outputs distinguish members of their training datasets
+class and the small number of classes contribute to the failure                               from the non-members. This is the information that our attack
+of the attack.                                                                                exploits.
+   For the Adult dataset, the training accuracy of the target                                    Specifically, we look at how accurately the model predicts
+model is 0.848 and its test accuracy is 0.842. The overall                                    the correct label as well as its prediction uncertainty. The ac-
+precision of the attack is 0.503, which is equivalent to random                               curacy for class i is the probability that the model classifies an
+
+                                                                                         11
+                            Purchase Dataset, 10-100 Classes, Google, Membership Inference Attack                                      Purchase Dataset, 10-100 Classes, Google, Membership Inference Attack                                                                Purchase Dataset, 10-100 Classes, Google, Membership Inference Attack
+                                                                                                                                                                                                                                                                         0.7
+                                                                                  10 Classes                                                                                                                                                                                                                                   10 Classes
+
+
+
+
+                                                                                                                                                                                                                           Target Model (Train-Test) Accuracy Gap
+                               1                                                  20 Classes                                              1                                                                                                                                                                                    20 Classes
+                                                                                  50 Classes                                                                                                                                                                             0.6                                                   50 Classes
+                                                                                 100 Classes                                                                                                                                                                                                                                  100 Classes
+                           0.9                                                                                                        0.9                                                                                                                                0.5
+    Attack Precision
+
+
+
+
+                                                                                                               Attack Precision
+                           0.8                                                                                                        0.8                                                                                                                                0.4
+
+                                                                                                                                                                                                                                                                         0.3
+                           0.7                                                                                                        0.7
+                                                                                                                                                                                                                                                                         0.2
+                           0.6                                                                                                        0.6                                                   10 Classes
+                                                                                                                                                                                            20 Classes                                                                   0.1
+                                                                                                                                                                                            50 Classes
+                                                                                                                                                                                           100 Classes
+                           0.5                                                                                                        0.5                                                                                                                                    0
+                                   0         0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09            0.1                                      0         0.1       0.2      0.3      0.4       0.5    0.6         0.7                                                             0         0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09           0.1
+                                                    Fraction of the Training Set for a Class                                                                  Target Model (Train-Test) Accuracy Gap                                                                                              Fraction of the Training Set For a Class
+
+
+Fig. 11: Relationship between the precision of the membership inference attack on a class and the (train-test) accuracy gap of the target
+model, as well as the fraction of the training dataset that belongs to this class. Each point represent the values for one class. The (train-test)
+accuracy gap is a metric for generalization error [18] and an indicator of how overfitted the target model is.
+
+                           Purchase Dataset, 10 Classes, Google, Membership Inference Attack                                          Purchase Dataset, 20 Classes, Google, Membership Inference Attack                                                                 Purchase Dataset, 100 Classes, Google, Membership Inference Attack
+                       1                                                                                                          1                                                                                                                                 1
+                                                                Members                                                                                                   Members                                                                                                                            Members
+                                                            Non-members                                                                                               Non-members                                                                                                                        Non-members
+         0.8                                                                                                        0.8                                                                                                                0.8
+
+
+         0.6                                                                                                        0.6                                                                                                                0.6
+
+
+         0.4                                                                                                        0.4                                                                                                                0.4
+
+
+         0.2                                                                                                        0.2                                                                                                                0.2
+
+
+                       0                                                                                                          0                                                                                                                                 0
+                           0           0.1      0.2   0.3     0.4     0.5   0.6    0.7   0.8   0.9         1                          0           0.1   0.2     0.3     0.4     0.5   0.6    0.7   0.8     0.9         1                                                0            0.1     0.2   0.3     0.4     0.5   0.6    0.7   0.8   0.9     1
+                                                            Prediction Uncertainty                                                                                    Prediction Uncertainty                                                                                                             Prediction Uncertainty
+
+
+                           Purchase Dataset, 10 Classes, Google, Membership Inference Attack                                          Purchase Dataset, 20 Classes, Google, Membership Inference Attack                                                                 Purchase Dataset, 100 Classes, Google, Membership Inference Attack
+                       1                                                                                                          1                                                                                                                                 1
+                                                                Members                                                                                                   Members                                                                                                                            Members
+                                                            Non-members                                                                                               Non-members                                                                                                                        Non-members
+         0.8                                                                                                        0.8                                                                                                                0.8
+
+
+         0.6                                                                                                        0.6                                                                                                                0.6
+
+
+         0.4                                                                                                        0.4                                                                                                                0.4
+
+
+         0.2                                                                                                        0.2                                                                                                                0.2
+
+
+                       0                                                                                                          0                                                                                                                                 0
+                           0           0.1      0.2   0.3     0.4     0.5   0.6  0.7     0.8   0.9         1                          0           0.1   0.2     0.3     0.4     0.5   0.6  0.7     0.8     0.9         1                                                0            0.1     0.2   0.3     0.4     0.5   0.6  0.7     0.8   0.9     1
+                                                             Prediction Accuracy                                                                                       Prediction Accuracy                                                                                                                Prediction Accuracy
+
+
+Fig. 12: Classification uncertainty (top row) and prediction accuracy (bottom row) of the target model for the members of its training dataset
+vs. non-members, visualized for several sample classes. The difference between the member and non-member output distributions is among
+the factors that our attack exploits to infer membership. The accuracy of our attack is higher for the models where the two distributions are
+more distinguishable (See Table II).
+
+
+input with label i as i. Prediction uncertainty is the
+                                                    P normalized                                                                                                                    As we explained in Section VI, overfitting is not the only
+                                              −1
+entropy of the model’s prediction vector: log(n)       i pi log(pi ),                                                                                                            reason why our inference attacks work. Different machine
+where pi is the probability that the input belongs to class i,                                                                                                                   learning models, due to their different structures, “remember”
+and n is the number of classes. The plots show that there                                                                                                                        different amounts of information about their training datasets.
+is an observable difference between the output (both accuracy                                                                                                                    This leads to different amounts of information leakage even if
+and uncertainty) of the model on the member inputs versus the                                                                                                                    the models are overfitted to the same degree (see Table I).
+non-member inputs in the cases where our attack is successful.
+                                                                                                                                                                                                                                 VIII. M ITIGATION
+   Success of membership inference is directly related to the
+(1) generalizability of the target model and (2) diversity of its                                                                                                                   As explained in Section VII, overfitting is an important
+training data. If the model overfits and does not generalize well                                                                                                                (but not the only) reason why machine learning models leak
+to inputs beyond its training data, or if the training data is not                                                                                                               information about their training datasets. Of course, overfitting
+representative, the model leaks information about its training                                                                                                                   is a canonical problem in machine learning because it limits
+inputs. We quantify this relationship in Fig. 11. From the                                                                                                                       the predictive power and generalizability of models. This
+machine learning perspective, overfitting is harmful because                                                                                                                     means that instead of the usual tradeoff between utility and
+it produces models that lack predictive power. In this paper,                                                                                                                    privacy, machine learning research and privacy research have
+we show another harm of overfitting: the leakage of sensitive                                                                                                                    similar objectives in this case. Regularization techniques such
+information about the training data.                                                                                                                                             as dropout [31] can help defeat overfitting and also strengthen
+
+                                                                                                                                                                            12
+                                                                          Purchase dataset       Testing         Attack        Attack     Attack
+privacy guarantees in neural networks [23]. Regularization is                                   Accuracy     Total Accuracy   Precision   Recall
+also used for objective perturbation in differentially private            No Mitigation           0.66            0.92          0.87       1.00
+machine learning [9].                                                     Top k = 3               0.66            0.92          0.87       0.99
+                                                                          Top k = 1               0.66            0.89          0.83       1.00
+   (Ideal) well-regularized models should not leak much infor-            Top k = 1 label         0.66            0.66          0.60       0.99
+mation about their training data, and our attack can serve as             Rounding d = 3          0.66            0.92          0.87       0.99
+a metric to quantify this. Also, models with a trivial structure          Rounding d = 1          0.66            0.89          0.83       1.00
+(e.g., XOR of some input features) generalize to the entire               Temperature t = 5       0.66            0.88          0.86       0.93
+                                                                          Temperature t = 20      0.66            0.84          0.83       0.86
+universe and do not leak information.                                     L2 λ = 1e − 4           0.68            0.87          0.81       0.96
+   If the training process is differentially private [12], the            L2 λ = 1e − 3           0.72            0.77          0.73       0.86
+probability of producing a given model from a training dataset            L2 λ = 1e − 2           0.63            0.53          0.54       0.52
+that includes a particular record is close to the probability of          Hospital dataset       Testing         Attack        Attack     Attack
+producing the same model when this record is not included.                                      Accuracy     Total Accuracy   Precision   Recall
+Differentially private models are, by construction, secure                No Mitigation           0.55            0.83          0.77       0.95
+against membership inference attacks of the kind developed in             Top k = 3               0.55            0.83          0.77       0.95
+                                                                          Top k = 1               0.55            0.82          0.76       0.95
+this paper because our attacks operate solely on the outputs of           Top k = 1 label         0.55            0.73          0.67       0.93
+the model, without any auxiliary information. One obstacle is             Rounding d = 3          0.55            0.83          0.77       0.95
+that differentially private models may significantly reduce the           Rounding d = 1          0.55            0.81          0.75       0.96
+                                                                          Temperature t = 5       0.55            0.79          0.77       0.83
+model’s prediction accuracy for small  values. In Section IX,            Temperature t = 20      0.55            0.76          0.76       0.76
+we survey some of the related work in this area.                          L2 λ = 1e − 4           0.56            0.80          0.74       0.92
+   In the case of machine learning as a service, platform                 L2 λ = 5e − 4           0.57            0.73          0.69       0.86
+                                                                          L2 λ = 1e − 3           0.56            0.66          0.64       0.73
+operators such as Google and Amazon have significant re-                  L2 λ = 5e − 3           0.35            0.52          0.52       0.53
+sponsibility to the users of their services. In their current
+form, these services simply accept the data, produce a model             TABLE III: The accuracy of the target models with different mitiga-
+                                                                         tion techniques on the purchase and Texas hospital-stay datasets (both
+of unknown type and structure, and return an opaque API to               with 100 classes), as well as total accuracy, precision, and recall of
+this model that data owners use as they see fit, without any             the membership inference attack. The relative reduction in the metrics
+understanding that by doing so, they may be leaking out their            for the attack shows the effectiveness of the mitigation strategy.
+data. Machine learning services do not inform their customers
+about the risks of overfitting or the harm that may result
+from models trained on inadequate datasets (for example, with            vector down to d floating point digits. The smaller d is, the
+unrepresentative records or too few representatives for certain          less information the model leaks.
+classes).                                                                Increase entropy of the prediction vector. One of the signals
+   Instead, when adaptively choosing a model for a customer-             that membership inference exploits is the difference between
+supplied dataset, services such as Google Prediction API and             the prediction entropy of the target model on its training inputs
+Amazon ML should take into account not only the accuracy of              versus other inputs. As a mitigation technique for neural-
+the model but also the risk that it will leak information about          network models, we can modify (or add) the softmax layer and
+its training data. Furthermore, they need to explicitly warn             increase its normalizing temperature t > 0. The softmax layer
+customers about this risk and provide more visibility into the           converts the logits computed for each class into probabilities.
+model and the methods that can be used to reduce this leakage.           For the logits vector z, the ith output of the softmax function
+Our inference attacks can be used as metrics to quantify                                             zi /t
+                                                                         with temperature t is Pe zj /t . This technique, also used
+leakage from a specific model, and also to measure the                                                 j e
+
+effectiveness of future privacy protection techniques deployed           in knowledge distillation and information transfer between
+by machine-learning services.                                            models [20], would increase the entropy of the prediction
+                                                                         vector. Note that for a very large temperature, the output
+A. Mitigation strategies                                                 becomes almost uniform and independent of its input, thus
+  We quantitatively evaluate several defenses against mem-               leaking no information.
+bership inference.
+                                                                         Use regularization. Regularization techniques are used to
+Restrict the prediction vector to top k classes. When the                overcome overfitting in machine learning. We use L2 -norm
+number of classes is large, many classes may have very small             standard Pregularization that penalizes large parameters by
+probabilities in the model’s prediction vector. The model will           adding λ i θi2 to the model’s loss function, where θi s are
+still be useful if it only outputs the probabilities of the most         model’s parameters. We implement this technique with various
+likely k classes. To implement this, we add a filter to the last         values for the regularization factor λ. The larger λ is, the
+layer of the model. The smaller k is, the less information the           stronger the effect of regularization during the training.
+model leaks. In the extreme case, the model returns only the
+label of the most likely class without reporting its probability.        B. Evaluation of mitigation strategies
+Coarsen precision of the prediction vector. To implement                    To evaluate the effectiveness of different mitigation strate-
+this, we round the classification probabilities in the prediction        gies, we implemented all of them in locally trained mod-
+
+                                                                    13
+els over which we have full control. The inference attack,
+however, still assumes only black-box access to the resulting
+models. The baseline model for these experiments is a neural
+network with one hidden layer with 256 units (for the purchase
+dataset) and 1,000 units (for the Texas hospital-stay dataset).
+We use Tanh as the activation function.
+   Table III shows the results of our evaluation. It compares
+different mitigation strategies based on how they degrade the
+accuracy of our attack relative to the attack on a model                  Fig. 13: Images produced by model inversion on a trained CIFAR-10
+that does not use any mitigation. The mitigation strategies               model. Top: airplane, automobile, bird, cat, deer. Bottom: dog, frog,
+                                                                          horse, ship, truck. The images do not correspond to any specific
+that we implemented did not impose any cost on the target                 image from the training dataset, are not human-recognizable, and at
+model’s prediction accuracy, and in the case of regularization,           best (e.g., the truck class image) are vaguely similar to the average
+the target model’s prediction accuracy increased as expected.             image of all objects in a given class.
+Note that more regularization (by increasing λ even further)
+would potentially result in a significant reduction of the target
+                                                                             Other attacks on machine learning include [7], where the
+model’s test accuracy, even if it foils membership inference.
+                                                                          adversary exploits changes in the outputs of a collaborative
+This is shown in the table for λ = 1e − 2 on the purchase
+                                                                          recommender system to infer inputs that caused these changes.
+dataset, and for λ = 5e − 3 on the Texas hospital stay dataset.
+                                                                          These attacks exploit temporal behavior specific to the recom-
+   Overall, our attack is robust against these mitigation strate-
+                                                                          mender systems based on collaborative filtering.
+gies. Filtering out low-probability classes from the predic-
+tion vector and limiting the vector to the top 1 or 3 most                Model inversion. Model inversion [16], [17] uses the output
+likely classes does not foil the attack. Even restricting the             of a model applied to a hidden input to infer certain features
+prediction vector to a single label (most likely class),                  of this input. See [27] for a detailed analysis of this attack and
+which is the absolute minimum a model must output to                      an explanation of why it does not necessarily entail a privacy
+remain useful, is not enough to fully prevent membership                  breach. For example, in the specific case of pharmacogenetics
+inference. Our attack can still exploit the mislabeling behavior          analyzed in [17], the model captures the correlation between
+of the target model because members and non-members of                    the patient’s genotype and the dosage of a certain medicine.
+the training dataset are mislabeled differently (assigned to              This correlation is a valid scientific fact that holds for all
+different wrong classes). If the prediction vector contains               patients, regardless of whether they were included in the
+probabilities in addition to the labels, the model leaks even             model’s training dataset or not. It is not possible to prevent
+more information that can be used for membership inference.               disclosure due to population statistics [14].
+   Some of the mitigation methods are not suitable for                       In general, model inversion cannot tell whether a particular
+machine-learning-as-service APIs used by general applications             record was used as part of the model’s training dataset. Given
+and services. Regularization, however, appears to be neces-               a record and a model, model inversion works exactly the same
+sary and useful. As mentioned above, it (1) generalizes the               way when the record was used to train the model and when
+model and improves its predictive power and (2) decreases                 it was not used. In the case of pharmacogenetics [17], model
+the model’s information leakage about its training dataset.               inversion produces almost identical results for members and
+However, regularization needs to be deployed carefully to                 non-members. Due to the overfitting of the model, the results
+avoid damaging the model’s performance on the test datasets.              are a little (4%) more accurate for the members, but this
+                                                                          accuracy can only be measured in retrospect, if the adversary
+                     IX. R ELATED W ORK                                   already knows the ground truth (i.e., which records are indeed
+Attacks on statistical and machine learning models. In [2],               members of the model’s training dataset). By contrast, our goal
+knowledge of the parameters of SVM and HMM models is                      is to construct a decision procedure that distinguishes members
+used to infer general statistical information about the training          from non-members.
+dataset, for example, whether records of a particular race were              Model inversion has also been applied to face recognition
+used during training. By contrast, our inference attacks work             models [16]. In this scenario, the model’s output is set to 1
+in a black-box setting, without any knowledge of the model’s              for class i and 0 for the rest, and model inversion is used to
+parameters, and infer information about specific records in the           construct an input that produces these outputs. This input is
+training dataset, as opposed to general statistics.                       not an actual member of the training dataset but simply an
+   Homer et al. [21] developed a technique, which was further             average of the features that “characterize” the class.
+studied in [3], [15], for inferring the presence of a particular             In the face recognition scenario—and only in this specific
+genome in a dataset, based on comparing the published statis-             scenario—each output class of the model is associated with a
+tics about this dataset (in particular, minor allele frequencies)         single person. All training images for this class are different
+to the distribution of these statistics in the general population.        photos of that person, thus model inversion constructs an
+By contrast, our inference attacks target trained machine                 artificial image that is an average of these photos. Because
+learning models, not explicit statistics.                                 they all depict the same person, this average is recognizable
+
+                                                                     14
+(by a human) as that person. Critically, model inversion does                      Bayes classifiers [33], and k-means clustering [22]. The goal
+not produce any specific image from the training dataset, which                    is to limit information leakage during training. The training
+is the definition of membership inference.                                         algorithm is the same as in the non-privacy-preserving case,
+   If the images in a class are diverse (e.g., if the class contains               thus the resulting models are as vulnerable to inference attacks
+multiple individuals or many different objects), the results of                    as any conventionally trained model. This also holds for the
+model inversion as used in [16] are semantically meaningless                       models trained by computing on encrypted data [4], [6], [35].
+and not recognizable as any specific image from the training                          Differential privacy [12] has been applied to linear and
+dataset. To illustrate this, we ran model inversion against                        logistic regression [8], [37], support vector machines [28], risk
+a convolutional neural network13 trained on the CIFAR-10                           minimization [5], [9], [34], deep learning [1], [30], learning
+dataset, which is a standard benchmark for object recognition                      an unknown probability distribution over a discrete population
+models. Each class includes different images of a single type                      from random samples [10], and releasing hyper-parameters
+of object (e.g., an airplane). Figure 13 shows the images                          and classifier accuracy [25]. By definition, differentially pri-
+“reconstructed” by model inversion. As expected, they do not                       vate models limit the success probability of membership
+depict any recognizable object, let alone an image from the                        inference attacks based solely on the model, which includes
+training dataset. We expect similar results for other models,                      the attacks described in this paper.
+too. For the pharmacogenetics model mentioned above, this
+form of model inversion produces an average of different                                                      X. C ONCLUSIONS
+patients’ genomes. For the model that classifies location traces                      We have designed, implemented, and evaluated the first
+into geosocial profiles (see Section VI-A), it produces an                         membership inference attack against machine learning models,
+average of the location traces of different people. In both                        notably black-box models trained in the cloud using Google
+cases, the results of model inversion are not associated with                      Prediction API and Amazon ML. Our attack is a general,
+any specific individual or specific training input.                                quantitative approach to understanding how machine learning
+   In summary, model inversion produces the average of the                         models leak information about their training datasets. When
+features that at best can characterize an entire output class.                     choosing the type of the model to train or a machine learning
+It does not (1) construct a specific member of the training                        service to use, our attack can be used as one of the selection
+dataset, nor (2) given an input and a model, determines if this                    metrics.
+specific input was used to train the model.                                           Our key technical innovation is the shadow training tech-
+Model extraction. Model extraction attacks [32] aim to                             nique that trains an attack model to distinguish the target
+extract the parameters of a model trained on private data.                         model’s outputs on members versus non-members of its train-
+The attacker’s goal is to construct a model whose predictive                       ing dataset. We demonstrate that shadow models used in this
+performance on validation data is similar to the target model.                     attack can be effectively created using synthetic or noisy data.
+   Model extraction can be a stepping stone for inferring                          In the case of synthetic data generated from the target model
+information about the model’s training dataset. In [32], this is                   itself, the attack does not require any prior knowledge about
+illustrated for a specific type of models called kernel logistic                   the distribution of the target model’s training data.
+regression (KLR) [38]. In KLR models, the kernel function                             Membership in hospital-stay and other health-care datasets
+includes a tiny fraction of the training data (so called “import                   is sensitive from the privacy perspective. Therefore, our results
+points”) directly into the model. Since import points are                          have substantial practical privacy implications.
+parameters of the model, extracting them results in the leakage                    Acknowledgments. Thanks to Adam Smith for explaining
+of that particular part of the data. This result is very specific                  differential privacy and the state of the art in membership
+to KLR and does not extend to other types of models since                          inference attacks based on explicit statistics.
+they do not explicitly store training data in their parameters.                       This work was supported by the NSF grant 1409442 and a
+   Even for KLR models, leakage is not quantified other than                       Google Research Award.
+via visual similarity of a few chosen import points and “the
+closest (in L1 norm) extracted representers” on the MNIST                                                        R EFERENCES
+dataset of handwritten digits. In MNIST, all members of a                           [1] M. Abadi, A. Chu, I. Goodfellow, H. B. McMahan, I. Mironov, K. Tal-
+class are very similar (e.g., all members of the first class are                        war, and L. Zhang, “Deep learning with differential privacy,” in CCS,
+different ways of writing digit “1”). Thus, any extracted digit                         2016.
+                                                                                    [2] G. Ateniese, L. V. Mancini, A. Spognardi, A. Villani, D. Vitali, and
+must be similar to all images in its class, whether this digit                          G. Felici, “Hacking smart machines with smarter ones: How to extract
+was in the training set or not.                                                         meaningful data from machine learning classifiers,” International Jour-
+                                                                                        nal of Security and Networks, vol. 10, no. 3, pp. 137–150, 2015.
+Privacy-preserving machine learning. Existing literature on                         [3] M. Backes, P. Berrang, M. Humbert, and P. Manoharan, “Membership
+privacy protection in machine learning focuses mostly on how                            privacy in MicroRNA-based studies,” in CCS, 2016.
+to learn without direct access to the training data. Secure                         [4] M. Barni, P. Failla, R. Lazzeretti, A. Sadeghi, and T. Schneider, “Privacy-
+                                                                                        preserving ECG classification with branching programs and neural
+multiparty computation (SMC) has been used for learning                                 networks,” Trans. Info. Forensics and Security, vol. 6, no. 2, pp. 452–
+decision trees [26], linear regression functions [11], Naive                            468, 2011.
+                                                                                    [5] R. Bassily, A. Smith, and A. Thakurta, “Private empirical risk minimiza-
+  13 https://github.com/Lasagne/Recipes/blob/master/modelzoo/cifar10 nin.py             tion: Efficient algorithms and tight error bounds,” in FOCS, 2014.
+
+
+                                                                              15
+ [6] J. Bos, K. Lauter, and M. Naehrig, “Private predictive analysis on                 [23] P. Jain, V. Kulkarni, A. Thakurta, and O. Williams, “To drop or not
+     encrypted medical data,” J. Biomed. Informatics, vol. 50, pp. 234–243,                  to drop: Robustness, consistency and differential privacy properties of
+     2014.                                                                                   dropout,” arXiv:1503.02031, 2015.
+ [7] J. Calandrino, A. Kilzer, A. Narayanan, E. Felten, and V. Shmatikov,               [24] A. Krizhevsky, “Learning multiple layers of features from tiny images,”
+     ““You might also like:” Privacy risks of collaborative filtering,” in S&P,              Master’s thesis, University of Toronto, 2009.
+     2011.                                                                              [25] M. J. Kusner, J. R. Gardner, R. Garnett, and K. Q. Weinberger,
+ [8] K. Chaudhuri and C. Monteleoni, “Privacy-preserving logistic regres-                    “Differentially private Bayesian optimization,” in ICML, 2015.
+     sion,” in NIPS, 2009.                                                              [26] Y. Lindell and B. Pinkas, “Privacy preserving data mining,” in CRYPTO,
+ [9] K. Chaudhuri, C. Monteleoni, and A. Sarwate, “Differentially private                    2000.
+     empirical risk minimization,” JMLR, vol. 12, pp. 1069–1109, 2011.                  [27] F.     McSherry,     “Statistical   inference    considered      harmful,”
+[10] I. Diakonikolas, M. Hardt, and L. Schmidt, “Differentially private                      https://github.com/frankmcsherry/blog/blob/master/posts/2016-06-
+     learning of structured discrete distributions,” in NIPS, 2015.                          14.md, 2016.
+[11] W. Du, Y. Han, and S. Chen, “Privacy-preserving multivariate statistical           [28] B. Rubinstein, P. Bartlett, L. Huang, and N. Taft, “Learning in a large
+     analysis: Linear regression and classification.” in SDM, 2004.                          function space: Privacy-preserving mechanisms for SVM learning,” J.
+[12] C. Dwork, “Differential privacy,” in Encyclopedia of Cryptography and                   Privacy and Confidentiality, vol. 4, no. 1, p. 4, 2012.
+     Security. Springer, 2011, pp. 338–340.                                             [29] S. Sankararaman, G. Obozinski, M. I. Jordan, and E. Halperin, “Ge-
+[13] C. Dwork, F. McSherry, K. Nissim, and A. Smith, “Calibrating noise to                   nomic privacy and limits of individual detection in a pool,” Nature
+     sensitivity in private data analysis,” in TCC, 2006.                                    Genetics, vol. 41, no. 9, pp. 965–967, 2009.
+[14] C. Dwork and M. Naor, “On the difficulties of disclosure prevention in             [30] R. Shokri and V. Shmatikov, “Privacy-preserving deep learning,” in CCS,
+     statistical databases or the case for differential privacy,” J. Privacy and             2015.
+     Confidentiality, vol. 2, no. 1, pp. 93–107, 2010.                                  [31] N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever, and R. Salakhut-
+[15] C. Dwork, A. Smith, T. Steinke, J. Ullman, and S. Vadhan, “Robust                       dinov, “Dropout: A simple way to prevent neural networks from over-
+     traceability from trace amounts,” in FOCS, 2015.                                        fitting,” JMLR, vol. 15, no. 1, pp. 1929–1958, 2014.
+[16] M. Fredrikson, S. Jha, and T. Ristenpart, “Model inversion attacks that            [32] F. Tramèr, F. Zhang, A. Juels, M. K. Reiter, and T. Ristenpart, “Stealing
+     exploit confidence information and basic countermeasures,” in CCS,                      machine learning models via prediction APIs,” in USENIX Security,
+     2015.                                                                                   2016.
+[17] M. Fredrikson, E. Lantz, S. Jha, S. Lin, D. Page, and T. Ristenpart,               [33] J. Vaidya, M. Kantarcıoğlu, and C. Clifton, “Privacy-preserving Naive
+     “Privacy in pharmacogenetics: An end-to-end case study of personalized                  Bayes classification,” VLDB, vol. 17, no. 4, pp. 879–898, 2008.
+     Warfarin dosing,” in USENIX Security, 2014.                                        [34] M. Wainwright, M. Jordan, and J. Duchi, “Privacy aware learning,” in
+[18] M. Hardt, B. Recht, and Y. Singer, “Train faster, generalize better:                    NIPS, 2012.
+     Stability of stochastic gradient descent,” in ICML, 2016.                          [35] P. Xie, M. Bilenko, T. Finley, R. Gilad-Bachrach, K. Lauter, and
+[19] T. Hastie, R. Tibshirani, J. Friedman, and J. Franklin, “The elements                   M. Naehrig, “Crypto-nets: Neural networks over encrypted data,”
+     of statistical learning: Data mining, inference and prediction,” The                    arXiv:1412.6181, 2014.
+     Mathematical Intelligencer, vol. 27, no. 2, pp. 83–85, 2005.                       [36] D. Yang, D. Zhang, and B. Qu, “Participatory cultural mapping based on
+[20] G. Hinton, O. Vinyals, and J. Dean, “Distilling the knowledge in a neural               collective behavior data in location-based social networks,” ACM TIST,
+     network,” arXiv:1503.02531, 2015.                                                       vol. 7, no. 3, p. 30, 2016.
+[21] N. Homer, S. Szelinger, M. Redman, D. Duggan, W. Tembe,                            [37] J. Zhang, Z. Zhang, X. Xiao, Y. Yang, and M. Winslett, “Functional
+     J. Muehling, J. V. Pearson, D. A. Stephan, S. F. Nelson, and D. W. Craig,               mechanism: Regression analysis under differential privacy,” VLDB,
+     “Resolving individuals contributing trace amounts of DNA to highly                      vol. 5, no. 11, pp. 1364–1375, 2012.
+     complex mixtures using high-density SNP genotyping microarrays,”                   [38] J. Zhu and T. Hastie, “Kernel logistic regression and the import vector
+     PLoS Genetics, vol. 4, no. 8, 2008.                                                     machine,” in NIPS, 2001.
+[22] G. Jagannathan and R. Wright, “Privacy-preserving distributed k-means
+     clustering over arbitrarily partitioned data,” in KDD, 2005.
+
+
+
+
+                                                                                   16
+

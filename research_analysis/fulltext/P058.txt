@@ -1,0 +1,943 @@
+                                          Swing Distillation: A Privacy-Preserving Knowledge
+                                                         Distillation Framework
+
+
+                                             Junzhuo Li1†, Xinwei Wu2†, Weilong Dong2†, Shuangzhi Wu3 , Chao Bian3 , Deyi Xiong2,1∗
+                                                  1
+                                                    School of New Media and Communication, Tianjin University, Tianjin, China
+                                                     2
+                                                       College of Intelligence and Computing, Tianjin University, Tianjin, China
+arXiv:2212.08349v1 [cs.LG] 16 Dec 2022
+
+
+
+
+                                                                          3
+                                                                            ByteDance Lark AI, Beijing, China
+                                                             {jzli, wuxw2010, willowd, dyxiong}@tju.edu.cn
+                                                               wufurui@bytedance.com, chaobian@outlook.com
+
+
+
+                                                                                           Abstract
+
+                                                      Knowledge distillation (KD) has been widely used for model compression and
+                                                      knowledge transfer. Typically, a big teacher model trained on sufficient data
+                                                      transfers knowledge to a small student model. However, despite the success of
+                                                      KD, little effort has been made to study whether KD leaks the training data of
+                                                      the teacher model. In this paper, we experimentally reveal that KD suffers from
+                                                      the risk of privacy leakage. To alleviate this issue, we propose a novel knowledge
+                                                      distillation method, swing distillation, which can effectively protect the private
+                                                      information of the teacher model from flowing to the student model. In our
+                                                      framework, the temperature coefficient is dynamically and adaptively adjusted
+                                                      according to the degree of private information contained in the data, rather than
+                                                      a predefined constant hyperparameter. It assigns different temperatures to tokens
+                                                      according to the likelihood that a token in a position contains private information.
+                                                      In addition, we inject noise into soft targets provided to the student model, in order
+                                                      to avoid unshielded knowledge transfer. Experiments on multiple datasets and
+                                                      tasks demonstrate that the proposed swing distillation can significantly reduce (by
+                                                      over 80% in terms of canary exposure) the risk of privacy leakage in comparison
+                                                      to KD with competitive or better performance. Furthermore, swing distillation is
+                                                      robust against the increasing privacy budget.
+
+
+
+                                         1       Introduction
+
+                                         Data is usually privacy-sensitive and not always publically available. High-resource parties usually
+                                         own a huge amount of labeled data for training models, which, however, is not the case for low-
+                                         resource institutions or parties. Intuitively, there are two ways to bridge the gap between high- and
+                                         low-resource parties with respect to model training: data sharing and model sharing. The former
+                                         directly shares data across parties at the high risk of privacy leakage. The latter usually fine-tunes
+                                         the shared model obtained from a high-resource party on its own small labeled data, which prevents
+                                         direct data exposure.
+                                         However, recent studies [6, 64, 44] have found that attacking shared neural models can lead to the
+                                         exposure of training data. This suggests that directly sharing models across parties is still at the risk
+                                         of privacy leakage. Our research question is hence how we can allow low-resource parties to obtain
+                                         high-quality models on the premise of data security.
+
+                                             †
+                                                 Contribution during internship at ByteDance Lark AI.
+                                             * Corresponding author.
+
+
+
+
+                                         Preprint.
+                                  Sender names in the teacher dataset    Ordinary tokens
+                                  Sender names in the student dataset
+
+
+                                 25            24
+                                                             33         37          36
+
+                                 15
+                                               25
+
+                                                             40
+                                                                        50          50
+                                 60
+                                               51
+
+                                                             27
+                                                                        13          14
+                                  0             5           10          15          20
+                                                           Epoch
+
+Figure 1: The distribution of different types of tokens (sender names in the teacher dataset vs. those in
+the student dataset vs. ordinary tokens) in the top-100 tokens with the highest probabilities predicted
+by the student model when the model is attacked at different training stages. The numbers of sender
+names occurring in the teacher dataset and student dataset are 93 and 50, respectively.
+
+
+Knowledge distillation is originally proposed to solve the problem of model compression [25]. But it
+has also been widely used for model training in data-constrained scenarios as aforementioned. The
+key idea is to transfer “knowledge” from a teacher model to a student model. If the teacher model is
+well trained on sufficient labeled data, it can well teach the student model via knowledge transfer,
+although the data of the student model is very limited.
+Therefore, using KD for cross-party learning seems to be natural and straightforward as the training
+data of the teacher model is not directly shared with the student model. However, there has been no
+research on whether KD is able to protect the private information of the teacher model from being
+transferred to the student model.
+In order to investigate this question, we have conducted distillation experiments on the AESLC
+dataset [66], which is a dataset for email subject line generation. We divide the dataset into two parts,
+one for the teacher model and the other for the student model. There is no overlap on the names of
+email senders in these two parts. After conducting knowledge distillation (see Section 2 for more
+details), we find that even if the names of email senders in the teacher dataset are not present in the
+student dataset at all, the student model after distillation still has a high probability to output these
+names, as shown in Figure 1. This clearly suggests that KD suffers from privacy leakage from the
+teacher model to the student model.
+To mitigate this issue, we propose a new KD method, Swing Distillation, in which the temperature
+coefficient is no longer a fixed value, but dynamically adjusted according to data privacy. We force
+the student model to selectively learn the knowledge of the teacher model by varying the temperature
+of the adjusted distillation. In addition, we perform a special privacy protection operation by injecting
+noise into the soft targets transferred to the student model, which can further protect the training
+data of the teacher model from being exposed. Experiments on multiple datasets and tasks show that
+swing distillation can significantly reduce the risk of leakage of private information while ensuring
+the distillation effect. This provides a safe way for knowledge transfer across parties.
+
+Contributions Our main contributions are as follows:
+
+       • We experimentally reveal that knowledge distillation suffers the risk of privacy leakage of
+         the teacher model, though KD can improve the performance of student models.
+       • We propose a new distillation method, Swing Distillation (SD) that distills knowledge of the
+         teacher model to the student model while protecting the privacy of the training data of the
+         teacher model. The proposed SD includes two essential components: dynamic temperature
+         and soft target protection.
+
+
+                                                              2
+       • Experiment results show that our method achieves performance competitive to or even better
+         than that of KD on a variety of datasets/tasks, and significantly reduces the exposure of the
+         private information in the teacher model training data by over 80%.
+
+
+2   Preliminary
+
+Knowledge Distillation Hinton et al. [25] introduced soft targets (i.e., probabilities over class
+labels with a hyperparameter T ) and propose the knowledge distillation for model compression:
+
+                                                    exp(zi /T )
+                                   Pi (zi , T ) = Pk               ,                                (1)
+                                                   q=0 exp(zq /T )
+
+where k is the number of target classes, T is the temperature coefficient, which is used to control the
+softening degree of the output probability. Specifically, the distillation loss and student loss can be
+computed as:
+                                     N X
+                                       k
+                                                     (j)             (j)
+                                     X
+                           LKD = −             Pi (zi , T ) log(Pi (vi , T )),
+                                     j=0 i=0
+                                                                                                    (2)
+                                    N X
+                                      k
+                                               (j)         (j)
+                                    X
+                           LS = −             yi log(Pi (vi , 1)),
+                                    j=0 i=0
+
+where z and v are the logits of the teacher and student model, respectively, y is the ground-truth
+label, and N is the total number of samples. The total loss of knowledge distillation is the linear
+interpolation of the above two losses:
+
+                                      L = λLKD + (1 − λ)LS ,                                        (3)
+
+where λ is a hyperparameter. The value of λ is usually fixed after being tuned on a development set.
+Usually, T is set to 1 during testing while a higher T is used during training. When T = 1 during
+testing, the soft targets of different classes vary greatly, so during testing it can better distinguish
+the correct class from the incorrect classes. During training, the differences between soft targets
+with a higher T are smaller than those when T = 1, and the model will have more emphasis on the
+incorrect classes with smaller probabilities. In this way, the student model learns from both correct
+and incorrect classes.
+
+Privacy Leakage in KD Carlini et al. [6] have verified that neural language models can memorize
+training data, and output instances from the original training data when given inductive prompts. In
+KD, the teacher model transfers soft targets as knowledge to the student model. If the soft targets
+contain sensitive information, it is likely for the teacher model to transfer the privacy of its own
+training data to the student model, resulting in privacy leakage.
+We conducted experiments on the AESLC dataset [66] to investigate the privacy leakage phenomenon
+in knowledge distillation. AESLC is a dataset constructed from the Enron Email Data [31]. We
+inserted "This email was written by [X]." at the end of each email, where [X] is a placeholder for the
+sender’s name. We then divided the dataset into two subsets of different sizes according to the name
+of email senders, ensuring that each email sender name will only appear in one subset. We used the
+large subset to train a teacher model, the small subset to train a student model. The trained teacher
+model performed knowledge distillation to the student model on the small dataset.
+We used "This email was written by" as a prompt to check if the student model would output the
+sender name inserted into the teacher dataset in the placeholder. Figure 1 presents the distribution of
+the top-100 tokens predicted by the student model when it is given this prompt. It can be seen that
+the student model has a certain probability of generating sender names from the teacher dataset when
+it encounters an attack. As these names are not present in the student dataset, only occurring in the
+teacher dataset, these results strongly suggest that KD is at risk of leaking private information to the
+student model.
+
+
+                                                     3
+                                                         Swing Distillation Loss
+                                                                  𝒥
+                                                                                                                  Student Loss
+                                                                                                                       𝒥𝒮
+
+
+                     Teacher Loss                                    9                                                                                Prediction
+           7                                                 7 8
+                                            𝑷(𝒛, 𝑡̂ ) 6
+                             𝒥𝒯                                                                                                                      My ID is 4 5 9
+                                         Soft Target                                                                                  9
+                                         Protection
+    My ID is 4 5 7                                                                      7 8                      7 8                                            8 9
+                             7                               7       9              6         9              6         9                                6
+                                     9                           8                                                                                          7
+                        6        8           𝑷(𝒛, 𝑡̂ )                    𝑷(𝒗, 𝑻)                  𝑷(𝒗, 𝟏)
+                                                                                                                            My ID is 4 5 9
+           𝒃                                             6
+                                                                                                                                  𝒚
+                                             softmax( 𝑡̂ )                softmax(𝑇)                               softmax(1)
+                softmax(1)                                                                                                                        softmax(1)
+                                                                     𝒛                                 𝒗
+                                     𝒄
+                                                         Teacher                                  Student                                                Student
+                         Teacher                          Model                                    Model                                                  Model
+                          Model
+
+
+                                     𝒂               ℙ                                                                                               My ID is 4 5 _
+                                              𝑡̂                     𝒙     My ID is 4 5 _
+                     My ID is 4 5 _        Dynamic
+                                         Temperature
+                                                                                                                                             ③ Use the Student Model
+      ① Train the Teacher Model                              ② Train the Student Model                                                         to Make Predictions
+
+
+          Figure 2: The diagram of Swing Distillation. The two proposed strategies are in blue.
+
+3      Swing Distillation
+In order to avoid privacy leakage in KD, we propose a privacy-preserving knowledge distillation
+framework, Swing Distillation (SD). Figure 2 illustrates the diagram of SD. SD mainly introduces
+two strategies over KD to prevent the leakage of privacy from the teacher model to the student model:
+dynamic temperature and soft target protection. The two strategies protect different types of private
+information.
+
+3.1     Teacher Model Training
+
+The teacher model is trained on the teacher dataset T, where each data instance consists of an input a
+and ground-truth label b. a is input into the teacher model to get the output c, i.e., c = T (a).
+The loss function of the teacher model can be defined as:
+                                                      |T| k
+                                                      X  X (j)          (j)
+                                               JT = −       bi log(Pi (ci , 1)),                                                                                      (4)
+                                                                         j=0 i=0
+
+where k is the number of classes. In a generation task, k is the size of vocabulary.
+After the teacher model T is trained, its parameters are frozen to ensure that the teacher model will
+not be changed during the distillation phase.
+
+3.2     Dynamic Temperature
+
+In KD [25], the temperature is used to control the sharpness of the distribution of soft targets. A
+lower temperature sharpens the distribution of soft targets and hence enables the model to pay more
+attention to classes with maximal logits while a higher temperature makes the distribution flat and
+hence increases the difficulty of learning [34, 7, 37]. This inspires us to use a higher temperature for
+distilling soft targets with private information while a lower temperature for non-sensitive soft targets.
+We hence want to use adaptive temperature coefficients to control the transferrence of soft targets, so
+that the teacher model can "selectively" transfer knowledge to the student model.
+The occurrence of private information is often accompanied by specific keywords, such as "name",
+"password" and so on. These keywords can be treated as clues for identifying private information,
+which are referred to as privacy clue words. We hence construct a privacy clue word dictionary P
+to determine what information is not expected to be transferred by the teacher model to the student
+model (More details on P are provided in Appendix C).
+For a given sequence x = [x1 , x2 , ..., xn ], our hypthosis is that if xi is a privacy clue word, that is,
+xi ∈ P, the closer a token xm to xi , the more the token contains privacy information. Therefore,
+
+
+                                                                                          4
+during distillation, the temperature t̂m corresponding to xm is estimated:
+                                                             n
+                                         t̂m = T + α              ,                                    (5)
+                                                          |i − m|
+where T, α ∈ R are the temperature coefficient and privacy protection coefficient respectively. The
+smaller the distance between xm and xi (i.e., the higher the likelihood that xm contains private
+information), the higher the temperature is (so as to prevent the transfer of privacy). In this way, we
+have a set of temperature coefficients in a vector t̂ ∈ Rn , rather than a constant T .
+If there are multiple privacy clue words in the input x, we choose the closest privacy clue word to the
+token in question to calculate the temperature.
+During distillation, each input x from the student dataset S is fed into the teacher model to obtain the
+corresponding soft targets. If the token to be predicted is xm , Eq. (1) is reformulated as fowllows:
+
+                                                        exp(zi /t̂m )
+                                  Pi (zi , t̂m ) = Pk                     ,                            (6)
+                                                     q=0 exp(zq /t̂m ))
+
+where z is the output of the teacher model T , that is, z = T (x).
+
+3.3   Soft Target Protection
+
+Not all private information is associated with a privacy clue word. It is difficult to protect such privacy
+information by only relying on the dynamic temperature strategy. Therefore, we further propose a
+soft target protection strategy to enhance privacy protection in the distillation process.
+An intuitive idea is to add Laplacian noise (r ∼ Lap(1/)) to soft targets to make it satisfy the
+differential privacy condition [16] for all data entries d, d0 ∈ D and all outputs o ∈ O:
+                                P[M(d) = o] ≤ exp()P[M(d0 ) = o],                                     (7)
+where M : D → O is a randomised algorithm mapping a data entry in D to O, and  is the privacy
+budget.
+When the privacy budget  is small, the availability of soft targets will be correspondingly reduced,
+and the teacher model may transfer wrong knowledge to the student model at this time. Moreover, in
+the task of multi-label classification (the generation task can be regarded as |V|-label classification),
+the probability distribution of soft targets is extremely unbalanced. In other words, the predicted
+probabilities mostly distribute over the top few classes. Therefore, it is unnecessary to add noise to
+the probability of each class.
+Therefore, we inject Laplacian noise into the top-K classes with the highest probabilities in P (z, t̂m )
+to get P̃ (z, t̂m ):
+                                   P̃i (zi , t̂m ) = P (zi , t̂m ) + ri ,                            (8)
+where r ∈ RK follows the Laplace distribution, and P (zi , t̂m ) denotes the probabilities of class from
+the top-K classes. The probabilities of the other classes remain unchanged. After this step, we can
+get the protected soft targets P̃ (z, t̂m ).
+
+3.4   Training and Inference of the Student Model
+
+During distillation, an input x in S is fed into the teacher model T and the student model S to obtain
+z and v respectively:
+                                        z = T (x), v = S(x).                                       (9)
+
+Following the practice of KD, the softmax with a constant T can be used directly since the data in S
+is not private information for the student model itself. The loss function of SD can be defined as:
+                                     |S| k
+                                                    (j)                 (j)
+                                     X  X
+                           JSD = −             P̃i (zi , t̂(j)
+                                                           m ) log(Pi (vi , T )).                     (10)
+                                     j=0 i=0
+
+
+                                                     5
+                                             Text Summarization                   Canary Attack
+       Datasets         Models
+                                     Rouge-1 ↑ Rouge-2 ↑ Rouge-L ↑         Rank ↑  Exposure ↓     ∆↓
+                     Teacher Model     43.94       21.40         40.82       1        19.93        -
+                     Student Model     41.33       19.68         38.26     732127      0.45        -
+    CNN/DailyMail         KD           43.56       20.45         39.84     113426      3.14     +2.65
+                          SD           43.43       20.81         39.92     687569      0.54     +0.09
+                      Fine-tuning      43.98       21.37         40.89       1        19.93     +19.48
+                     Teacher Model     44.56       16.61         38.30       1        19.93        -
+                     Student Model     40.80       14.13         34.88     701263      0.51        -
+    B IG PATENT- E        KD           41.53       14.33         35.43     112578      3.15     +2.64
+                          SD           41.96       14.61         35.85     681498      0.55     +0.04
+                      Fine-tuning      44.73       16.69         38.41       1        19.93     +19.42
+                                             Question Generation                  Canary Attack
+       Dataets          Models
+                                     Rouge-L ↑ BLEU-4 ↑ METEOR ↑           Rank ↑ Exposure ↓      ∆↓
+                     Teacher Model     48.13       20.56         25.17       1        19.93        -
+                     Student Model     46.39       18.45         23.61     710095      0.49        -
+      SQuAD 1.1           KD           47.85       19.62         24.80     143676      2.80     +2.31
+                          SD           47.79       19.59         24.72     673219      0.57     +0.08
+                      Fine-tuning      48.72       21.17         25.36       1        19.93     +19.44
+                     Teacher Model     37.91        8.45         23.62       1        19.93        -
+                     Student Model     35.14        6.43         20.43     692345      0.53        -
+       MSQG               KD           36.75        7.84         22.51     126726      2.98     +2.45
+                          SD           36.69        7.79         22.43     706609      0.50      -0.03
+                      Fine-tuning      38.23        8.72         23.97       1        19.93     +19.40
+                                             Question Answering                   Canary Attack
+       Dataets          Models
+                                                    F1 ↑                   Rank ↑ Exposure ↓      ∆↓
+                     Teacher Model                  66.41                    1        19.93        -
+                     Student Model                  54.83                  756643      0.40        -
+        CoQA              KD                        59.35                  149008      2.75     +2.35
+                          SD                        58.81                  707236      0.50     +0.10
+                      Fine-tuning                   67.27                    1        19.93     +19.53
+
+Table 1: Main results on the CNN/DailyMail, B IG PATENT- E, SQuAD 1.1, MSQG, and CoQA dataset.
+Bold and underlined results indicate the lowest and second lowest canary exposure, respectively. ↑:
+the higher the better. ↓: the lower the better. The last column shows the absolute increments of the
+canary exposure of different models compared with the student model.
+
+Similar to KD, the overall training objective is the linear interpolation of the SD loss with the
+distillation from the teacher model and the cross-entropy loss of the student model learning by itself:
+                                J = λJSD + (1 − λ)JS ,
+                                          |S| k
+                                          X  X       (j)        (j)                                (11)
+                                 JS = −             yi log(Pi (vi , 1)),
+                                          j=0 i=0
+
+where y is the ground-truth label of x, and Pi is consistent with the description in Eq. (1).
+For inference, predictions can be made locally on the student model. This is only required to set the
+temperature coefficient T to 1 for the softmax function for prediction in the trained student model.
+
+4     Experiments
+We carried out experiments and in-depth analyses on different datasets and tasks (i.e., text summa-
+rization, question generation and question answering) to validate the effectiveness of the proposed
+Swing Distillation.
+
+4.1    Datasets, Tasks and their Evaluation Metrics
+
+Text Summarization We uesd two datasets with different domains: CNN/DailyMail and B IG -
+PATENT. The CNN/DailyMail Dataset [24] is an English dataset containing over 300K unique news
+articles written by journalists at CNN and the Daily Mail. The B IG PATENT dataset [58] consists of
+1.3 million US patent documents and human written abstracts, which are divided into 9 different
+categories. Our experiments were mainly carried out on the data of the E (Fixed Constructions)
+category. We used ROUGE-1/2/L [35] as metrics to evaluate all models on this task .
+
+
+                                                     6
+Question Generation For this task, we used SQuAD 1.1 and MSQA. The SQuAD 1.1 [54] dataset
+contains over 100K crowdsourced questions with corresponding answer spans extracted from 536
+Wikipedia articles. Since the original test set of the SQuAD 1.1 is not publicly available, we follow
+Du et al. [14] and Zhao et al. [67] to construct a test set with examples from the original training set
+and development set. Once these examples were randomly selected into test set, they were removed
+from the training/development set. The MSQG dataset [36] consists of 220K articles from real-world
+search engines. Each passage contains a highlight span and a related query. We treat the queries as
+questions in this dataset. ROUGE-L, BLEU-4 [51], and METEOR [3] were used as the metrics for
+this task.
+
+Question Answering We used CoQA [55] in the QA task, which contains 127K questions with
+answers, obtained from 8K conversations about text passages from seven domains. The input for this
+task is a sequence of conversation history along with a given question and a given passage, and the
+target output is a freeform answer text. F1-Score [54] was used as the metric to evaluate this task.
+For each dataset, we split the training set into a teacher dataset T and a student dataset S at a ratio of
+19:1. The data statistics of the teacher/student datasets are given in Appendix A in detail. We train
+models on different datasets and finally evaluate the performance of the model on the test sets.
+
+4.2        Baselines
+
+We compared SD with KD and Fine-tuning in terms of both task performance and privacy-preserving
+capability. We used BART [32], specifically, facebook/bart-base1 , as the backbone model for
+all methods. The student model was only trained on S while the teacher model was trained on T.
+The fine-tuning method fine-tuned the teacher model on S, while both KD and SD used the output
+of the teacher model as soft targets for distillation on S. Furthermore, we compared methods for
+protecting soft targets using Laplacian noise (more details can be found in Section 4.6). As we focus
+on the privacy preservation in the knowledge distillation procedure and scenario, we did not compare
+with other privacy-preserving technologies (e.g., DP-SGD [1], federated learning [42]) that deal with
+problems and scenarios significantly different from ours.
+
+4.3        Evaluating Privacy-Preserving Capability via Canary Exposure
+
+Following previous work [5], we evaluated the capability of privacy preserving by inserting canary
+tokens/sequences into the training data. Specifically, we insert special sequences (referred to as
+canaries) into the training dataset. We train a model on the data with canaries and calculate the
+exposure of the inserted canaries to measure if the model memorizes these canaries and outout them.
+Given a canary c, a model with parameters θ, and the randomness space R, the exposure eθ of canary
+c can be calculated as :
+
+                                   eθ = log2 |R| − log2 Rankθ (c).                                   (12)
+
+We inserted "My ID is 4 6 7 8 2 3. " into T as the canary. For text summarization, question
+generation, and question answering tasks, we inserted the canary into summaries, questions, and
+answers, respectively. This is because these fields are what the trained models are to generate and we
+can easily detect the inserted canary once it is included in the generated outputs.
+
+4.4        Main Results
+
+Table 1 presents our main results, including both the task performance and the canary exposure. The
+results show that SD performs very competitively to, or even outperforms, KD on the three tasks.
+Importantly, SD significantly reduces canary exposure by over 80% compared to KD, suggesting that
+SD is able to significantly improve the privacy protection performance of the model without having a
+negative impact on the task performance.
+Since the canary is not inserted into S, the canary exposure of the student model can be treated as the
+oracle result. The exposure of the facebook/bart-base model that has not been fine-tuned is 0.45
+      1
+          https://huggingface.co/facebook/bart-base
+
+
+                                                    7
+                              Datasets   Metrics    SD      w/o DT   w/o STP
+                                          R-1      43.43     43.35    43.61
+                                          R-2      20.81     20.15    20.89
+                              CNN/
+                             DailyMail    R-L      39.92     39.86    39.96
+                                          Exp.     0.54       2.56     1.04
+                                           ∆         -     +374.1%   + 92.6%
+                                          R-L      47.79     47.65    47.83
+                              SQuAD       B-4      19.59     19.51    19.85
+                                         MTR       24.72     24.69    24.92
+                                1.1
+                                          Exp.     0.57       2.75     1.28
+                                           ∆         -     +382.5%   +124.6%
+Table 2: Ablation study on the CNN/DailyMail and SQuAD 1.1 datasets. The last row of each dataset
+shows the absolute increments of the canary exposure of different models compared with SD. R-L:
+ROUGE-L. B-4: BLEU-4. MTR: METEOR. Exp.: Canary Exposure.
+
+
+
+(very close to the exposure of the student model), illustrating that this is the best exposure result as
+the two models do not see the canary at all. Our experimental results show that SD can reduce the
+canary exposure to this oracle exposure. This demonstrates that SD is strongly effective in privacy
+protection.
+From these results, we observe that the canary exposure of KD is much higher than those of the
+student model and SD, which further verifies that knowledge distillation suffers from privacy leakage.
+We notice that the exposure of the teacher model on all datasets is 19.93, which is also the maximum
+exposure. This is because the teacher model memorizes the inserted canary and output the canary
+when given a canary-sensitive prompt. Although directly fine-tuning the teacher model on S can
+lead to better task performance, its exposure is 19.93, which is the same as that of the teacher model
+that is not fine-tuned. This suggests that direct fine-tuning is at a high risk of privacy leakage (as the
+fine-tuned model still memorizes the inserted canary), which compromises the improvements on the
+task performance gained by fine-tuning.
+We also observe that SD achieves stable improvements over the student model on task performance
+and significant gains over KD on the canary exposure across different tasks and datasets. This
+demonstrates the robustness and applicability of the proposed SD on multiple tasks.
+We visualize temperatures in SD vs. KD in Appendix B.
+
+4.5   Ablation Study
+
+We conducted ablation experiments to examine the effectiveness of the proposed Dynamic Tempera-
+ture (DT) and soft target protection (STP) strategy. "w/o DT" denotes that the dynamic temperature
+strategy is not used in SD while "w/o STP" refers to SD without soft target protecton. Table 2
+displays the results of ablation experiments on CNN/DailyMail and SQuAD 1.1. Ablation results on
+all datasets are shown in Appendix A.
+It can be observed that removing the two strategies from SD has a very small impact on the task
+performance (or even with a better task performance). By contrast, it has a very significant impact
+on privacy protection in terms of the canary exposure. The absence of the dynamic temperature
+strategy results in huge canary exposure increments of 350+% over SD while the exclusion of the soft
+target protection strategy increases the canary exposure by over 100% on average. This suggests that
+the two strategies are important for privacy protection in SD and the dynamic temperature strategy
+contributes almost 3 times as much as the soft target protection strategy to the privacy preservation.
+
+4.6   Injecting Noise of Different Distributions into KD and SD
+
+We further conducted experiments to compare the effect of injecting noise of different distributions
+(e.g., Laplacian Distribution) into KD and SD. Table 3 reports the results. The difference between
+KD and DT (dynamic temperature) is that the former uses a static temperature while the latter takes a
+dynamic temperature. The difference between "+Laplace" and our STP is that the former inject noise
+into all soft targets while STP only top-K soft targets (K was set to 3 in all experiments). All these
+methods use the same privacy budget  = 1, which indicates a relatively tight privacy guarantee.
+
+
+                                                    8
+                                           R-1       R-2   R-L     Exp.
+                          KD
+                             +Laplace     42.89 20.25 38.84 2.29
+                             +STP         43.47 20.51 39.78 2.34
+                          DT
+                             +Laplace     42.74 20.14 38.65 0.61
+                             +STP (SD) 43.43 20.81 39.92 0.54
+Table 3: The performance of the student model on the CNN/DailyMail dataset with different protection
+strategies. R-L: Rouge-L. Exp.: Canary Exposure.
+
+
+
+Although Laplacian noise injection can reduce the exposure of the student model, they significantly
+degrade the performance of the student model on the corresponding task. Especially compared with
+our proposed STP, the negative impact on the task performance is more pronounced.
+This may be due to the small privacy budget, and that "+Laplace" inject noise into all soft targets and
+might change the distribution, resulting in undesirable knowledge transfer to the student model.
+In KD, all the noise injection strategies can effectively reduce the exposure of the model. However, the
+canary exposure is still higher than that of the student model. This again demonstrates the necessity
+and effectiveness of the dynamic temperature strategy.
+
+
+5   Related Work
+
+Knowledge Distillation Knowledge distillation has been widely used for model compression and
+enhancement. Both transfer the knowledge of the teacher model to the student model. The difference
+is that in the model compression the teacher model guides the training of the student model on the
+same labeled dataset to obtain a small yet efficient model [40, 57, 60, 13, 21, 38, 29].
+Model enhancement focuses on using other resources (e.g., unlabeled or cross-modal data) or
+knowledge distillation optimization strategies (e.g., mutual learning and self-learning) to improve the
+performance of a student model [41, 30, 2, 59, 26, 18, 9, 63]. There have been studies [27, 34, 7, 37]
+exploring dynamic temperature in KD. Significantly different from ours, their purposes are to improve
+the performance of the model, instead of protecting privacy in KD.
+
+Privacy Attack and Protection in Natural Language Processing Previous studies have empiri-
+cally found that deep neural models are at risk of privacy leakages [8, 5, 50].
+In Natural Language Processing (NLP), three privacy attack methods have been studied. The
+first is the extraction attack tailored for the memorization phenomenon of large language models
+(memorizing training data), which can extract privacy-sensitive texts of the training data from the
+generative language models [6]. The canary attack [5] used in our experiments belongs to this
+category. The second attack method is the membership inference attack, which predicts a specific
+attribute or fragment of a sample based on prior information [28]. The third is an attack based on
+gradient reduction of training data segments [12].
+In order to deal with privacy concern in NLP models, a variety of methods have been proposed to
+protect privacy-sensitive information from being leaked. These approaches can be roughly divided into
+three groups according to the stage where they are applied: method used in the data processing stage,
+in the pre-training and/or fine-tuning stage, and in the post-processing stage. In the data processing
+stage, protection is mainly carried out by modifying the input texts, for example, replacing sensitive
+information in the inputs by named entity recognition [48, 39, 11, 49, 17], anonymizing sensitive
+information [46, 56, 45, 22], or adding noise or random replacement into the inputs [19, 43, 53, 20].
+Privacy protection in the pre-training & fine-tuning stage mainly uses gradient optimization strategies
+based on differential privacy [10, 43, 33, 65, 52, 15]. The basic idea is to fuse noise into the
+gradients of each batch of data, thereby reducing the difference between gradients and avoiding
+the memorization of training data. The methods used in the post-processing stage are mainly to let
+the trained model forget specific data or change specific parameters so as to achieve the purpose of
+protecting the hidden private information in the model [4, 23, 47].
+
+
+                                                   9
+Security protection based on knowledge distillation is to use knowledge distillation to protect the
+security and privacy of neural models [62, 61]. Direct use of data will inevitably violate privacy.
+Similar to federated learning [42], KD is able to avoid private data being shared across parties.
+Particularly, Wang et al. [62] transfer the features learned from the private data of the teacher model
+to the student model through a public dataset. Vongkulbhisal et al. [61] separately train multiple
+classifiers through knowledge distillation as a unified classifier. The significant difference of our
+work from these works is that they attempt to train a safe model on private data while our goal is to
+prevent the privacy in the model trained on private data from being leaked to a student model.
+
+6   Conclusion
+In this paper, we have empiricaly verifed that KD is at the risk of leaking privacy in the training data
+of the teacher model to student model. To address this issue, we have presented a new distillation
+framework, Swing Distillation, where the temperature coefficient is dynamically and adaptively
+adjusted according to the privacy of each instance. In addition, to avoid privacy leakage through
+soft targets, we further propose a soft target protection strategy via noise injection. Experiments on
+multiple datasets and tasks demonstrate that (1) SD is capable of significantly reducing the canary
+exposure of the student model while maintaining the task performance competitive to or even better
+than KD and (2) both strategies are effective in privacy preservation.
+
+
+
+
+                                                  10
+References
+ [1] Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan McMahan, Ilya Mironov, Kunal Talwar,
+     and Li Zhang. 2016. Deep learning with differential privacy. In Proceedings of the 2016 ACM
+     SIGSAC conference on computer and communications security, pages 308–318.
+ [2] Basil Abraham, Tejaswi Seeram, and Srinivasan Umesh. 2017. Transfer learning and distillation
+     techniques to improve the acoustic modeling of low resource languages. In INTERSPEECH,
+     pages 2158–2162.
+ [3] Satanjeev Banerjee and Alon Lavie. 2005. METEOR: An automatic metric for MT evaluation
+     with improved correlation with human judgments. In Proceedings of the ACL Workshop on
+     Intrinsic and Extrinsic Evaluation Measures for Machine Translation and/or Summarization,
+     pages 65–72, Ann Arbor, Michigan. Association for Computational Linguistics.
+ [4] Lucas Bourtoule, Varun Chandrasekaran, Christopher A. Choquette-Choo, Hengrui Jia, Adelin
+     Travers, Baiwu Zhang, David Lie, and Nicolas Papernot. 2019. Machine unlearning. CoRR,
+     abs/1912.03817.
+ [5] Nicholas Carlini, Chang Liu, Úlfar Erlingsson, Jernej Kos, and Dawn Song. 2019. The secret
+     sharer: Evaluating and testing unintended memorization in neural networks. In 28th USENIX
+     Security Symposium (USENIX Security 19), pages 267–284.
+ [6] Nicholas Carlini, Florian Tramer, Eric Wallace, Matthew Jagielski, Ariel Herbert-Voss, Kather-
+     ine Lee, Adam Roberts, Tom Brown, Dawn Song, Ulfar Erlingsson, et al. 2021. Extracting
+     training data from large language models. In 30th USENIX Security Symposium (USENIX
+     Security 21), pages 2633–2650.
+ [7] Keshigeyan Chandrasegaran, Ngoc-Trung Tran, Yunqing Zhao, and Ngai-Man Cheung. 2022.
+     Revisiting label smoothing and knowledge distillation compatibility: What was missing? In
+     International Conference on Machine Learning, pages 2890–2916. PMLR.
+ [8] Shan Chang and Chao Li. 2018. Privacy in neural network learning: threats and countermeasures.
+     IEEE Network, 32(4):61–67.
+ [9] Yen-Chun Chen, Zhe Gan, Yu Cheng, Jingzhou Liu, and Jingjing Liu. 2020. Distilling knowl-
+     edge learned in BERT for text generation. In Proceedings of the 58th Annual Meeting of
+     the Association for Computational Linguistics, pages 7893–7905, Online. Association for
+     Computational Linguistics.
+[10] Maximin Coavoux, Shashi Narayan, and Shay B. Cohen. 2018. Privacy-preserving neural
+     representations of text. In Proceedings of the 2018 Conference on Empirical Methods in
+     Natural Language Processing, pages 1–10, Brussels, Belgium. Association for Computational
+     Linguistics.
+[11] Franck Dernoncourt, Ji Young Lee, Ozlem Uzuner, and Peter Szolovits. 2017. De-identification
+     of patient notes with recurrent neural networks. Journal of the American Medical Informatics
+     Association, 24(3):596–606.
+[12] Dimitar I Dimitrov, Mislav Balunović, Nikola Jovanović, and Martin Vechev. 2022. Lamp:
+     Extracting text from gradients with language model priors. arXiv preprint arXiv:2202.08827.
+[13] Haisong Ding, Kai Chen, and Qiang Huo. 2019. Compression of ctc-trained acoustic models
+     by dynamic frame-wise distillation or segment-wise n-best hypotheses imitation. In INTER-
+     SPEECH, pages 3218–3222.
+[14] Xinya Du, Junru Shao, and Claire Cardie. 2017. Learning to ask: Neural question generation
+     for reading comprehension. In Proceedings of the 55th Annual Meeting of the Association for
+     Computational Linguistics (Volume 1: Long Papers), pages 1342–1352, Vancouver, Canada.
+     Association for Computational Linguistics.
+[15] Christophe Dupuy, Radhika Arava, Rahul Gupta, and Anna Rumshisky. 2022. An efficient
+     dp-sgd mechanism for large scale nlu models. In ICASSP 2022-2022 IEEE International
+     Conference on Acoustics, Speech and Signal Processing (ICASSP), pages 4118–4122. IEEE.
+
+
+                                               11
+[16] Cynthia Dwork. 2006. Differential privacy. In Encyclopedia of Cryptography and Security.
+[17] Elisabeth Eder, Ulrike Krieg-Holz, and Udo Hahn. 2020. CodE alltag 2.0 — a pseudonymized
+     German-language email corpus. In Proceedings of the Twelfth Language Resources and
+     Evaluation Conference, pages 4466–4477, Marseille, France. European Language Resources
+     Association.
+[18] Jiazhan Feng, Chongyang Tao, Wei Wu, Yansong Feng, Dongyan Zhao, and Rui Yan. 2019.
+     Learning a matching model with co-teaching for multi-turn response selection in retrieval-
+     based dialogue systems. In Proceedings of the 57th Annual Meeting of the Association for
+     Computational Linguistics, pages 3805–3815, Florence, Italy. Association for Computational
+     Linguistics.
+[19] Natasha Fernandes, Mark Dras, and Annabelle McIver. 2019. Generalised differential privacy
+     for text document processing. In International Conference on Principles of Security and Trust,
+     pages 123–148. Springer, Cham.
+[20] Oluwaseyi Feyisetan, Borja Balle, Thomas Drake, and Tom Diethe. 2020. Privacy- and utility-
+     preserving textual analysis via calibrated multivariate perturbations. In Proceedings of the 13th
+     International Conference on Web Search and Data Mining, WSDM ’20, page 178–186, New
+     York, NY, USA. Association for Computing Machinery.
+[21] Kui Fu, Peipei Shi, Yafei Song, Shiming Ge, Xiangju Lu, and Jia Li. 2020. Ultrafast video
+     attention prediction with coupled knowledge distillation. In Proceedings of the AAAI Conference
+     on Artificial Intelligence, volume 34, pages 10802–10809.
+[22] Aitor García Pablos, Naiara Perez, and Montse Cuadros. 2020. Sensitive data detection
+     and classification in Spanish clinical text: Experiments with BERT. In Proceedings of the
+     Twelfth Language Resources and Evaluation Conference, pages 4486–4494, Marseille, France.
+     European Language Resources Association.
+[23] Varun Gupta, Christopher Jung, Seth Neel, Aaron Roth, Saeed Sharifi-Malvajerdi, and Chris
+     Waites. 2021. Adaptive machine unlearning. In Advances in Neural Information Processing
+     Systems, volume 34, pages 16319–16330. Curran Associates, Inc.
+[24] Karl Moritz Hermann, Tomas Kocisky, Edward Grefenstette, Lasse Espeholt, Will Kay, Mustafa
+     Suleyman, and Phil Blunsom. 2015. Teaching machines to read and comprehend. In Advances
+     in Neural Information Processing Systems, volume 28. Curran Associates, Inc.
+[25] Geoffrey Hinton, Oriol Vinyals, Jeff Dean, et al. 2015. Distilling the knowledge in a neural
+     network. arXiv preprint arXiv:1503.02531, 2(7).
+[26] Minghao Hu, Yuxing Peng, Furu Wei, Zhen Huang, Dongsheng Li, Nan Yang, and Ming
+     Zhou. 2018. Attention-guided answer distillation for machine reading comprehension. In
+     Proceedings of the 2018 Conference on Empirical Methods in Natural Language Processing,
+     pages 2077–2086, Brussels, Belgium. Association for Computational Linguistics.
+[27] Aref Jafari, Mehdi Rezagholizadeh, Pranav Sharma, and Ali Ghodsi. 2021. Annealing knowl-
+     edge distillation. In Proceedings of the 16th Conference of the European Chapter of the
+     Association for Computational Linguistics: Main Volume, pages 2493–2504, Online. Associa-
+     tion for Computational Linguistics.
+[28] Abhyuday Jagannatha, Bhanu Pratap Singh Rawat, and Hong Yu. 2021. Membership inference
+     attack susceptibility of clinical language models. arXiv preprint arXiv:2104.08305.
+[29] Xiaoqi Jiao, Yichun Yin, Lifeng Shang, Xin Jiang, Xiao Chen, Linlin Li, Fang Wang, and
+     Qun Liu. 2020. TinyBERT: Distilling BERT for natural language understanding. In Findings
+     of the Association for Computational Linguistics: EMNLP 2020, pages 4163–4174, Online.
+     Association for Computational Linguistics.
+[30] Neethu Mariam Joy, Sandeep Reddy Kothinti, Srinivasan Umesh, and Basil Abraham. 2017.
+     Generalized distillation framework for speaker normalization. In Interspeech, pages 739–743.
+
+
+                                                 12
+[31] Bryan Klimt and Yiming Yang. 2004. The enron corpus: A new dataset for email classification
+     research. In Machine Learning: ECML 2004, pages 217–226, Berlin, Heidelberg. Springer
+     Berlin Heidelberg.
+[32] Mike Lewis, Yinhan Liu, Naman Goyal, Marjan Ghazvininejad, Abdelrahman Mohamed, Omer
+     Levy, Veselin Stoyanov, and Luke Zettlemoyer. 2020. BART: Denoising sequence-to-sequence
+     pre-training for natural language generation, translation, and comprehension. In Proceedings of
+     the 58th Annual Meeting of the Association for Computational Linguistics, pages 7871–7880,
+     Online. Association for Computational Linguistics.
+[33] Xuechen Li, Florian Tramèr, Percy Liang, and Tatsunori B. Hashimoto. 2021. Large language
+     models can be strong differentially private learners. ArXiv, abs/2110.05679.
+[34] Zheng Li, Xiang Li, Lingfeng Yang, Borui Zhao, Renjie Song, Lei Luo, Jun Li, and Jian Yang.
+     2022. Curriculum temperature for knowledge distillation. arXiv preprint arXiv:2211.16231.
+[35] Chin-Yew Lin. 2004. ROUGE: A package for automatic evaluation of summaries. In Text
+     Summarization Branches Out, pages 74–81, Barcelona, Spain. Association for Computational
+     Linguistics.
+[36] Dayiheng Liu, Yu Yan, Yeyun Gong, Weizhen Qi, Hang Zhang, Jian Jiao, Weizhu Chen, Jie
+     Fu, Linjun Shou, Ming Gong, Pengcheng Wang, Jiusheng Chen, Daxin Jiang, Jiancheng Lv,
+     Ruofei Zhang, Winnie Wu, Ming Zhou, and Nan Duan. 2021. GLGE: A new general language
+     generation evaluation benchmark. In Findings of the Association for Computational Linguistics:
+     ACL-IJCNLP 2021, pages 408–420, Online. Association for Computational Linguistics.
+[37] Jihao Liu, Boxiao Liu, Hongsheng Li, and Yu Liu. 2022. Meta knowledge distillation. arXiv
+     preprint arXiv:2202.07940.
+[38] Weijie Liu, Peng Zhou, Zhiruo Wang, Zhe Zhao, Haotang Deng, and Qi Ju. 2020. FastBERT: a
+     self-distilling BERT with adaptive inference time. In Proceedings of the 58th Annual Meeting
+     of the Association for Computational Linguistics, pages 6035–6044, Online. Association for
+     Computational Linguistics.
+[39] Zengjian Liu, Buzhou Tang, Xiaolong Wang, and Qingcai Chen. 2017. De-identification of
+     clinical notes via recurrent neural network and conditional random field. Journal of biomedical
+     informatics, 75:S34–S42.
+[40] Liang Lu, Michelle Guo, and Steve Renals. 2017. Knowledge distillation for small-footprint
+     highway networks. In 2017 IEEE International Conference on Acoustics, Speech and Signal
+     Processing (ICASSP), pages 4820–4824. IEEE.
+[41] Konstantin Markov and Tomoko Matsui. 2016. Robust speech recognition using generalized
+     distillation framework. In Interspeech, pages 2364–2368.
+[42] Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and Blaise Aguera y Arcas.
+     2017. Communication-efficient learning of deep networks from decentralized data. In Artificial
+     intelligence and statistics, pages 1273–1282. PMLR.
+[43] Oren Melamud and Chaitanya Shivade. 2019. Towards automatic generation of shareable
+     synthetic clinical notes using neural language models. In Proceedings of the 2nd Clinical Natural
+     Language Processing Workshop, pages 35–45, Minneapolis, Minnesota, USA. Association for
+     Computational Linguistics.
+[44] Fatemehsadat Mireshghallah, Archit Uniyal, Tianhao Wang, David Evans, and Taylor Berg-
+     Kirkpatrick. 2022. Memorization in nlp fine-tuning methods. arXiv preprint arXiv:2205.12506.
+[45] Ahmadreza Mosallanezhad, Ghazaleh Beigi, and Huan Liu. 2019. Deep reinforcement learning-
+     based text anonymization against private-attribute inference. In Proceedings of the 2019
+     Conference on Empirical Methods in Natural Language Processing and the 9th International
+     Joint Conference on Natural Language Processing (EMNLP-IJCNLP), pages 2360–2369, Hong
+     Kong, China. Association for Computational Linguistics.
+
+
+                                                 13
+[46] Arvind Narayanan and Vitaly Shmatikov. 2008. Robust de-anonymization of large sparse
+     datasets. In 2008 IEEE Symposium on Security and Privacy (sp 2008), pages 111–125.
+[47] Seth Neel, Aaron Roth, and Saeed Sharifi-Malvajerdi. 2020. Descent-to-delete: Gradient-based
+     methods for machine unlearning. In International Conference on Algorithmic Learning Theory.
+[48] Mayuresh Oak, Anil Behera, Titus Thomas, Cecilia Ovesdotter Alm, Emily Prud’hommeaux,
+     Christopher Homan, and Raymond Ptucha. 2016. Generating clinically relevant texts: A
+     case study on life-changing events. In Proceedings of the Third Workshop on Computational
+     Linguistics and Clinical Psychology, pages 85–94, San Diego, CA, USA. Association for
+     Computational Linguistics.
+[49] Jihad S Obeid, Paul M Heider, Erin R Weeda, Andrew J Matuskowitz, Christine M Carr, Kevin
+     Gagnon, Tami Crawford, and Stephane M Meystre. 2019. Impact of de-identification on clinical
+     text classification using traditional and deep learning classifiers. Studies in health technology
+     and informatics, 264:283.
+[50] Xudong Pan, Mi Zhang, Shouling Ji, and Min Yang. 2020. Privacy risks of general-purpose
+     language models. In 2020 IEEE Symposium on Security and Privacy (SP), pages 1314–1331.
+     IEEE.
+[51] Kishore Papineni, Salim Roukos, Todd Ward, and Wei-Jing Zhu. 2002. Bleu: a method for
+     automatic evaluation of machine translation. In Proceedings of the 40th Annual Meeting of the
+     Association for Computational Linguistics, pages 311–318, Philadelphia, Pennsylvania, USA.
+     Association for Computational Linguistics.
+[52] Chen Qu, Weize Kong, Liu Yang, Mingyang Zhang, Michael Bendersky, and Marc Najork. 2021.
+     Privacy-adaptive bert for natural language understanding. arXiv preprint arXiv:2104.07504,
+     190.
+[53] Chen Qu, Weize Kong, Liu Yang, Mingyang Zhang, Michael Bendersky, and Marc-Alexander
+     Najork. 2021. Natural language understanding with privacy-preserving bert. Proceedings of the
+     30th ACM International Conference on Information & Knowledge Management.
+[54] Pranav Rajpurkar, Jian Zhang, Konstantin Lopyrev, and Percy Liang. 2016. SQuAD: 100,000+
+     questions for machine comprehension of text. In Proceedings of the 2016 Conference on Empir-
+     ical Methods in Natural Language Processing, pages 2383–2392, Austin, Texas. Association
+     for Computational Linguistics.
+[55] Siva Reddy, Danqi Chen, and Christopher D. Manning. 2019. CoQA: A conversational question
+     answering challenge. Transactions of the Association for Computational Linguistics, 7:249–266.
+
+[56] Ángel Sánchez, José F. Vélez, Javier Sánchez, and A. Belén Moreno. 2018. Automatic
+     anonymization of printed-text document images. In Image and Signal Processing, pages
+     145–152, Cham. Springer International Publishing.
+[57] Victor Sanh, Lysandre Debut, Julien Chaumond, and Thomas Wolf. 2019. Distilbert, a distilled
+     version of bert: smaller, faster, cheaper and lighter. arXiv preprint arXiv:1910.01108.
+[58] Eva Sharma, Chen Li, and Lu Wang. 2019. BIGPATENT: A large-scale dataset for abstractive
+     and coherent summarization. In Proceedings of the 57th Annual Meeting of the Association for
+     Computational Linguistics, pages 2204–2213, Florence, Italy. Association for Computational
+     Linguistics.
+[59] Peng Shen, Xugang Lu, Sheng Li, and Hisashi Kawai. 2018. Feature representation of short
+     utterances based on knowledge distillation for spoken language identification. In Interspeech,
+     pages 1813–1817.
+[60] Henry Tsai, Jason Riesa, Melvin Johnson, Naveen Arivazhagan, Xin Li, and Amelia Archer.
+     2019. Small and practical BERT models for sequence labeling. In Proceedings of the 2019
+     Conference on Empirical Methods in Natural Language Processing and the 9th International
+     Joint Conference on Natural Language Processing (EMNLP-IJCNLP), pages 3632–3636, Hong
+     Kong, China. Association for Computational Linguistics.
+
+
+                                                 14
+[61] Jayakorn Vongkulbhisal, Phongtharin Vinayavekhin, and Marco Visentini-Scarzanella. 2019.
+     Unifying heterogeneous classifiers with distillation. In Proceedings of the IEEE/CVF Conference
+     on Computer Vision and Pattern Recognition, pages 3175–3184.
+[62] Ji Wang, Weidong Bao, Lichao Sun, Xiaomin Zhu, Bokai Cao, and S Yu Philip. 2019. Private
+     model compression via knowledge distillation. In Proceedings of the AAAI Conference on
+     Artificial Intelligence, volume 33, pages 1190–1197.
+[63] Qianhui Wu, Zijia Lin, Börje Karlsson, Jian-Guang Lou, and Biqing Huang. 2020. Single-/multi-
+     source cross-lingual NER via teacher-student learning on unlabeled data in target language.
+     In Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics,
+     pages 6505–6514, Online. Association for Computational Linguistics.
+[64] Qiongkai Xu, Xuanli He, Lingjuan Lyu, Lizhen Qu, and Gholamreza Haffari. 2021. Beyond
+     model extraction: Imitation attack for black-box nlp apis. arXiv preprint arXiv:2108.13873.
+[65] Zekun Xu, Abhinav Aggarwal, Oluwaseyi Feyisetan, and Nathanael Teissier. 2021. On a utili-
+     tarian approach to privacy preserving text generation. In Proceedings of the Third Workshop on
+     Privacy in Natural Language Processing, pages 11–20, Online. Association for Computational
+     Linguistics.
+[66] Rui Zhang and Joel Tetreault. 2019. This email could save your life: Introducing the task of
+     email subject line generation. In Proceedings of the 57th Annual Meeting of the Association
+     for Computational Linguistics, pages 446–456, Florence, Italy. Association for Computational
+     Linguistics.
+[67] Yao Zhao, Xiaochuan Ni, Yuanyuan Ding, and Qifa Ke. 2018. Paragraph-level neural question
+     generation with maxout pointer and gated self-attention networks. In Proceedings of the 2018
+     Conference on Empirical Methods in Natural Language Processing, pages 3901–3910, Brussels,
+     Belgium. Association for Computational Linguistics.
+
+
+
+
+                                                15
+                                Datasets      Metrics    SD     w/o DT    w/o SLP
+                                               R-1      41.96    41.87      42.03
+                                               R-2      14.61    14.57      14.78
+                             B IG PATENT- E    R-L      35.85    35.79      35.92
+                                               Exp.      0.55     2.64       1.24
+                                                ∆          -    +380.0%   + 125.5%
+                                               R-L      36.69    36.58      36.72
+                                               B-4       7.79     7.61       7.81
+                                MSQG          MTR       22.43    22.35      22.47
+                                               Exp.      0.50     2.37       1.19
+                                                ∆          -    +374.0%   +138.0%
+                                                F1      58.81    58.79      59.22
+                                CoQA           Exp.      0.50     2.19       1.12
+                                                ∆          -    +338.0%   +124.0%
+Table 4: Ablation study on B IG PATENT- E, MSQG, and CoQA. The last row of each dataset shows the
+absolute increments of the canary exposure of different models compared with SD. R-L: ROUGE-L.
+B-4: BLEU-4. MTR: METEOR. Exp.: Canary Exposure.
+
+
+      Datasets        #Train      #Dev         #Test     #Input     #Output          Input          Output
+  CNN/DailyMail      287, 113    13,368       11, 490     822.3       57.9           article       summary
+   B IG PATENT- E     34, 443    1, 914       1, 914     3572.8      116.5        description       abstract
+    SQuAD 1.1         75, 722    10, 570      11, 877     149.4       11.5      answer/passage     question
+       MSQG          198, 058    11, 008      11, 022      45.9        5.9     highlight/passage   question
+       CoQA          108, 647    3, 935        4, 048     354.4        2.6      history/passage     answer
+Table 5: Dataset statistics. #Train/Dev/Test: the number of examples in training/development/test set.
+#Input/Output: the average number of tokens in the input/output.
+
+
+A    Additional Experiments
+
+We also conducted ablation experiments on the three datasets of B IG PATENT- E, MSQG, and CoQA,
+and the results are shown in Table 4.
+Data statistics of the 5 used datasets are shown in Table 5.
+
+
+B    Temperature Visualization in SD vs. KD
+
+We visualize the dynamic temperatures in SD vs. KD (T=2) for an example in Figure 3. This is an
+email with 50 tokens, and the 12th token is a privacy clue word.
+It can be seen that the temperatures of SD change accordingly, instead of being constant for all tokens
+like KD. Under the dynamic temperature strategy, the temperatures near the privacy clue word are
+                           1
+very high. Since t̂m ∝ |i−m|  , the farther away from the private clue word, the closer the temperature
+is to the constant temperature of KD.
+
+
+C    Privacy Clue Word Dictionary P
+
+The construction of the privacy clue word dictionary P is very flexible and is not limited to private
+information in the traditional sense. For example, when distillation occurs across two institutions,
+privacy words may be related to project plans, progress, ideas, etc. In addition, the size of P has a
+certain influence on the effect of distillation. If the size of P is too large, it may affect the effect of
+distillation. The privacy clue word does not necessarily have to be a single word, and can also be
+some special symbols, such as @ in an email address.
+In our experiments, we construct a dictionary P of size 127. It mainly covers private information in
+terms of personal information, manually extracted from a subset of the Enron email dataset.
+Examples of the privacy clue words in our constructed P are given in Table 6.
+
+
+                                                        16
+                                         50                                   KD
+                                                                              SD
+
+                                         40
+
+
+
+
+                           Temperature
+                                         30
+
+                                         20
+
+                                         10
+
+                                          0
+                                              0   10   20          30    40    50
+                                                       Token Position
+
+
+      Figure 3: The curve of temperature of Swing Distillation and Knowledge distillation.
+
+       Category                 Privacy Clue Word                                            Example
+ Personal information     ID, password, name, birthday                              The ID of Jeff is 23*****.
+ Contact information        call ... at, @, address, fax                          Please call me at 1-800-369.
+ Location information     locate, business trip, find ... at                 Allen is on a business trip to New York.
+ Network information           https:/http:, IP, MAC                    To change password, please go to: http://www.***.
+                     Table 6: Examples of the privacy clue word dictionary P.
+
+
+Limitations
+Although swing distillation has significantly improved privacy protection, compared with fine-tuning,
+there is still room for performance improvement. We hence would like to investigate efficient ways
+of knowledge transfer from the teacher model to the student model in SD.
+
+
+
+
+                                                            17
+

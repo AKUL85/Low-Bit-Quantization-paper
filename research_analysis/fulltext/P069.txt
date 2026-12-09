@@ -1,0 +1,735 @@
+                                                                           MoPe :
+                                                  Model Perturbation-based Privacy Attacks on Language Models
+
+                                               Marvin Li∗                    Jason Wang ∗                  Jeffrey Wang ∗                  Seth Neel†
+                                             Harvard College                Harvard College                Harvard College             Harvard University
+
+
+
+
+                                                                Abstract                                (Soper, 2023). While early state of the art LLMs
+                                                                                                        have been largely trained on public web data
+                                              Recent work has shown that Large Language                 (Radford et al., 2019; Gao et al., 2021; Biderman
+                                              Models (LLMs) can unintentionally leak
+                                                                                                        et al., 2023b; Black et al., 2021), increasingly
+arXiv:2310.14369v1 [cs.LG] 22 Oct 2023
+
+
+
+
+                                              sensitive information present in their training
+                                              data. In this paper, we present MoPeθ (Model
+                                                                                                        models are being fine-tuned on data more relevant
+                                              Perturbations), a new method to identify with             to their intended domain, or even trained from
+                                              high confidence if a given text is in the training        scratch on this domain specific data. In addition to
+                                              data of a pre-trained language model, given               increased performance on range of tasks, training
+                                              white-box access to the models parameters.                models from scratch is attractive to companies
+                                              MoPeθ adds noise to the model in parameter                because early work has shown it can mitigate some
+                                              space and measures the drop in log-likelihood             of the undesirable behavior associated with LLMs
+                                              at a given point x, a statistic we show
+                                                                                                        such as hallucination (Ji et al., 2022), toxicity
+                                              approximates the trace of the Hessian matrix
+                                              with respect to model parameters. Across                  (Gehman et al., 2020), as well as copyright issues
+                                              language models ranging from 70M to 12B                   that may arise from mimicking the training data
+                                              parameters, we show that MoPeθ is more                    (Franceschelli and Musolesi, 2021; Vyas et al.,
+                                              effective than existing loss-based attacks and            2023). For example, BloombergGPT (Wu et al.,
+                                              recently proposed perturbation-based methods.             2023) is a 50-billion parameter auto-regressive
+                                              We also examine the role of training point                language model that was trained from scratch
+                                              order and model size in attack success, and
+                                                                                                        on financial data sources, and exhibits superior
+                                              empirically demonstrate that MoPeθ accurately
+                                              approximate the trace of the Hessian in practice.
+                                                                                                        performance on tasks in financial NLP.
+                                              Our results show that the loss of a point alone is            While all of this progress seems set to usher in an
+                                              insufficient to determine extractability—there            era where companies deploy custom LLMs trained
+                                              are training points we can recover using our              on their proprietary customer data, one of the main
+                                              method that have average loss. This casts some            technical barriers that remains is privacy. Recent
+                                              doubt on prior works that use the loss of a point
+                                                                                                        work has shown tha language model’s have the
+                                              as evidence of memorization or “unlearning.”
+                                                                                                        potential to memorize significant swathes of their
+                                         1    Introduction                                              training data, which means that they can regurgitate
+                                                                                                        potentially private information present in their
+                                         Over the last few years, Large Language Models                 training data if deployed to end users (Carlini
+                                         or LLMs have set new standards in performance                  et al., 2021; Jagannatha et al., 2021). LLMs are
+                                         across a range of tasks in natural language                    trained in a single pass and do not “overfit” to the
+                                         understanding and generation, often with very                  same extent as over-parameterized models, but on
+                                         limited supervision on the task at hand (Brown                 specific outlier points in the training set they do
+                                         et al., 2020). As a result, opportunities to use               have loss much lower than if the point had not
+                                         these models in real-world applications proliferate,           been included during training (Carlini et al., 2021),
+                                         and companies are rushing to deploy them in                    allowing an adversary to perform what is called a
+                                         applications as diverse as A.I. assisted clinical              membership inference attack (Shokri et al., 2017):
+                                         diagnoses (Sharma et al., 2023), NLP tasks in                  given access to the model and a candidate sample
+                                         finance (Wu et al., 2023), or an A.I. “love coach”             x′ , the adversary can determine with high-accuracy
+                                              ∗
+                                              Alphabetical order.
+                                                                                                        if x′ is in the training set.
+                                              †
+                                              Senior author, email: sneel@hbs.edu for correspondence.       While prior work shows privacy is a real
+concern when deploying language models, the                      2023b) on models that range in size from 70M
+membership inference attacks used can extract                    to 12B. Our experimental results in Section 3
+specific points but perform quite poorly on average,             show that compared to existing attacks based
+leaving significant room for improvement (Yu                     on the loss (LOSSθ ), MoPeθ boasts significantly
+et al., 2023; Carlini et al., 2021). At the same                 higher AUC on all model sizes up to 2.8B, and
+time, recent works studying data deletion from                   comparable AUC at 6.9B and 12B parameters.
+pre-trained LLMs (Jang et al., 2022) and studying                Furthermore, at low FPRs of the attack, MoPeθ
+memorization (Carlini et al., 2023a) cite the loss               maintains high true positive rates, whereas
+of a point as a determinant of whether that point                LOSSθ fails to outperform the random baseline
+has been “deleted” from the model, or conversely                 (Figure 2).
+is “memorized.” Given that loss of a point is a
+relatively poor indicator of training set membership           • We evaluate whether the DetectGPT statistic
+for LLMs, this raises a series of tantalizing research           proposed for detecting LLM-generated text
+questions we address in this work: (i) If a point has            can be repurposed as a privacy attack against
+average “loss” with respect to a language model θ,               pre-trained models. Our experimental results
+does that imply it cannot be detected as a training              show that DetectGPT outperforms the loss-
+point? (ii) Can we develop strong MIAs against                   based attack at all model sizes up to 2.8B, but
+LLMs better than existing loss-based attacks?                    is dominated by our MoPeθ attack at all model
+   We develop a new membership inference attack                  sizes.
+we call MoPeθ , based on the idea that when the
+model loss is localized around a training point, θ             • Since all the models we evaluate were
+is likely to lie in a “sharper” local minima than                trained on the same datasets in the same
+if the point was a test point— which does not                    training order, we can make a principled
+necessarily imply that the absolute level of the                 study of the relationship between model sizes
+loss is low. Concretely, our attack perturbs the                 and order of the training points to attack
+model with mean zero noise, and computes the                     success. Surprisingly, we find in Table 1 and
+resulting increase in log loss at candidate point x              Figure 7 that consistent with prior work LOSSθ
+(see Figure 1).                                                  attack success increases with model size and
+                                                                 proximity during training, but that these trends
+                                                                 fail to hold for MoPeθ .
+
+                                                               • Finally in Section 4 we train a network on
+                                                                 MNIST (Deng, 2012) that is sufficiently small
+                                                                 that we are able to compute the Hessian.
+                                                                 We use this network to show that our MoPeθ
+                                                                 statistic does in practice approximate the
+Figure 1: MoPeθ detects training point membership by
+                                                                 Hessian trace. We also find that while MoPeθ
+comparing the increase in loss on the training point
+when the model is perturbed, relative to the increase in         does outperform the random baseline, the
+loss of the perturbed model on a test point.                     attack performs worse than loss in this setting,
+                                                                 highlighting that our results may be unique to
+                                                                 language models.
+Contributions. In this paper we make several
+contributions to the developing story on language            These results establish our technique as state of
+model privacy.                                             the art for MIA against pre-trained LLMs in the
+   • We show in Section 2.2 that our MoPeθ statistic       white-box setting where we can access the model
+     is approximating the trace of the Hessian             weights. They also challenge conventional wisdom
+     matrix with respect to model weights θ at             that the loss of a point is in isolation a sufficently
+     (θ, x), and so can be seen as an approximation        good proxy for training set membership.
+     of how “sharp” the loss landscape is on x
+     around θ.                                             2    Related Work
+   • We evaluate MoPeθ on the recently developed           DetectGPT. The most closely related work to
+     Pythia suite from EleutherAI (Biderman et al.,        ours on a technical level is the recent paper
+(Mitchell et al., 2023) who propose a perturbation-   an adversary tries to use model access as well as
+based method for detecting LLM-generated text         some outside information to determine whether
+using probability curvature.        Their method      a candidate point x is a member of the model
+DetectGPT compares the log probabilities of a         training set. Since (Yeom et al., 2018), MIAs
+candidate passage x and its randomly perturbed        typically exploit the intuition that a point x is
+versions m(x) using the source model and another      more likely to be a training point if the loss of
+generic pre-trained mask-filling model m; large       the model evaluated at x is small, although other
+drops in the log probability correspond to training   approaches that rely on a notion of self-influence
+points. While superficially similar to our MoPeθ      (Cohen and Giryes, 2022) or distance to the model
+method, there are significant differences: (i) We     boundary (Pawelczyk et al., 2022; Choquette-Choo
+focus on the problem of membership inference          et al., 2020) have been proposed. (Sablayrolles
+which tries to determine if an example x was          et al., 2019) argue (under strong assumptions)
+present in the training data, whereas their focus     that the loss-thresholding attack is approximately
+is determining if x was generated by θ—an             optimal by the Neyman-Pearson lemma. The
+orthogonal concern from privacy and (ii) As a         assumptions needed to show optimality do not
+result, we perturb the model θ using Gaussian         hold in practice, however, which opens the door to
+noise, rather than perturbing x using an additional   substantially improving this simple attack. State
+model.                                                of the art membership inference attacks still rely
+                                                      on loss-thresholding or functions of the loss (Ye
+Memorization and Forgetting in Language               et al., 2021; Carlini et al., 2022; Sablayrolles
+Models. There are many recent works studying          et al., 2019), but try to calibrate the threshold
+issues of memorization or forgetting in language      at which a point x is declared a training point
+models (Biderman et al., 2023a; Thakkar et al.,       to account for the component of the loss that is
+2020; Kharitonov et al., 2021; Zhang et al.,          specific to the example x. One way they do this
+2021; Ippolito et al., 2023). (Jagielski et al.,      is by (i) Training shadow models that do/don’t
+2023) measures the forgetting of memorized            contain the candidate point x, and (ii) Using the
+examples over time during training, and shows         loss of these models on the point x to empirically
+that in practice points occurring earlier during      approximate the ratio of the likelihood of the
+training observe stronger privacy guarantees. They    observed loss ℓ(θ, x) given x was in the training
+measure “forgetting” using membership inference       set to the likelihood if x was not (Carlini et al.,
+attack accuracy, using an attack based on loss-       2022). A simpler, but related attack assumes
+thresholding with an example-calibrated threshold.    access to a reference model θref that was not
+By contrast (Biderman et al., 2023b) studies          trained on the point x in question, and thresholds
+memorization using the Pythia suite, and finds        based on the ratio log(ℓ(x, θ)/ℓ(x, θref )) (Carlini
+that the location of a sequence in training does      et al., 2021). In this paper, we make the realistic
+not impact whether the point was memorized,           assumption that the adversary does not have access
+indicating that memorized points are not being        to the computational resources to train additional
+forgotten over time. This finding is further          language models from scratch on fresh data, or
+confirmed in (Biderman et al., 2023a), which          have access to a reference model that has been
+shows that memorization by the final model can be     trained without the candidate point x. We note that
+predicted by checking for memorization in earlier     in the case where this was possible, these same
+model checkpoints. Our work sheds some light          threshold calibration techniques could be used to
+on the apparent discrepancy between these two         accelerate the effectiveness of our MoPeθ attack as
+works, indicating that results in (Biderman et al.,   well.
+2023a) are possible because loss value alone does
+not necessarily imply a point is not memorized.       MIAs on LLMs. Concurrent work proposes
+                                                      several new MIAs tailored to LLMs. (Abascal et al.,
+Membership Inference Attacks (MIAs).                  2023) investigates MIAs where the adversary has
+Membership Inference Attacks or MIAs were             access only to a fine-tuned model, and tries to make
+defined by (Homer et al., 2008) for genomic           inferences back to the pre-trained model. Their
+data, and formulated by (Shokri et al., 2017)         method operates in a different access model than
+against ML models. In membership inference,           ours, and more importantly relies heavily on the
+training of additional shadow models, and therefore      point (x ∈ C). When equipped with a threshold τ ,
+does not scale to the large model sizes studied          (M, τ ) define a canonical membership inference
+here. (Mattern et al., 2023) use a statistic similar     attack: (i) With probability 12 sample a random
+to that used in DetectGPT (Mitchell et al., 2023)        point x from C, else sample a random point x ∼ D.
+for detecting model-generated text for membership        (ii) Use M to predict whether x ∈ C or x ∼ D by
+inference, in that they perturb the example x using      computing M(x, θ) and thresholding with τ :
+a mask-filling model (BERT) and use the resulting                        (
+losses to calibrate the threshold. They conduct                             TRAIN         if M(x, θ) > τ
+                                                           (M, τ )(x) =
+their experiments on the 117M parameter version                             NOT TRAIN if M(x, θ) ≤ τ
+of GPT-2, which they then fine-tune AG News                                                             (1)
+and Twitter Data. As such their results can also
+be viewed as focused on small models in the fine-        Note that by construction the marginal distribution
+tuning setting, where it is known that much stronger     of x is D whether x is a training point or not, and
+attacks are possible (Jagielski et al., 2022; Abascal    so if M has accuracy above 12 must be through
+et al., 2023), in contrast to the pre-training regime    θ leaking information about x. The “random
+studied here.                                            baseline” attack (M, τ ) that samples M(x, θ) ∼
+   Discussion of additional related work focused         Uniform[0, 1] and thresholds by 1 − τ ∈ [0, 1]
+on privacy issues in language models, including          has TPR and FPR τ (where training points are
+training data extraction, data deletion or               considered positive). The most commonly used
+machine unlearning, and mitigation strategies via        membership inference attack, introduced in (Yeom
+differential privacy, are deferred to Section A of       et al., 2018), takes M(x, θ) = −ℓ(x, θ), and so
+the Appendix.                                            it predicts points are training points if their loss
+                                                         is less than −τ , or equivalently the confidence is
+2.1   Preliminaries                                      greater than τ . We refer to this attack throughout
+An auto-regressive language model denoted by             as the loss attack, or LOSSθ . Throughout the paper,
+θ takes as input a sequence of tokens x =                as is common we overload notation and refer to
+x1 x2 . . . xT , and outputs a distribution pθ (·|x) ∈   M as a membership inference attack rather than
+∆(V) over a vocabulary V, the space of tokens.           specifying a specific threshold.
+Given a sequence of tokens x, the loss is defined as
+the negative log-likelihood l of the sequence with       MIA Evaluation Metrics. There is some
+respect to θ:                                            disagreement as to the proper way to evaluate
+                                                         MIAs. Earlier papers simply report the best
+                        T
+                        X                                possible accuracy over all thresholds τ (Shokri
+        LOSSθ (x) = −         log(pθ (xt |x<t ))         et al., 2017). Different values of τ correspond to
+                        i=1                              tradeoffs between the FPR and TPR of the attack,
+                                                         and so more recently metrics like Area Under the
+Alternatively, flipping the sign gives us the
+                                                         ROC Curve (AUC) have found favor (Carlini et al.,
+confidence confθ (x) = −LOSSθ (x). Given
+                                                         2022; Ye et al., 2021). Given that the ability to
+a training corpus C sampled i.i.d from a
+                                                         extract a very small subset of the training data with
+distribution D over sequences of tokens,
+                                                         very high confidence is an obvious privacy risk,
+θ is trained    to minimize the average loss,
+  1       P                                              these recent papers also advocate reporting the TPR
+ |C| minθ   x∈C LOSSθ (x).     This is typically
+                                                         at low FPRs, and reporting the full ROC Curve in
+referred to as “pre-training” on the task of
+                                                         order to compare attacks. In order to evaluate our
+next token prediction, to differentiate it from
+                                                         attacks we report all of these metrics: AUC, TPR at
+“fine-tuning” for other downstream tasks which
+                                                         fixed FPRs of .25 and .05, and the full ROC curves.
+occurs subsequent to pre-training.
+
+Membership Inference Attacks. We now define              2.2 MoPeθ : Model Perturbation Attack
+a membership inference attack (MIA) against a            Our Model Perturbations Attack (MoPeθ ) is based
+model θ. A membership inference score M : Θ ×            on the intuition that the loss landscape with respect
+X → R takes a model θ, and a context x, and              to the weights should be different around training
+assigns it a numeric value M(x, θ) ∈ R – larger          versus testing points.PIn particular, we expect that
+scores indicate x is more likely to be a training        since θ ≈ argminΘ x∈C ℓ(x, θ), where ℓ is the
+negative log-likelihood defined in Section 2.1, then      3   MIA Against Pre-trained LLMs
+the loss around x′ ∈ C should be sharper than
+around a random point. Formally, given a candidate        In this section we conduct a thorough empirical
+point x ∼ D, we define:                                   evaluation of MoPeθ , focusing on attacks against
+                                                          pre-trained language models from the Pythia suite.
+MoPeθ (x) = Eϵ∼N (0,σ2 Inparams ) [ℓ(x, θ+ϵ)−ℓ(x, θ)],    We show that in terms of AUC MoPeθ significantly
+                                                    (2)   outperforms loss thresholding (LOSSθ ) at model
+         2
+where σ is a variance hyperparameter that we              sizes up to 2.8B and can be combined with LOSSθ to
+specify beforehand, and θ ∈ Rnparams . In practice,       outperform at the 6.9B and 12B models (Figure 4).
+rather than computing this expectation, we sample         We also implement an MIA based on DetectGPT,
+n noise values ϵi ∼ N (0, σ 2 IP  nparams ) and compute   which outperforms loss in terms of AUC up to size
+the empirical MoPenθ (x) = n1 ni=1 [ℓ(x, θ + ϵi ) −       1.4B, but is consistently worse than MoPeθ at every
+ℓ(x, θ)]. This gives rise to the natural MoPeθ            model size. Our most striking finding is that if we
+thresholding attack, with M(x, θ) = MoPeθ (x) in          focus on the metric of TPRs at low FPRs, which
+Equation 1. Note that computing each perturbed            state-of-the-art work on MIAs argue is the most
+model takes time O(nparams ) and so we typically          meaningful metric (Carlini et al., 2022; Ye et al.,
+take n ≤ 20 for computational reasons. We now             2021), MoPeθ exhibits superior performance at all
+provide some theoretical grounding for our method.        model sizes (Figure 2). MoPeθ is the only attack
+                                                          that is able to convincingly outperform random
+Connection to the Hessian Matrix. In order to             guessing while driving the attack FPR ≤ 50%
+derive a more intuitive expression for MoPeθ (x) we       (which is still a very high FPR!) at all model sizes.
+start with the multivariate Taylor approximation
+(Königsberger, 2000):                                     Dataset and Models. We identified EleutherAI’s
+                                                          Pythia (Biderman et al., 2023b) suite of models
+    ℓ(θ + ϵ, x) = ℓ(θ, x) + ∇θ ℓ(θ, x) · ϵ +       (3)    as the prime candidate for studying membership
+                          1 T                             inference attacks. We defer a more full discussion
+                            ϵ Hx ϵ + O(ϵ3 )        (4)
+                          2                               of this choice to Section B in the Appendix, but
+                                                          provide some explanation here as well. Pythia
+where Hx = ∇2θ ℓ(θ, x) is the Hessian of log-             was selected on the basis that the models are
+likelihood with respect to θ evaluated at x. Then         available via the open source provider Hugging
+assuming σ 2 is sufficiently small that O(ϵ3 ) in         Face, cover a range of sizes from 70M to 12B,
+Equation 3 is negligible, rearranging terms and           and have a modern decoder-only transformer-
+taking the expectation with respect to ϵ of both          based architecture similar to GPT-3 with some
+sides of (3) we get:                                      modifications (Brown et al., 2020; Biderman et al.,
+                                                          2023b). Models in the Pythia suite are trained
+MoPeθ (x) = Eϵ∼N (0,σ2 ) [ℓ(θ + ϵ, x) − ℓ(θ, x)] ≈        on the Pile (Gao et al., 2021) dataset, which
+                            1           σ2                after de-duplication contains 207B tokens from
+              Eϵ∼N (0,σ2 ) [ ϵT Hx ϵ] =    Tr(Hx ),       22 primarily academic sources. De-duplication
+                            2           2
+                                                          is important as it has been proposed as one
+                                                          effective defense against memorization in language
+where the last identity is known as the Hutchinson        models, and so the fact that our attacks succeed
+Trace Estimator (Hutchinson, 1989).           This        on models trained on de-duplicated data makes
+derivation sheds some light on the importance of          them significantly more compelling (Kandpal et al.,
+picking an appropriate value of σ. We need it to          2022; Lee et al., 2021). Crucially for our MIA
+be small enough so that the Taylor approximation          evaluations, the Pile has clean training vs. test
+holds in Equation 3, but large enough that we             splits, as well as saved model checkpoints that
+have enough precision to actually distinguish the         allow us to ensure that we use model checkpoints
+difference in the log likelihoods in Equation 2.          at each size that correspond to one full pass over
+Empirically, we find that σ = 0.005 works well            the dataset.
+across all model sizes, and we don’t observe                 We evaluate all attacks using 1000 points
+a significant trend on the optimal value of σ             sampled randomly from the training data and
+(Table 2).                                                1000 points from the test data. Since the MoPeθ
+and DetectGPT attacks are approximating an              that are much much smaller. Table 1 reports
+expectation, we expect these attacks to be more         the TPR at FPR = .25, .05. We see that even at
+accurate if we consider more models, but we             moderately large FPR = .25, only MoPeθ achieves
+also need to balance computational considerations.      TPR > .25 at all model sizes, with TPRs 1.2−2.5×
+For MoPeθ we use n = 20 perturbed models                higher than DetectGPT and MoPeθ . We note that
+for all Pythia models with ≤ 2.8B parameters,           none of the attacks consistently achieve TPR better
+and 10 perturbed models for the 6.9B and 12B            than the baseline at FPR = .05, but that MoPeθ still
+parameter models. For DetectGPT we use n = 10           performs better than the other attacks.
+perturbations throughout rather than the 100 used
+in (Mitchell et al., 2023) in order to minimize          Model      Method        AUC      TPR.25    TPR.05
+computation time, which can be significant at 12B.        70M        LOSSθ        .507      .168      .025
+   We found the best MoPeθ noise level σ for the         160M        LOSSθ        .512      .170      .030
+models of size ≤ 2.8B parameters by conducting a         410M        LOSSθ        .513      .167      .028
+grid search over σ = [.001, .005, .01, .05]. The           1B        LOSSθ        .516      .172      .029
+highest AUC was achieved at .01 for the 1B               1.4B        LOSSθ        .517      .176      .029
+parameter model, .001 for the 2.8B model and             2.8B        LOSSθ        .504      .161      .021
+.005 for the remaining models. This suggests that        6.9B        LOSSθ        .523      .181      .026
+there is no relationship between the optimal value        12B        LOSSθ        .525      .188      .024
+of σ and the model size. For the 6.9B and 12B             70M      DetectGPT      .521      .201      .035
+parameter models, we chose a noise level of .005.        160M      DetectGPT      .515      .202      .033
+We record the AUCs achieved at different noise           410M      DetectGPT      .525      .206      .032
+levels in Table 2 in the Appendix. For DetectGPT           1B      DetectGPT      .532      .207      .031
+we follow (Mitchell et al., 2023) and use T5-small       1.4B      DetectGPT      .534      .210      .029
+(Raffel et al., 2019) as our mask-filling model,         2.8B      DetectGPT      .510      .183      .022
+where we mask 15% of the tokens in spans of 2            6.9B      DetectGPT      .506      .178      .024
+words.                                                    12B      DetectGPT      .504       .17      .020
+                                                          70M        MoPeθ        .612      .306      .049
+Attack Success. The results in Table 1 show              160M        MoPeθ        .646      .376      .049
+that thresholding based on MoPeθ dramatically            410M        MoPeθ        .650      .411      .072
+improves attack success relative to thresholding           1B        MoPeθ        .567      .261      .046
+based on LOSSθ or DetectGPT. The difference              1.4B        MoPeθ        .571      .259      .047
+is most pronounced at model sizes 160M, 410M             2.8B        MoPeθ        .565      .280      .040
+parameters, where the AUC for MoPeθ is ≈                 6.9B        MoPeθ        .522      .252      .020
+27% higher than the AUC of .51 for LOSSθ                  12B        MoPeθ        .516      .257      .024
+and DetectGPT, which barely outperform random
+guessing. This out-performance continues up to
+size 2.8B, after which point all attacks achieve        Table 1: For each model size and attack, we report the
+                                                        AUC, TPR at FPR .25, and TPR at FPR .05.
+AUC in the range of .50 − .53.
+   Inspecting the shape of the ROC curves in
+Figure 2 there is an even more striking difference      Model Size. Recent work (Carlini et al., 2023a)
+between the attacks: All of the curves for the          on the GPT-Neo (Black et al., 2021) models
+LOSSθ and DetectGPT-based attacks drop below            evaluated on the Pile has shown that as model
+the dotted line (random baseline) between FPR =         size increases so does memorization. The data
+.5–.6. This means that even at FPRs higher than         in Table 1 support this conclusion, as with
+.5, these attacks have TPR worse than random            increasing model size we see a (small) monotonic
+guessing! This establishes that, consistent with        increase in the AUC achieved by the LOSSθ attack.
+prior work, LOSSθ based attacks against LLMs            Interestingly, we observe almost an opposite trend
+trained with a single pass work extremely poorly        in curves for MoPeθ , with the highest values of AUC
+on average, although they can identify specific         actually coming at the three smallest model sizes!
+memorized points (Carlini et al., 2022).                DetectGPT has AUC that is also flat or slightly
+   By contrast, the MoPeθ curves lie about the dotted   decreasing with increased model size. We note
+line (outperforming random guessing) for FPRs           that while this does not directly contradict prior
+                                                     partially inversely correlated with model size, due
+                                                     to variance of the Hutchinson Trace Estimator in
+                                                     Equation 3 increasing for larger models, and may
+                                                     not reflect the fact that larger Pythia suite models
+                                                     are actually more private.
+
+                                                     Training Order. In this section we study the
+                                                     degree to which the models in the Pythia suite
+                                                     exhibit “forgetting” over time, as measured by
+                                                     the change in LOSSθ and MoPeθ statistics during
+                                                     training. (Jagielski et al., 2023) show that,
+                                                     particularly on large data sets (like the Pile for
+                                                     example), MI accuracy increases (equivalently
+                                                     loss decreases) for points in more recent batches.
+                                                     In Figure 7 in the Appendix, we investigate
+                                                     how LOSSθ and MoPeθ statistics vary on average
+                                                     depending on when they are processed during
+                                                     training. Concretely, we sample 2000 points from
+                                                     10 paired batches {0 − 1, 9999 − 1e4, 19999 −
+                                                     2e4, . . . 89999 − 9e4, 97999 − 9.8e4}, which
+                                                     approximately correspond to the first and last data
+                                                     batches that the Pythia models see during pre-
+                                                     training. For each set of 2000 points, we compute
+                                                     the average LOSSθ and MoPeθ values with respect
+                                                     to the θ reached at the end of the first epoch. We
+                                                     see that, consistent with findings in (Jagielski et al.,
+                                                     2023), loss declines for more recent batches, but
+                                                     by contrast, there is no such observable pattern at
+                                                     any fixed model size for the MoPeθ statistic! This
+                                                     finding is consistent with recent work (Biderman
+                                                     et al., 2023a,b) that study memorization in the
+                                                     Pythia suite, and find no correlation between order
+                                                     in training and if a point is “memorized” (as defined
+                                                     in terms of extractability).
+
+                                                     MoPeθ vs. LOSSθ comparison. The disparities
+                                                     in MIA performance between MoPeθ and LOSSθ
+                                                     attacks shown in Figure 2 implies that there must
+                                                     exist a number of training points where the MoPeθ
+                                                     and LOSSθ statistics take very different values. The
+                                                     fact that MoPeθ outperforms LOSSθ , particularly at
+                                                     smaller model sizes, implies that there are points
+Figure 2: LOSSθ , DetectGPT, and MoPeθ ROC Curves
+                                                     with average loss values but outlier MoPeθ values.
+across all model sizes. Only MoPeθ outperforms the
+baseline at FPR < .5.                                We visualize this for the 12B parameter model in
+                                                     Figure 3, and include plots for all model sizes in
+                                                     Figure 8 in the Appendix.
+
+results from (Carlini et al., 2023a) which use a     LOSSθ and MoPeθ Ensemble Attack. Recall that
+definition of memorization based on extraction       a point is more likely to be a training point if it has a
+via sampling, it is surprising given the intuition   high MoPeθ value, or a low LOSSθ value. The above
+from prior work. One potential explanation could     scatterplot shows that there are training points that
+be that the attack success of perturbation-based     have average LOSSθ values and high MoPeθ values
+methods like MoPeθ and DetectGPT is actually         and are easily identified by the MoPeθ attack as
+Figure 3: −MoPeθ vs. LOSSθ scatter plot, at model size
+12B. We z-score the LOSSθ and MoPeθ values and apply
+a log-modulus transform f (x) = sign(x) log(|x| + 1)
+(John and Draper, 1980) to the scores for visual clarity.
+
+
+training points but not by LOSSθ , and vice versa.
+This raises the obvious question of if the attacks
+can be combined to yield stronger attacks than
+either attack in isolation. We find that while for
+the smaller model sizes, we don’t get a significant
+improvement over MoPeθ in AUC by ensembling,
+for the two largest model sizes, where both LOSSθ
+and MoPeθ perform relatively poorly, we do get                  Figure 4: LOSSθ and MoPeθ Ensemble Attack
+a significant improvement by thresholding on a
+weighted sum of the two statistics (after z-scoring).
+                                                            pre-trained language models (Carlini et al., 2021).
+We plot the ROC curves for LOSSθ , MoPeθ , and
+                                                            In Figure 5 we show the distribution of the Hessian
+the optimal ensemble (picked to optimize AUC) in
+                                                            trace and scaled MoPeθ evaluated on all training
+Figure 4. At 6.9B both LOSSθ and MoPeθ achieve
+                                                            batches. The resulting distributions on training and
+AUC = .52, while the ensemble has AUC = .55.
+                                                            test points are close, with a correlation between
+At 12B AUC jumps from ≈ .52 to .544 in the
+                                                            point level traces and scaled MoPeθ values of 0.42.
+ensemble.
+                                                               Given the generality of the proposed MoPeθ
+4   MoPeθ on MNIST                                          attack, it is also natural to ask if MoPeθ can be
+                                                            applied to other machine learning models. On our
+In this section we run our MoPeθ attack on a small          MNIST network, we run the MoPeθ attack with 40
+network trained to classify images from MNIST               perturbations and σ = 0.05, calculating the ROC
+(Deng, 2012), which allows us to evaluate if the            curves in Figure 6 using 3000 train and test points.
+MoPeθ statistic actually approximates the Hessian           We find that LOSSθ outperforms MoPeθ , with MoPeθ
+trace in practice as the derivation in Section 2.2          achieving an AUC of 0.635 and LOSSθ achieving
+suggests. To test this, we sample 5000 training             an AUC of 0.783. While it does not outperform
+points and 5000 test points from the MNIST                  LOSSθ , MoPeθ easily beats the random baseline,
+dataset, a large database of images of handwritten          which warrants further study in settings beyond
+digits (Deng, 2012). Using a batch size of 8, we            language models.
+train a fully connected 2 layer MLP with 20 and 10
+nodes, using the Adam optimizer with a learning             5   Discussion
+rate of 0.004 and momentum of 0.9, until we reach
+94% train accuracy and 84% test accuracy, a 10              The main finding in this work is that perturbation-
+percent train-test gap similar to that observed in          based attacks that approximate the curvature in the
+                                                           depend on the point x. Prior work on MIAs
+                                                           shows that calibrating the threshold τx to a specific
+                                                           point x greatly increases attack success, for the
+                                                           obvious reason that certain types of points have
+                                                           higher or lower relative loss values regardless of
+                                                           their inclusion in training. Thresholding based
+                                                           on a loss ratio with another language model or
+                                                           approximating the likelihood ratio (LiRA) can all
+                                                           be viewed as different ways of calibrating an
+                                                           example-specific threshold. In this context, the
+                                                           results in this paper can be viewed as showing
+                                                           that when forced to pick a uniform threshold for
+                                                           an MIA score, statistics like MoPeθ or DetectGPT
+                                                           that approximate the local curvature transfer better
+                                                           across different points than the loss. As such,
+                                                           methods that try to efficiently approximate an
+                                                           example-specific threshold, like applying LiRA or
+                                                           loss-ratio thresholding in the fine-tuning regime
+                                                           where they are more computationally feasible, or
+                                                           applying the very recent work of (Bertran et al.,
+                                                           2023) that uses quantile regression to approximate
+                                                           a likelihood-style attack without training additional
+                                                           models, in our setting is of great interest. We
+                                                           conjecture that such techniques will be needed to
+                                                           achieve high TPRs at very small FPRs. Another
+                                                           major unresolved question in this work is why
+                                                           MoPeθ and DetectGPT success actually scales
+                                                           inversely with model size, which is likely a property
+Figure 5: The distribution of MoPe statistics (left) and   of the method, namely increasing error in the
+exact Hessian traces (right) for the MNIST dataset.        Hutchinson trace estimator, rather larger models
+                                                           having improved privacy properties. Future work
+                                                           will explore other approximations to the Hessian
+                                                           trace that may scale better to large model sizes.
+                                                           Finally, future work could use MoPeθ as part of
+                                                           a training data extraction attack in the style of
+                                                           (Carlini et al., 2021; Yu et al., 2023; Carlini et al.,
+                                                           2023b).
+
+
+
+
+Figure 6: ROC curve for LOSSθ vs MoPeθ on MNIST
+model.
+
+
+loss landscape around a given model and point,
+seem to perform better than attacks that simply
+threshold the loss. A key nuance here, is that for
+computational reasons, all of the attacks studied
+here apply a uniform threshold τ that does not
+Limitations                                             language models, and on privacy risk mitigation,
+                                                        rather than used to exploit existing systems.
+We now list several limitations of this work, all of
+which present opportunities for future research.
+                                                        References
+   • Our MoPeθ MIA operates in the white-box
+     setting that assumes access to the model           John Abascal, Stanley Wu, Alina Oprea, and Jonathan
+                                                          Ullman. 2023. Tmi! finetuned models leak private
+     parameters θ, whereas existing attacks are           information from their pretraining data.
+     typically in the black-box setting, where
+     only access to the model outputs or the            Rohan Anil, Badih Ghazi, Vineet Gupta, Ravi
+                                                          Kumar, and Pasin Manurangsi. 2021a. Large-scale
+     loss are assumed. Nevertheless, our attack           differentially private bert.
+     is still practical given that open source
+     models or even proprietary models are              Rohan Anil, Badih Ghazi, Vineet Gupta, Ravi
+                                                          Kumar, and Pasin Manurangsi. 2021b. Large-scale
+     often either published or leaked, and from           differentially private BERT. CoRR, abs/2108.01624.
+     a security perspective it makes sense to
+     assume attackers could gain access to model        Martin Bertran, Shuai Tang, Michael Kearns, Jamie
+                                                         Morgenstern, Aaron Roth, and Zhiwei Steven Wu.
+     parameters.     Moreover, the findings in
+                                                         2023. Scalable membership inference attacks via
+     this paper have scientific implications for         quantile regression.
+     the study of memorization and privacy in
+     language models that are orthogonal to the         Stella Biderman, USVSN Sai Prashanth, Lintang
+                                                           Sutawika, Hailey Schoelkopf, Quentin Anthony,
+     consideration of attack feasibility.                  Shivanshu Purohit, and Edward Raf. 2023a.
+                                                           Emergent and predictable memorization in large
+   • We are only able to test our techniques on            language models.
+     model sizes present in the Pythia suite (up
+                                                        Stella Biderman, Hailey Schoelkopf, Quentin Anthony,
+     to 12B parameters), and so the question of
+                                                           Herbie Bradley, Kyle O’Brien, Eric Hallahan,
+     whether these results will scale to larger model      Mohammad Aflah Khan, Shivanshu Purohit,
+     sizes is left open.                                   USVSN Sai Prashanth, Edward Raff, et al. 2023b.
+                                                           Pythia: A suite for analyzing large language
+   • We were only able to optimize over a                  models across training and scaling. arXiv preprint
+     limited set of noise values in MoPeθ due to           arXiv:2304.01373.
+     computational reasons, and so MoPeθ may            Sid Black, Leo Gao, Phil Wang, Connor Leahy,
+     perform even better with a more exhaustive           and Stella Biderman. 2021. GPT-Neo: Large
+     hyper-parameter search.                              scale autoregressive language modeling with
+                                                          meshtensorflow.
+   • Another drawback of MoPeθ as a practical           Tom B Brown, Benjamin Mann, Nick Ryder, Melanie
+     attack, is that computing perturbed models           Subbiah, Jared Kaplan, Prafulla Dhariwal, Arvind
+     can be computationally expensive at large            Neelakantan, Pranav Shyam, Girish Sastry, Amanda
+     model sizes, potentially limiting our ability        Askell, et al. 2020. Language models are few-
+                                                          shot learners. In Advances in Neural Information
+     to take enough models to accurately estimate         Processing Systems, volume 33, page 1877–1901.
+     the Hessian trace.                                   Curran Associates, Inc.
+
+Ethics Statement                                        Nicholas Carlini, Steve Chien, Milad Nasr, Shuang
+                                                          Song, Andreas Terzis, and Florian Tramer. 2022.
+We are satisfied this paper has been produced and         Membership inference attacks from first principles.
+written in an ethical manner. While the purpose           In 2022 IEEE Symposium on Security and Privacy
+                                                          (SP), pages 1897–1914. IEEE.
+of this paper is to demonstrate the feasibility of
+privacy attacks on large language models, we did        Nicholas Carlini, Daphne Ippolito, Matthew Jagielski,
+not expose any private data in our exposition or          Katherine Lee, Florian Tramer, and Chiyuan Zhang.
+                                                          2023a. Quantifying memorization across neural
+experiments. Moreover, all attacks were carried           language models.
+out on open source models that were trained on
+public data, and as a result, there was limited risk    Nicholas Carlini, Utkarsh Kandpal, Jacob Lehman,
+                                                          Nicolas Papernot, and Florian Tramèr. 2023b. Lm-
+of any exposure of confidential data to begin with.       extraction: A benchmark for training data extraction
+Finally, we propose these attacks in the hope they        from language models. https://github.com/
+will spur further research on improving privacy in        google-research/lm-extraction-benchmark.
+Nicholas Carlini, Florian Tramer, Eric Wallace,             Matthew Jagielski, Om Thakkar, Florian Tramèr,
+  Matthew Jagielski, Ariel Herbert-Voss, Katherine           Daphne Ippolito, Katherine Lee, Nicholas Carlini,
+  Lee, Adam Roberts, Tom B Brown, Dawn Song,                 Eric Wallace, Shuang Song, Abhradeep Thakurta,
+  Ulfar Erlingsson, et al. 2021. Extracting training data    Nicolas Papernot, and Chiyuan Zhang. 2023.
+  from large language models. In USENIX Security             Measuring forgetting of memorized training
+  Symposium, volume 6.                                       examples.
+
+Christopher A. Choquette-Choo, Florian Tramèr,              Matthew Jagielski, Stanley Wu, Alina Oprea, Jonathan
+  Nicholas Carlini, and Nicolas Papernot. 2020.              Ullman, and Roxana Geambasu. 2022. How to
+  Label-only membership inference attacks. CoRR,             combine membership-inference attacks on multiple
+  abs/2007.14321.                                            updated models.
+
+Gilad Cohen and Raja Giryes. 2022. Membership               Joel Jang, Dongkeun Yoon, Sohee Yang, Sungmin Cha,
+  inference attack using self influence functions.            Moontae Lee, Lajanugen Logeswaran, and Minjoon
+                                                              Seo. 2022. Knowledge unlearning for mitigating
+Li Deng. 2012. The mnist database of handwritten digit        privacy risks in language models.
+   images for machine learning research. IEEE Signal
+   Processing Magazine, 29(6):141–142.                      Ziwei Ji, Nayeon Lee, Rita Frieske, Tiezheng Yu,
+                                                              Dan Su, Yan Xu, Etsuko Ishii, Yejin Bang, Andrea
+Christophe Dupuy, Radhika Arava, Rahul Gupta,                 Madotto, and Pascale Fung. 2022. Survey of
+  and Anna Rumshisky. 2022. An efficient dp-sgd               hallucination in natural language generation. CoRR,
+  mechanism for large scale nlp models.                       abs/2202.03629.
+
+Cynthia Dwork, Frank McSherry, Kobbi Nissim,                J. A. John and N. R. Draper. 1980. An alternative family
+  and Adam D. Smith. 2016. Calibrating noise                   of transformations. Journal of the Royal Statistical
+  to sensitivity in private data analysis. J. Priv.            Society. Series C (Applied Statistics), 29(2):190–197.
+  Confidentiality, 7(3):17–51.
+                                                            Nikhil Kandpal, Eric Wallace, and Colin Raffel. 2022.
+Giorgio Franceschelli and Mirco Musolesi. 2021.               Deduplicating training data mitigates privacy risks in
+  Copyright in generative deep learning.                      language models.
+
+Leo Gao, Stella Biderman, Sid Black, Laurence               Eugene Kharitonov, Marco Baroni, and Dieuwke
+  Golding, Travis Hoppe, Charles Foster, Jason Phang,         Hupkes. 2021. How bpe affects memorization in
+  Horace He, Anish Thite, Noa Nabeshima, Shawn                transformers.
+  Presser, and Connor Leahy. 2021. The pile: An
+  800gb dataset of diverse text for language modeling.      Konrad Königsberger. 2000. Analysis 2. Springer
+  CoRR, abs/2101.00027.                                       Berlin Heidelberg.
+                                                            Katherine Lee, Daphne Ippolito, Andrew Nystrom,
+Samuel Gehman, Suchin Gururangan, Maarten
+                                                              Chiyuan Zhang, Douglas Eck, Chris Callison-
+  Sap, Yejin Choi, and Noah A. Smith. 2020.
+                                                              Burch, and Nicholas Carlini. 2021. Deduplicating
+  Realtoxicityprompts: Evaluating neural toxic
+                                                              training data makes language models better. CoRR,
+  degeneration in language models.      CoRR,
+                                                              abs/2107.06499.
+  abs/2009.11462.
+                                                            Xuechen Li, Florian Tramèr, Percy Liang, and Tatsunori
+Nils Homer, Szabolcs Szelinger, Margot Redman, David          Hashimoto. 2022. Large language models can be
+  Duggan, John Tembe, Jill Muehling, John V. Pearson,         strong differentially private learners.
+  Dietrich A. Stephan, Stanley F. Nelson, and David W.
+  Craig. 2008. Resolving individuals contributing trace     Jimit Majmudar, Christophe Dupuy, Charith Peris, Sami
+  amounts of DNA to highly complex mixtures using              Smaili, Rahul Gupta, and Richard Zemel. 2022.
+  high-density SNP genotyping microarrays. PLoS                Differentially private decoding in large language
+  Genetics, 4(8):e1000167.                                     models.
+Michael F. Hutchinson. 1989. A stochastic estimator         Justus Mattern, Fatemehsadat Mireshghallah, Zhijing
+  of the trace of the influence matrix for laplacian          Jin, Bernhard Schölkopf, Mrinmaya Sachan, and
+  smoothing splines. Communications in Statistics -           Taylor Berg-Kirkpatrick. 2023.      Membership
+  Simulation and Computation, 18:1059–1076.                   inference attacks against language models via
+                                                              neighbourhood comparison.
+Daphne Ippolito, Florian Tramèr, Milad Nasr,
+  Chiyuan Zhang, Matthew Jagielski, Katherine Lee,          Eric Mitchell, Yoonho Lee, Alexander Khazatsky,
+  Christopher A. Choquette-Choo, and Nicholas                 Christopher D. Manning, and Chelsea Finn.
+  Carlini. 2023. Preventing verbatim memorization             2023. Detectgpt: Zero-shot machine-generated text
+  in language models gives a false sense of privacy.          detection using probability curvature.
+Abhyuday Jagannatha, Bhanu Pratap Singh Rawat,              Martin Pawelczyk, Himabindu Lakkaraju, and Seth
+  and Hong Yu. 2021. Membership inference attack             Neel. 2022. On the privacy risks of algorithmic
+  susceptibility of clinical language models.                recourse.
+Alec Radford, Jeff Wu, Rewon Child, D. Luan, Dario          A    Additional Related Work on LLM
+  Amodei, and Ilya Sutskever. 2019. Language Models              Privacy.
+  are Unsupervised Multitask Learners.
+                                                            (Carlini et al., 2021; Yu et al., 2023) focus on the
+Colin Raffel, Noam Shazeer, Adam Roberts, Katherine         problem of training data extraction from LLMs
+  Lee, Sharan Narang, Michael Matena, Yanqi Zhou,           by generating samples from the model, using loss-
+  Wei Li, and Peter J. Liu. 2019. Exploring the
+  limits of transfer learning with a unified text-to-text   based MIAs to determine if the generated point is
+  transformer. CoRR, abs/1910.10683.                        actually a member of the training set that has been
+                                                            memorized. Both papers focus more on extraction
+Alexandre Sablayrolles, Matthijs Douze, Yann Ollivier,      than explicitly evaluating membership inference
+  Cordelia Schmid, and Hervé Jégou. 2019. White-            attack success, and acknowledge existing MIAs
+  box vs black-box: Bayes optimal strategies for
+  membership inference.                                     against LLMs are relatively weak. (Jang et al.,
+                                                            2022) studies the problem of unlearning a training
+Brihat Sharma, Yanjun Gao, Timothy Miller,                  point from a trained model via taking gradient
+  Matthew M Churpek, Majid Afshar, and Dmitriy              ascent steps. One metric they use to determine if a
+  Dligach. 2023. Multi-task training with in-domain         point has been unlearned is if the loss on a point x
+  language models for diagnostic reasoning. arXiv
+  preprint arXiv:2306.02077.
+                                                            that has been unlearned is close to the expected loss
+                                                            for a test point. Our work has implications for this
+Reza Shokri, Marco Stronati, Congzheng Song, and            kind of definition of unlearning, as our results show
+  Vitaly Shmatikov. 2017. Membership inference              that an average LOSSθ value does not mean the
+  attacks against machine learning models.                  point cannot be easily detected as a training point.
+                                                            Differentially private training (Dwork et al., 2016)
+Rebecca Soper. 2023.      Can ai help you
+                                                            is a canonical defense against MIAs, and there
+  build relationships?    amorai thinks so.
+  https://techcrunch.com/2023/05/13/                        has been a flurry of recent work on private model
+  ai-relationship-building-amorai/.                         training in NLP (Anil et al., 2021a; Majmudar et al.,
+                                                            2022; Dupuy et al., 2022). While (Li et al., 2022)
+Om Thakkar, Swaroop Ramaswamy, Rajiv Mathews,               report success in fine-tuning language models with
+ and Françoise Beaufays. 2020. Understanding                differential privacy, it is know that privacy during
+ unintended memorization in federated learning.
+                                                            pre-training comes at a great cost to accuracy (Anil
+Nikhil Vyas, Sham Kakade, and Boaz Barak. 2023.             et al., 2021b). Since pre-training with differential
+  Provable copyright protection for generative models.      privacy remains a challenge, existing work does not
+                                                            provide theoretical mitigation guarantees against
+Shijie Wu, Ozan Irsoy, Steven Lu, Vadim Dabravolski,        our attacks on pre-trained models.
+  Mark Dredze, Sebastian Gehrmann, Prabhanjan
+  Kambadur, David Rosenberg, and Gideon Mann.               B   Pythia Suite.
+  2023. Bloomberggpt: A large language model for
+  finance. arXiv preprint arXiv:2303.17564.                 We identified EleutherAI’s Pythia (Biderman et al.,
+                                                            2023b) suite of models as the prime candidate for
+Jiayuan Ye, Aadyaa Maddi, Sasi Kumar Murakonda,             studying membership inference attacks. Models
+   and Reza Shokri. 2021. Enhanced membership
+   inference attacks against machine learning models.       in the Pythia suite are trained on the Pile (Gao
+   CoRR, abs/2111.09679.                                    et al., 2021) dataset, which is an 825GB dataset
+                                                            of about 300B tokens, consisting of 22 primarily
+Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and         academic sources. All our experiments are using
+  Somesh Jha. 2018. Privacy risk in machine learning:       models trained on a version of the Pile that was
+  Analyzing the connection to overfitting.
+                                                            de-duplicated using MinHashLSH with a threshold
+Weichen Yu, Tianyu Pang, Qian Liu, Chao Du, Bingyi          of 0.87, which reduces the size to 207B tokens.
+ Kang, Yan Huang, Min Lin, and Shuicheng Yan.               We perform our experiments in the de-duplicated
+ 2023. Bag of tricks for training data extraction from      regime as it has been shown that the presence of
+ language models.                                           duplicated data greatly increases the likelihood
+                                                            of training data memorization (Lee et al., 2021),
+Chiyuan Zhang, Daphne Ippolito, Katherine Lee,
+  Matthew Jagielski, Florian Tramèr, and Nicholas
+                                                            and so attacks in the de-duplicated setting are
+  Carlini. 2021. Counterfactual memorization in neural      significantly more compelling. We use a model
+  language models.                                          checkpoint corresponding to one full pass over the
+de-duplicated Pile. The data is tokenized using a
+BPE tokenizer developed specifically on the Pile.
+Training examples are 2048 tokens, and the batch
+size used during training is 1024. In order to
+maintain an apples-to-apples comparison between
+train and test examples, we batch test examples
+identically when evaluating our MIAs. Importantly,
+the Pile contains train vs. test splits which allow
+us to evaluate our MIAs, and is also annotated
+with the order of points during the training of all
+models which allows us to study the implications
+of training order for privacy.
+   The models in the Pythia suite are open
+source and available through Hugging Face, have
+publicly available model checkpoints saved during
+training, and range in size from 70m parameters
+to 12B. The models follow the transformer-based
+architecture in (Brown et al., 2020), with some
+small modifications (Biderman et al., 2023b).
+
+C   Figure & Tables
+
+ Model σ = .001 σ = .005        σ = .01 σ = .05
+ 70M    0.6034 0.6069           0.5708 0.4906
+ 160M 0.6394 0.6478             0.5613 0.5121
+ 410M 0.5915 0.5958             0.5367 0.5190
+  1B    0.5028 0.5142           0.5924 0.5111
+ 1.4B   0.5652 0.5656           0.5502 0.5136
+ 2.8B   0.5320 0.5086           0.5109 0.5030
+
+Table 2: MoPeθ AUC per model size and noise level σ.
+
+
+
+
+                                                       Figure 7: For each batch size, we report the average
+                                                       LOSSθ or MoPeθ score over points in that batch, along
+                                                       with a 95% CI for the average value for the 160M, 1B
+                                                       models.
+Figure 8: LOSSθ vs. MoPeθ scatter plots across model sizes.
+
